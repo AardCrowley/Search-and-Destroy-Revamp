@@ -1856,7 +1856,7 @@
   {
     "key": "sohtwo",
     "name": "The School of Horror 2",
-    "start_room": 30752,
+    "start_room": 30784,
     "minlvl": 170,
     "maxlvl": 201,
     "noquest": false,

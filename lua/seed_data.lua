@@ -2,7 +2,10 @@
 -- One-time database seed: area start rooms, area name cross-references,
 -- and mob keyword exceptions.
 --
--- Downloaded by the bootstrap on first install, run once, then deleted.
+-- Downloaded by the bootstrap on first install, applied once, then deleted.
+-- It is run before the database exists, so running it only defines
+-- snd_apply_pending_seed() and tries it; areas.lua tries again once the areas
+-- are in. It stays on disk until it has really been applied.
 -- _snd_seed_path must be set by the caller before dofile()-ing this file:
 --   _snd_seed_path = "/path/to/seed_data.lua"
 --   dofile(_snd_seed_path)
@@ -251,7 +254,7 @@ local AREA_SEED = {
     { k="slaughter",   name="The Slaughter House",                    start=1601  },
     { k="snuckles",    name="Snuckles Village",                       start=182   },
     { k="soh",         name="The School of Horror",                   start=25611 },
-    { k="sohtwo",      name="The School of Horror 2",                 start=30752 },
+    { k="sohtwo",      name="The School of Horror 2",                 start=30784 },
     { k="solan",       name="The Town of Solan",                      start=23713 },
     { k="songpalace",  name="The Palace of Song",                     start=47013 },
     { k="spyreknow",   name="Guardian's Spyre of Knowledge",          start=34800 },
@@ -552,8 +555,31 @@ local KEYWORD_SEED = {
 
 -- ─── SEED LOGIC ───────────────────────────────────────────────────────────────
 
-local function seed()
+-- The seed has no level ranges, so it must come AFTER the schema exists and
+-- after areas.json: its INSERT OR IGNORE would otherwise stand in the way of
+-- the base areas. If areas.json cannot be had, it waits for a later load.
+local function ready_for_seed()
     local db = db_open()
+    local version = 0
+    local ok = pcall(function()
+        for row in db:nrows("PRAGMA user_version") do version = row.user_version end
+    end)
+    db_close(db)
+    return ok and version >= SCHEMA_VERSION
+        and type(areas_json_applied) == "function" and areas_json_applied()
+end
+
+local seed_path = _snd_seed_path
+local applied   = false
+
+-- Returns true once the seed has been applied.
+function snd_apply_pending_seed()
+    if applied then return true end
+    if not ready_for_seed() then return false end
+    local db = db_open()
+    local function run(d, query)
+        dbcheck(d, d:exec(query), query)
+    end
     local ok, err = pcall(function()
         execute_in_transaction(db, function(d)
             -- 1. Seed areas.
@@ -561,7 +587,7 @@ local function seed()
                 local sr = tonumber(a.start) or -1
                 local sr_sql = (sr > 0) and tostring(sr) or "NULL"
                 -- Insert row if key does not exist yet.
-                d:exec(
+                run(d,
                     "INSERT OR IGNORE INTO areas (key, name, start_room, noquest, vidblain, source, difficulty) " ..
                     "VALUES (" ..
                     fixsql(a.k) .. ", " ..
@@ -573,7 +599,7 @@ local function seed()
                 )
                 -- For rows that already exist, fill in start_room if currently missing.
                 if sr > 0 then
-                    d:exec(
+                    run(d,
                         "UPDATE areas SET start_room=" .. sr_sql ..
                         " WHERE key=" .. fixsql(a.k) ..
                         " AND (start_room IS NULL OR start_room <= 0)"
@@ -586,7 +612,7 @@ local function seed()
             -- in UNIQUE constraints, so INSERT OR IGNORE does not protect us.
             for zone, mobs in pairs(KEYWORD_SEED) do
                 for mob_name, kw in pairs(mobs) do
-                    d:exec(
+                    run(d,
                         "INSERT INTO mob_keywords (char_id, zone, mob_name, keyword) " ..
                         "SELECT NULL, " .. fixsql(zone) .. ", " ..
                         fixsql(mob_name) .. ", " .. fixsql(kw) .. " " ..
@@ -604,19 +630,23 @@ local function seed()
 
     if not ok then
         ErrorNote("SnD: seed_data failed: " .. tostring(err))
-        return
+        return false
     end
+
+    applied = true
 
     InfoNote("SnD: Seed data applied.")
     snd_set_setting("seed_data_applied", "1", true)
 
     -- Self-delete so this file is not kept on disk.
-    if _snd_seed_path then
-        local removed, rem_err = os.remove(_snd_seed_path)
+    if seed_path then
+        local removed, rem_err = os.remove(seed_path)
         if not removed then
             DebugNote("SnD: Could not remove seed_data.lua: " .. tostring(rem_err))
         end
     end
+    if type(build_area_name_xref) == "function" then build_area_name_xref() end
+    return true
 end
 
-seed()
+snd_apply_pending_seed()

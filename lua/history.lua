@@ -15,6 +15,7 @@
 local _activity_start = {}   -- [htype] = Unix start_time of in-progress activity
 local _last_complete  = {}   -- [htype] = Unix end_time of most recent COMPLETE row
 local _last_duration  = {}   -- [htype] = duration in seconds of most recent COMPLETE row
+local _panels = {}           -- [htype] = cached history_activity_panel() result
 
 -- CP auto-fail threshold: Aardwolf cancels campaigns that are 7 days old.
 local CP_TIMEOUT_SECS = 7 * 24 * 3600   -- 604800
@@ -294,7 +295,37 @@ function history_end(history_type, status)
 end
 
 -- Convenience wrapper: capture quest rewards then close the quest row.
-function history_quest_end(status, qp, gold, pracs, trains, tp)
+-- What the history table has no room for: the target and the QP breakdown.
+-- A side table, so no schema migration and older modules are unaffected.
+local QUEST_DETAILS_SQL =
+    "CREATE TABLE IF NOT EXISTS quest_details (history_id INTEGER PRIMARY KEY, " ..
+    "lucky_qp INTEGER, bonus_qp INTEGER, target TEXT, room TEXT, area TEXT)"
+
+local function save_quest_details(d)
+    local char_id = get_current_char_id()
+    if not char_id then return end
+    local function num(v) return tonumber(v) and tostring(tonumber(v)) or "NULL" end
+    local function text(v) return v and fixsql(v) or "NULL" end
+    local db = db_open()
+    local ok, err = pcall(function()
+        dbcheck(db, db:exec(QUEST_DETAILS_SQL), "quest_details: create")
+        -- The row history_end() has just completed.
+        dbcheck(db, db:exec(
+            "INSERT OR REPLACE INTO quest_details " ..
+            "SELECT id, " .. num(d.lucky) .. ", " .. num(d.bonus) .. ", " ..
+            text(d.target) .. ", " .. text(d.room) .. ", " .. text(d.area) ..
+            " FROM history WHERE char_id = " .. char_id ..
+            " AND type = " .. HISTORY_TYPE_QUEST ..
+            " AND status = " .. HISTORY_STATUS_COMPLETE ..
+            " AND end_time >= " .. (os.time() - 5) ..
+            " ORDER BY id DESC LIMIT 1"), "quest_details: insert")
+    end)
+    db_close(db)
+    if not ok then ErrorNote("SnD: could not save quest details: " .. tostring(err)) end
+    history_quickstats_invalidate()
+end
+
+function history_quest_end(status, qp, gold, pracs, trains, tp, details)
     if tonumber(status) == HISTORY_STATUS_COMPLETE then
         _quest_qp     = tonumber(qp)     or 0
         _quest_gold   = tonumber(gold)   or 0
@@ -303,6 +334,9 @@ function history_quest_end(status, qp, gold, pracs, trains, tp)
         _quest_tp     = tonumber(tp)     or 0
     end
     history_end(HISTORY_TYPE_QUEST, status)
+    if tonumber(status) == HISTORY_STATUS_COMPLETE and details then
+        save_quest_details(details)
+    end
 end
 
 -- ─── REWARD TRIGGERS ─────────────────────────────────────────────────────────
@@ -447,8 +481,33 @@ function history_print(history_type)
     ColourNote("#E0E0E0", "", sep)
 end
 
--- Alias handler: 'snd history [quest|gquest|campaign]'
+-- The tab a word on 'snd history' or 'snd stats' names, if any.
+local WINDOW_TABS = {
+    q = "quest", quest = "quest", cp = "cp", campaign = "cp", gq = "gq", gquest = "gq",
+}
+
+-- With 'win' among the words, opens the statistics window (on the tab named,
+-- or the one the main window shows) and returns true: nothing is printed.
+local function opened_in_window(...)
+    local win, tab = false, nil
+    for i = 1, select("#", ...) do
+        local word = Trim(tostring(select(i, ...) or "")):lower()
+        if word == "win" then win = true
+        else tab = tab or WINDOW_TABS[word] end
+    end
+    if not win then return false end
+    if type(hp_open) == "function" then
+        hp_open(tab)
+    else
+        InfoNote("SnD: the statistics window needs the current plugin file; ",
+                 "update Search_and_Destroy.xml and reload the plugin.")
+    end
+    return true
+end
+
+-- Alias handler: 'snd history [quest|gquest|campaign] [win]'
 function alias_print_history(name, line, wildcards)
+    if opened_in_window(wildcards.win1, wildcards.hist_type, wildcards.win) then return end
     local map = {
         q = HISTORY_TYPE_QUEST,  quest = HISTORY_TYPE_QUEST,
         gq = HISTORY_TYPE_GQ,    gquest = HISTORY_TYPE_GQ,
@@ -497,9 +556,35 @@ function history_check_cp_timeout()
         if db:changes() > 0 then
             _activity_start[HISTORY_TYPE_CP] = nil
             InfoNote("SnD: In-progress campaign exceeded 7 days and was marked failed.")
+            history_quickstats_invalidate()
         end
     end)
     db_close(db)
+end
+
+-- Start time of the latest campaign on record, if it was taken at this level and
+-- never ended (still open, or timed out: a quit one has an end time), else nil.
+function history_open_cp_start(level)
+    local char_id = get_current_char_id()
+    if not char_id then return nil end
+    local start = nil
+    local db = db_open()
+    pcall(function()
+        for row in db:nrows(
+            "SELECT start_time, end_time, status, level_taken FROM history " ..
+            "WHERE char_id = " .. char_id ..
+            " AND type = " .. HISTORY_TYPE_CP ..
+            " ORDER BY start_time DESC, id DESC LIMIT 1"
+        ) do
+            if row.level_taken == level and row.end_time == nil
+            and (row.status == HISTORY_STATUS_IN_PROGRESS
+                 or row.status == HISTORY_STATUS_FAILED) then
+                start = tonumber(row.start_time)
+            end
+        end
+    end)
+    db_close(db)
+    return start
 end
 
 -- Populate _activity_start and _last_complete from the DB on plugin load.
@@ -513,20 +598,19 @@ function history_init_timing()
 
     local db = db_open()
     pcall(function()
-        -- Latest completion timestamp and duration per type.
+        -- Latest completion timestamp and duration per type. One pass: with a
+        -- lone MAX(), SQLite takes the other columns from the row holding it.
+        -- (A correlated subquery here froze every load on a long history.)
         for row in db:nrows(
-            "SELECT type, end_time, (end_time - start_time) AS dur FROM history " ..
+            "SELECT type, MAX(end_time) AS last_end, " ..
+            "(end_time - start_time) AS dur FROM history " ..
             "WHERE char_id = " .. char_id ..
             " AND status = "   .. HISTORY_STATUS_COMPLETE ..
             " AND end_time IS NOT NULL" ..
-            " AND end_time = (" ..
-            "  SELECT MAX(h2.end_time) FROM history h2" ..
-            "  WHERE h2.char_id = history.char_id AND h2.type = history.type" ..
-            "  AND h2.status = " .. HISTORY_STATUS_COMPLETE .. " AND h2.end_time IS NOT NULL" ..
-            " ) GROUP BY type"
+            " GROUP BY type"
         ) do
             local t = row.type
-            _last_complete[t] = tonumber(row.end_time)
+            _last_complete[t] = tonumber(row.last_end)
             if row.dur then _last_duration[t] = tonumber(row.dur) end
         end
 
@@ -593,6 +677,125 @@ end
 -- Invalidate the quickstats cache (call after history_end to ensure fresh data).
 function history_quickstats_invalidate()
     _stats_cache = {}
+    _panels = {}
+end
+
+local STATS_SINCE = {
+    [HISTORY_TYPE_QUEST] = "quest_stats_since",
+    [HISTORY_TYPE_CP]    = "cp_stats_since",
+    [HISTORY_TYPE_GQ]    = "gq_stats_since",
+}
+
+-- Everything the window's tiles show for one activity, for the current character:
+--   { since = ts|nil, last = {...}|nil, totals = {...}, today = {...}, day = ts }
+-- 'today' counts from local midnight ('day'), whatever has been reset.
+-- Totals count from 'since': the last reset, or else the first quest on record.
+-- The last quest is shown whether or not it predates a reset.
+function history_activity_panel(htype)
+    local char_id = get_current_char_id()
+    if not char_id or not STATS_SINCE[htype] then return nil end
+    local now = os.date("*t")
+    local day = os.time({ year = now.year, month = now.month, day = now.day,
+                          hour = 0, min = 0, sec = 0 })
+    if _panels[htype] and _panels[htype].day == day then return _panels[htype] end
+
+    local reset_at = tonumber(snd_get_setting(STATS_SINCE[htype], "")) or 0
+    local mine     = " h.char_id = " .. char_id .. " AND h.type = " .. htype
+    local done     = "h.status = " .. HISTORY_STATUS_COMPLETE
+    local failed   = "h.status IN (" .. HISTORY_STATUS_FAILED .. ", " ..
+                     HISTORY_STATUS_TIMEOUT .. ")"
+    -- A zero duration means the start was never seen; leave it out of times.
+    local timed    = done .. " AND h.end_time > h.start_time"
+
+    local panel = { totals = {}, today = {}, day = day }
+    local db = db_open()
+    local ok, err = pcall(function()
+        dbcheck(db, db:exec(QUEST_DETAILS_SQL), "quest_details: create")
+        local from = " FROM history h LEFT JOIN quest_details d ON d.history_id = h.id WHERE" .. mine
+        -- Fills 'into' with the figures from 'since' on, and returns when the
+        -- earliest of them started.
+        local function sum(into, since)
+            -- An expired campaign is marked failed without an end time.
+            local counted = from .. " AND COALESCE(h.end_time, h.start_time + " ..
+                            CP_TIMEOUT_SECS .. ") >= " .. since ..
+                            " AND (" .. done .. " OR " .. failed .. ")"
+            local first
+            for r in db:nrows(
+                "SELECT MIN(h.start_time) AS first, " ..
+                "TOTAL(" .. done .. ") AS done, TOTAL(" .. failed .. ") AS failed, " ..
+                "TOTAL(CASE WHEN " .. done .. " THEN h.qp_base + h.qp_bonus END) AS qp, " ..
+                "TOTAL(CASE WHEN " .. done .. " THEN h.gold_rewards END) AS gold, " ..
+                "TOTAL(CASE WHEN " .. done .. " THEN h.train_rewards END) AS trains, " ..
+                "TOTAL(CASE WHEN " .. done .. " THEN h.prac_rewards END) AS pracs, " ..
+                "TOTAL(CASE WHEN " .. done .. " THEN h.tp_rewards END) AS tp, " ..
+                "TOTAL(CASE WHEN " .. timed .. " THEN h.end_time - h.start_time END) AS total_secs, " ..
+                "AVG(CASE WHEN " .. timed .. " THEN h.end_time - h.start_time END) AS avg_secs, " ..
+                "MIN(CASE WHEN " .. timed .. " THEN h.end_time - h.start_time END) AS best_secs, " ..
+                "TOTAL(CASE WHEN " .. done .. " THEN h.qp_bonus END) AS day_bonus, " ..
+                "SUM(d.lucky_qp) AS lucky, SUM(d.bonus_qp) AS bonus, " ..
+                "MIN(CASE WHEN d.history_id IS NOT NULL THEN h.end_time END) AS detail_since" ..
+                counted
+            ) do
+                first = r.first
+                for _, k in ipairs{ "done", "failed", "qp", "gold", "trains", "pracs", "tp",
+                                    "total_secs", "avg_secs", "best_secs", "day_bonus",
+                                    "lucky", "bonus", "detail_since" } do
+                    into[k] = tonumber(r[k])
+                end
+                into.avg_qp = into.done > 0 and into.qp / into.done or nil
+            end
+            return first
+        end
+        local first = sum(panel.totals, reset_at)
+        sum(panel.today, day)
+        panel.since = reset_at > 0 and reset_at or tonumber(first)
+
+        for r in db:nrows(
+            "SELECT h.end_time, h.start_time, h.level_taken, " ..
+            "h.qp_base + h.qp_bonus AS qp, " ..
+            "h.gold_rewards AS gold, h.train_rewards AS trains, h.prac_rewards AS pracs, " ..
+            "h.tp_rewards AS tp, d.target, d.room, d.area" ..
+            from .. " AND " .. done .. " ORDER BY h.end_time DESC, h.id DESC LIMIT 1"
+        ) do
+            r.duration = r.end_time - r.start_time
+            panel.last = r
+        end
+    end)
+    db_close(db)
+
+    if not ok then
+        DebugNote("SnD: history_quest_panel failed: " .. tostring(err))
+        return nil
+    end
+    _panels[htype] = panel
+    return panel
+end
+
+function history_quest_panel()
+    return history_activity_panel(HISTORY_TYPE_QUEST)
+end
+
+-- Start the totals again from now. No history is deleted.
+function history_stats_reset(htype)
+    if not STATS_SINCE[htype] then return end
+    snd_set_setting(STATS_SINCE[htype], tostring(os.time()), false)
+    history_quickstats_invalidate()
+end
+
+function history_quest_stats_reset()
+    history_stats_reset(HISTORY_TYPE_QUEST)
+end
+
+-- Forget everything held for the current character: timings, cached stats and
+-- rewards not yet written. history_init_timing() only ever adds to these.
+function history_reset_state()
+    for _, held in ipairs{ _activity_start, _last_complete, _last_duration } do
+        for k in pairs(held) do held[k] = nil end
+    end
+    history_quickstats_invalidate()
+    reset_cp_rewards()
+    reset_quest_rewards()
+    reset_gq_rewards()
 end
 
 -- ─── TIME RANGE PARSER ───────────────────────────────────────────────────────
@@ -822,6 +1025,9 @@ end
 
 -- Alias handler: 'snd stats quest|campaign|gquest|overtime|areas [period [N|last]]'
 function alias_print_stats(name, line, wildcards)
+    if opened_in_window(wildcards.arg1, wildcards.arg2, wildcards.arg3, wildcards.arg4) then
+        return
+    end
     local arg1 = Trim(wildcards.arg1 or ""):lower()
     local arg2 = Trim(wildcards.arg2 or ""):lower()
     local arg3 = Trim(wildcards.arg3 or ""):lower()

@@ -30,6 +30,50 @@ yourself, and it never acts without you asking.
 
 ---
 
+## Screenshots
+
+These are drawn by the plugin's own window code from real data: a real
+campaign and real history from the author's databases. The global quest is
+sample rooms and mobs picked from the same database.
+
+**A campaign.** Hops from where you stand, the area's difficulty, the keyword
+that will be sent, and where each target is. A gold `*` marks an express
+target, one you reliably find in a room you have killed it in.
+
+![A campaign: 18 targets, hops, difficulty, keywords and areas](screenshots/campaign.png)
+
+**A global quest by room.** A room name can fit several areas. S&D takes the
+areas where that mob has been seen, killed or given a keyword, shows the best
+as the row, and keeps the others behind **[+]**. Click it to open the list,
+click an area to go there, or right-click it and choose *Not this area
+(never)* to strike it off that mob for good (`xset mobarea`).
+
+![A global quest, with the other possible areas of one mob opened under its row](screenshots/gquest_areas.png)
+
+**Between campaigns** the tab shows your statistics tiles instead of an empty
+list. Click a section's name to roll it up, or choose what the main window
+shows in settings.
+
+![The campaign tab with no campaign: today's statistics](screenshots/campaign_idle.png)
+
+**The quest tab** shows the last quest and its rewards.
+
+![The quest tab: the last quest and its rewards](screenshots/quest.png)
+
+**The statistics window** (`snd stats win`, or the **hist** button) shows the
+same tiles in full, for each tab, even during a campaign.
+
+![The statistics window, campaign tab](screenshots/stats_window_cp.png)
+![The statistics window, quest tab](screenshots/stats_window_quest.png)
+
+**Settings** (`snd settings`, or the `*` at the left of the title bar): colors and fonts, what the window shows, and a
+**help** link beside every switch.
+
+![The settings window: fonts and colors](screenshots/settings_window.png)
+![The settings window: display and behavior switches](screenshots/settings_display.png)
+
+---
+
 ## Background
 
 Years ago, WinkleWinkle ventured into what some may have considered dangerous
@@ -118,6 +162,7 @@ Everything below is documented there in more detail.
 | `ht` | Perform the "hunt trick" for your current target or a named mob |
 | `xw <mob>` | Send a series of `where N.mob` commands to find every instance |
 | `kk` / `ak` / `qk` | Set or execute a quick-kill sequence on your current target |
+| `mstep` | Move one room through a maze S&D is guiding you through |
 
 ### Teaching it about the world
 
@@ -130,6 +175,7 @@ persistent.
 | `xset area list` | List areas you have added, or areas still missing a start room |
 | `xset area edit <key> ...` | Set an area's start room, level range, or difficulty |
 | `xset mob <flag> <mob>` | Tag a mob: hide it, skip hunting it, pin its room, rate it |
+| `xset mobarea strike <row>` | When a mob fits several areas, never offer that area for it again (`restore`, `list`, `use` too) |
 | `xset mob express <mob>` | Skip the area start room for a mob you reliably find in one room |
 | `xset kw <keyword>` | Override a mob's target keyword when the default does not work |
 
@@ -140,7 +186,10 @@ persistent.
 | `snd settings` | Open the point-and-click settings window |
 | `xset win` | Show, hide, resize, or reset the miniwindow |
 | `xset pathing` | Control campaign route optimization and express mob ordering |
-| `snd stats` | Per-level stats, a daily summary, or area kill counts |
+| `snd stats` | Per-level stats, a daily summary, or area kill counts; add `win` to open them in a window |
+| `snd history` | Your recent campaigns, quests and global quests; add `win` for the statistics window |
+| `xset buttons` | Show or hide the row of command buttons under the title bar |
+| `xset maze ...` | Maze guidance: `guide`, `links`, `import`, `forget` |
 | `snd changelog` | See what changed since your version, or the full history |
 | `snd update` | Update to the latest version |
 
@@ -175,6 +224,26 @@ The changes users notice most:
 
 For the full list — every feature, every fix — run `snd changelog` in-game or
 read [changelog.md](changelog.md).
+
+### New in 6.0.7
+
+* **Maze guidance.** S&D learns Aardwolf's shuffling mazes as you walk them —
+  a maze room always leads to the same rooms, only the directions change — and,
+  when the mapper has no path, runs you to the maze and guides you through it
+  one `mstep` at a time before carrying on to your target. It never walks a
+  maze by itself.
+* **Statistics.** The quest tab, and the campaign and global-quest tabs while
+  nothing is under way, show *Last*, *Today* and *Since* tiles. `snd stats win`
+  opens the same tiles for every tab in a window of their own, and settings
+  choose what the main window shows.
+* **The old command buttons are back**, under the title bar, with a `hist`
+  button for the statistics window.
+* **Global quest options** — `xset gqnearest` and `xset gqdead` — and a
+  `[repop]` tag for mobs waiting on a repop.
+* **Tag markers** (`UQ`, `NS`, `NW`, `NH`) beside tagged mobs, and a new
+  `xset mob unique` tag.
+* Fixes for gquest handling, list order, keywords, migration and self-update;
+  see the changelog.
 
 ---
 

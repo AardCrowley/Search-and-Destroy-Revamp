@@ -217,6 +217,8 @@ end
 -- arid: area key (optional; used for Vidblain check)
 -- speed: "walk" | nil (nil = current mapper speed)
 function goto_room_id(rmid, arid, speed)
+    -- A new walk: whatever was being guided is given up.
+    if type(maze_stop) == "function" then maze_stop(true) end
     -- Do NOT fall back to the global 'speed' variable here.  The mapper plugin
     -- only accepts "mapper goto <roomid>" (no speed suffix); adding " run" breaks
     -- its alias pattern.  Callers that need an explicit speed (e.g. xrt start →
@@ -230,6 +232,9 @@ function goto_room_id(rmid, arid, speed)
             return
         end
     end
+
+    -- No mapper path but a learned way through a maze: maze.lua takes it.
+    if type(maze_takeover) == "function" and maze_takeover(rmid, arid) then return end
 
     do_mapper_goto(rmid, speed)
 end
@@ -385,8 +390,13 @@ function go_to_current_target()
                 return
             end
         end
-        -- No room link (or area-type target): use standard xcp navigation.
-        xcp_noarg()
+        -- No room link (or area-type target): the current target by number,
+        -- which also works when it is shown dead. Bare xcp would skip it.
+        if t and t.mob == current_target.name then
+            xcp_goto_target(idx)
+        else
+            xcp_noarg()
+        end
 
     else
         InfoNote("\nSnD: 'go' — not on a CP, GQ, or quest.\n")
@@ -472,6 +482,13 @@ function xset_autonav(name, line, wildcards)
     end
 end
 
+-- 'nx' and 'nx-': the mapper, unless the room is through a maze. Starting
+-- either way gives up whatever was being guided.
+local function walk_or_guide(room)
+    if type(maze_takeover) == "function" and maze_takeover(room) then return end
+    do_mapper_goto(room)
+end
+
 -- Alias handler: 'nx'
 function goto_next(name, line, wildcards)
     if not is_character_ready() then
@@ -493,7 +510,7 @@ function goto_next(name, line, wildcards)
         next_room = dest
         nx_arrival_xcp_action()
         set_going_to_room(next_room)
-        do_mapper_goto(next_room)
+        walk_or_guide(next_room)
     else
         InfoNote("SnD: 'nx' aborted — no more rooms.")
     end
@@ -518,7 +535,7 @@ function goto_previous(name, line, wildcards)
         next_room = dest
         nx_arrival_xcp_action()
         set_going_to_room(next_room)
-        do_mapper_goto(next_room)
+        walk_or_guide(next_room)
     else
         InfoNote("SnD: 'nx-' aborted — no more rooms.")
     end
@@ -560,6 +577,12 @@ local function xcp_arrival_action(t)
     return nil
 end
 
+-- Runs the 'xcp mode' action now, for the next of a mob needed more than once.
+function xcp_run_mode_action(keyword)
+    local fn = xcp_arrival_action({ kw = keyword })
+    if fn then fn() end
+end
+
 -- An express target's room is already known, so nothing should auto-hunt or
 -- auto-'where' the moment 'xcp' arrives there -- only a manual 'ht'/'qw', or
 -- 'nx' cycling to a fallback room once the mob turns out not to be there,
@@ -582,6 +605,276 @@ function nx_arrival_xcp_action()
     end
 end
 
+-- ─── GLOBAL QUEST: NEAREST KNOWN ROOM, DEAD MOBS, REPOPS ─────────────────────
+-- 'xset gqnearest' sends xcp to the closest room the mob has been recorded in.
+-- 'xset gqdead' does that for dead mobs too. A mob 'where' cannot find is
+-- flagged 'repop' and asked for once more when its area repops under you.
+
+local _repop = nil        -- the target a repop wait may be started for
+local _room_list_for = nil  -- the mob whose found rooms 'nx' is walking
+
+local function gq_dead_on()
+    return snd_get_setting("gq_dead", "off") == "on"
+end
+
+-- A dead gq mob that xcp should go after anyway. Never one you finished off.
+local function gq_hunts_dead(e)
+    return current_activity == "gq" and e.is_dead == "yes"
+        and not e.player_killed and gq_dead_on()
+end
+
+-- Rooms in the target's area where its mob has been seen or killed, nearest
+-- first. A target that names a room only matches rooms of that name.
+function gq_found_rooms(t)
+    local out = {}
+    if not t.arid or t.arid == "-1" or not t.mob or not mapper_db_file then return out end
+
+    local weight, ids = {}, {}
+    local where = " WHERE mob=" .. fixsql(t.mob:lower()) .. " AND zone=" .. fixsql(t.arid)
+    local db = db_open()
+    local ok, err = pcall(function()
+        for row in db:nrows(
+            "SELECT roomid, SUM(n) AS n FROM (" ..
+            "SELECT roomid, seen_count AS n FROM mob_sightings" .. where ..
+            " UNION ALL SELECT roomid, kill_count AS n FROM mob_kills" .. where ..
+            ") GROUP BY roomid"
+        ) do
+            local rid = tonumber(row.roomid)
+            if rid and rid > 0 then
+                weight[rid] = tonumber(row.n) or 0
+                ids[#ids + 1] = rid
+            end
+        end
+    end)
+    db_close(db)
+    if not ok then DebugNote("SnD: gq_found_rooms: ", tostring(err)) end
+    if #ids == 0 then return out end
+
+    local mapdb = sqlite3.open(mapper_db_file)
+    pcall(function()
+        for row in mapdb:nrows(
+            "SELECT uid, name FROM rooms WHERE area=" .. fixsql(t.arid) ..
+            " AND CAST(uid AS INTEGER) IN (" .. table.concat(ids, ",") .. ")"
+        ) do
+            local rid = tonumber(row.uid)
+            if rid and (not t.roomName or t.roomName == "" or row.name == t.roomName)
+            -- A maze room is only worth walking to when a link leads there.
+            and (find_room_link_near(rid)
+                 or not (type(is_maze_room) == "function" and is_maze_room(rid))) then
+                out[#out + 1] = { rmid = rid, name = row.name }
+            end
+        end
+    end)
+    mapdb:close()
+
+    local wanted = {}
+    for _, r in ipairs(out) do wanted[#wanted + 1] = r.rmid end
+    local dist = (type(pathing_distances) == "function" and #wanted > 0)
+        and pathing_distances(gmcp("room.info.num"), wanted) or {}
+    for _, r in ipairs(out) do r.dist = dist[tostring(r.rmid)] or math.huge end
+    table.sort(out, function(a, b)
+        if a.dist ~= b.dist then return a.dist < b.dist end
+        if weight[a.rmid] ~= weight[b.rmid] then return weight[a.rmid] > weight[b.rmid] end
+        return a.rmid < b.rmid
+    end)
+    return out
+end
+
+local function goto_found_room(t, rooms, arrival)
+    local rid = rooms[1].rmid
+    gotoList = { [0] = t.arid }
+    for i, r in ipairs(rooms) do gotoList[i] = r.rmid end
+    gotoArea, gotoIndex, next_room = t.arid, 1, tostring(rid)
+    _room_list_for = t.mob
+
+    InfoNote(string.format("SnD: closest room '%s' has been in is %s (%d). %s",
+        t.mob, tostring(rooms[1].name), rid,
+        #rooms > 1 and ("'nx' tries the other " .. (#rooms - 1) .. ".") or ""))
+
+    -- Nothing "arrives" when you are already there.
+    if tostring(gmcp("room.info.num")) == tostring(rid) then
+        if arrival then arrival() end
+        return
+    end
+
+    set_xcp_arrival_action(arrival)
+    set_going_to_room(rid)
+    local link_near = find_room_link_near(rid)
+    if link_near then
+        _go_link_near_roomid = link_near
+        _go_link_far_roomid  = rid
+        _go_link_far_arid    = t.arid
+        goto_room_id(tostring(link_near), t.arid)
+        execute_in_room(link_near, go_link_arrived_at_near_side)
+    else
+        goto_room_id(tostring(rid), t.arid)
+    end
+end
+
+-- Handles an xcp the gq options apply to. False leaves it to the usual routes.
+local function gq_goto_target(t, arrival)
+    if current_activity ~= "gq" or is_express_target(t) then return false end
+    local dead = t.is_dead == "yes"
+    local hunt_dead = gq_dead_on()
+    if hunt_dead and not t.player_killed then
+        _repop = { name = t.mob, arid = t.arid, tries = 0 }
+    end
+    if dead and not gq_hunts_dead(t) then return false end
+    if not dead and snd_get_setting("gq_nearest", "off") ~= "on" then return false end
+
+    -- A dead mob is waited for with 'where', whatever 'xcp mode' says.
+    if dead then arrival = function() qw_exact() end end
+
+    local rooms = gq_found_rooms(t)
+    if #rooms > 0 then
+        goto_found_room(t, rooms, arrival)
+        return true
+    end
+    if not dead or not t.arid or t.arid == "-1" then return false end
+
+    InfoNote("SnD: '", t.mob, "' has no recorded room -- going to ", t.arid, " to look.")
+    gotoList = { [0] = t.arid }
+    execute_in_area(t.arid, arrival)
+    if gmcp("room.info.zone") ~= t.arid then xrun_to(t.arid, true) end
+    return true
+end
+
+local function repop_target_current()
+    return _repop and current_target and current_target.activity == "gq"
+        and current_target.name == _repop.name
+end
+
+-- 'where' did not find the target. Returns true when it is now waited for, and
+-- how many times it had already been asked again.
+function gq_repop_wait_start()
+    if not gq_dead_on() or not repop_target_current() then return false end
+    -- A miss from outside the area says nothing about the mob.
+    if gmcp("room.info.zone") ~= _repop.arid then return false end
+    _repop.waiting, _repop.due = true, false
+    if type(gq_flag_repop) == "function" then gq_flag_repop(_repop.name, _repop.arid) end
+    InfoNote("SnD: '", _repop.name, "' is not here, flagged repop. Stay in the area and ",
+             "'where' is asked again when it repops.")
+    return true, _repop.tries
+end
+
+local function ask_after_repop()
+    -- Repops land just after the message.
+    DoAfterSpecial(1.0, "gq_repop_wait_run()", sendto.script)
+end
+
+-- Called when the game says an area has repopped.
+function gq_repop_wait_zone(zone)
+    if _repop and _repop.waiting and zone == _repop.arid
+    and gmcp("room.info.zone") == _repop.arid then
+        _repop.due = true
+        ask_after_repop()
+    end
+end
+
+-- Called on each game tick: tries again an ask the repop found you too busy for.
+-- Out of the area there is nothing to wait for; the tick revives the mob.
+function gq_repop_wait_tick()
+    if not (_repop and _repop.waiting) then return end
+    if gmcp("room.info.zone") ~= _repop.arid then
+        _repop.waiting, _repop.due = false, false
+    elseif _repop.due then
+        ask_after_repop()
+    end
+end
+
+function gq_repop_wait_run()
+    if not (_repop and _repop.waiting and _repop.due) then return end
+    if not repop_target_current() then _repop = nil return end
+    -- Not while fighting or walking: the next tick tries again.
+    if current_character_state ~= "3" or gmcp("room.info.zone") ~= _repop.arid then return end
+    _repop.tries, _repop.waiting, _repop.due = _repop.tries + 1, false, false
+    qw_exact()
+end
+
+function gq_repop_waiting_for(name)
+    return _repop ~= nil and _repop.waiting == true and _repop.name == name
+end
+
+-- 'where' found the target: nothing left to wait for.
+function gq_repop_found()
+    if repop_target_current() then _repop.tries, _repop.waiting, _repop.due = 0, false, false end
+end
+
+function gq_repop_cancel()
+    _repop, _room_list_for = nil, nil
+end
+
+-- True while 'nx' is walking the found rooms of the current target, so a missed
+-- 'where' must not replace that list with its suggestions.
+function gq_keeps_room_list()
+    return _room_list_for ~= nil and current_target ~= nil
+        and current_target.activity == "gq" and current_target.name == _room_list_for
+end
+
+local function toggle_setting(key, wildcards, label)
+    local state = Trim(tostring(wildcards and wildcards.state or "")):lower()
+    if state == "" then
+        state = snd_get_setting(key, "off") == "on" and "off" or "on"
+    end
+    if state ~= "on" and state ~= "off" then
+        UsageNote("SnD: ", label, " takes on or off.")
+        return false
+    end
+    snd_set_setting(key, state, false)
+    if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
+    return state
+end
+
+-- 'xset qwnotes': after a qw, the notes of the rooms it lists, in full. The
+-- table only has room for a few characters of each.
+function print_full_room_notes(results, from_qw)
+    if not from_qw or snd_get_setting("qw_notes", "off") ~= "on" then return end
+    for _, v in ipairs(results) do
+        if v.notes then
+            InfoNote("SnD: note for room ", tostring(v.rmid), ": ", (strip_colours(v.notes)))
+        end
+    end
+end
+
+function xset_qw_notes(name, line, wildcards)
+    local state = Trim(tostring(wildcards and wildcards.state or "")):lower()
+    if state == "" then state = snd_get_setting("qw_notes", "off") == "on" and "off" or "on" end
+    snd_set_setting("qw_notes", state, true)
+    if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
+    InfoNote("SnD: room notes after qw are ", state:upper(), ".")
+end
+
+function xset_kill_check(name, line, wildcards)
+    local state = Trim(tostring(wildcards and wildcards.state or "")):lower()
+    if state == "" then state = snd_get_setting("kill_check", "on") == "on" and "off" or "on" end
+    if state ~= "on" and state ~= "off" then
+        UsageNote("SnD: xset killcheck takes on or off.")
+        return
+    end
+    snd_set_setting("kill_check", state, false)
+    if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
+    InfoNote(state == "on"
+        and "SnD: killcheck ON -- 'campaign check' / 'gquest check' runs after every kill."
+        or  "SnD: killcheck OFF -- no check after a kill. Type 'cp check' / 'gq check' (or click ref) when you want one.")
+end
+
+function xset_gq_nearest(name, line, wildcards)
+    local state = toggle_setting("gq_nearest", wildcards, "xset gqnearest")
+    if not state then return end
+    InfoNote(state == "on"
+        and "SnD: gqnearest ON -- on a global quest, xcp runs to the closest room the mob has been recorded in (express mobs as before)."
+        or  "SnD: gqnearest OFF -- xcp picks rooms as usual.")
+end
+
+function xset_gq_dead(name, line, wildcards)
+    local state = toggle_setting("gq_dead", wildcards, "xset gqdead")
+    if not state then return end
+    if state == "off" then _repop = nil end
+    InfoNote(state == "on"
+        and "SnD: gqdead ON -- xcp goes after dead gquest mobs too. One 'where'; if missed, again when the area repops."
+        or  "SnD: gqdead OFF -- xcp skips dead mobs.")
+end
+
 -- Navigate to target at index in main_target_list.
 function xcp_goto_target(index)
     local t = main_target_list[index]
@@ -600,10 +893,10 @@ function xcp_goto_target(index)
         xg_set_active_tab(current_activity)
     end
 
-    if xcp_retry_stat ~= 0 then
-        set_target_from_main_target_list(index)
-        xcp_index_attempt = index
-        xcp_retry_stat    = 2
+    -- The list is about to be replaced: walking it now can lead back to the
+    -- mob just killed, and the number may mean another mob a second later.
+    if xcp_refresh_pending() then
+        xcp_queue({ index = index, row = t })
         return
     end
 
@@ -676,6 +969,8 @@ function xcp_goto_target(index)
     -- Nothing is queued yet for this navigation, and a previous one may have
     -- been abandoned part-way.
     set_xcp_arrival_action(nil)
+    _repop, _room_list_for = nil, nil
+    if gq_goto_target(t, arrival) then return end
 
     -- Which route this target takes decides almost everything that follows,
     -- and none of it was recoverable from a report afterwards.  One line, so
@@ -809,6 +1104,8 @@ function xcp_goto_target(index)
         if arrival then execute_in_area(t.arid, arrival) end
         if gmcp("room.info.zone") ~= t.arid then
             xrun_to(t.arid, true)
+        else
+            InfoNote("SnD: already in ", tostring(t.arid), ".")
         end
 
     else
@@ -859,6 +1156,11 @@ end
 
 -- xcp with no argument: go to first alive, known-location target.
 function xcp_noarg()
+    if xcp_refresh_pending() then
+        xcp_queue({ next = true })
+        return
+    end
+
     if snd_get_setting("xcp_targets_quest_onoff", "off") == "on" and has_active_quest() then
         target_quest_mob(true)
         if type(xg_draw_window) == "function" then xg_draw_window() end
@@ -890,7 +1192,7 @@ function xcp_noarg()
     end
 
     for i, mob in ipairs(main_target_list) do
-        if mob.is_dead == "no"
+        if (mob.is_dead == "no" or gq_hunts_dead(mob))
         and (mob.link_type == "area" or mob.link_type == "room") then
             xcp_goto_target(i)
             if type(xg_draw_window) == "function" then xg_draw_window() end
@@ -903,6 +1205,13 @@ end
 -- xcp <index> alias handler.
 function xcp_arg(name, line, wildcards)
     local index = tonumber(wildcards.index)
+
+    -- Clearing works whatever the target came from: a quest, qw or ht too.
+    if index == 0 then
+        xcp_clear_target(true)
+        InfoNote("\nSnD: Target cleared.\n")
+        return
+    end
 
     -- On both a campaign and a gquest: act on whichever the player is
     -- actually looking at, not whichever was checked last (targets.lua).
@@ -925,9 +1234,6 @@ function xcp_arg(name, line, wildcards)
         InfoNote("\nSnD: 'xcp' aborted — target list is empty.\n")
     elseif not index or index < 0 or index > #main_target_list then
         InfoNote("\nSnD: 'xcp' aborted — index " .. tostring(index) .. " out of range.\n")
-    elseif index == 0 then
-        xcp_clear_target(true)
-        InfoNote("\nSnD: Target cleared.\n")
     elseif main_target_list[index].link_type == "unknown" then
         InfoNote("\nSnD: 'xcp' aborted — no mapper data for target #" .. index .. ".\n")
     else
@@ -937,8 +1243,10 @@ function xcp_arg(name, line, wildcards)
 end
 
 function xcp_clear_target(redraw)
+    if type(maze_stop) == "function" then maze_stop(true) end
     if type(clear_target) == "function" then clear_target() end
     _saved_nav = nil
+    gq_repop_cancel()
     -- There is no target left to hunt for, so a queued arrival action would
     -- fire against a stale one the next time any navigation finishes.
     set_xcp_arrival_action(nil)
@@ -949,13 +1257,65 @@ function xcp_clear_target(redraw)
 end
 
 -- Retry handler called after cp/gq check completes.
-function xcp_retry()
-    if xcp_retry_stat == 2 then
-        xcp_retry_stat = 0
-        xcp_goto_target(xcp_index_attempt)
-    else
-        xcp_retry_stat = 0
+-- ─── XCP DURING A REFRESH ────────────────────────────────────────────────────
+-- A kill is followed by a check that rebuilds the list. An xcp typed in between
+-- is held and run on the new list. It expires, so a check whose reply never
+-- comes cannot swallow every later xcp.
+local REFRESH_WAIT_SECS = 5
+local _refresh_since, _refresh_for, _queued = nil, nil, nil
+
+-- activity: only this one's refresh is cleared; nil clears whatever is held.
+function xcp_refresh_done(activity)
+    if activity and _refresh_for and activity ~= _refresh_for then return end
+    _refresh_since, _refresh_for, _queued = nil, nil, nil
+end
+
+function xcp_refresh_pending()
+    if _refresh_since and os.time() - _refresh_since >= REFRESH_WAIT_SECS then
+        xcp_refresh_done()
     end
+    return _refresh_since ~= nil
+end
+
+function xcp_mark_refresh_pending(activity)
+    -- A kill on the other activity leaves the list xcp reads as it is.
+    if current_activity and current_activity ~= "none"
+    and current_activity ~= activity then return end
+    xcp_refresh_pending()          -- drops an expired request
+    _refresh_since, _refresh_for = os.time(), activity
+end
+
+function xcp_queue(request)
+    _queued = request
+    InfoNote("SnD: updating the list -- 'xcp' will go when it arrives.")
+end
+
+-- Called after a check has rebuilt the list.
+function xcp_retry(activity)
+    if not xcp_refresh_pending() then return end      -- includes expired
+    if activity and _refresh_for and activity ~= _refresh_for then return end
+    local request = _queued
+    xcp_refresh_done()
+    if not request then return end
+    if request.next then
+        xcp_noarg()
+        return
+    end
+    -- 1 means "the next one" on the new list. Any other number meant a mob.
+    if request.index == 1 and main_target_list[1] then
+        xcp_goto_target(1)
+        return
+    end
+    local was = request.row
+    for i, e in ipairs(main_target_list) do
+        if was and e.mob == was.mob and e.arid == was.arid
+        and e.roomName == was.roomName
+        and (e.is_dead ~= "yes" or gq_hunts_dead(e)) then
+            xcp_goto_target(i)
+            return
+        end
+    end
+    InfoNote("SnD: '", tostring(was and was.mob), "' is no longer on the list.")
 end
 
 -- ─── EXECUTE-IN-AREA ─────────────────────────────────────────────────────────
@@ -983,6 +1343,9 @@ function execute_in_area_tick()
     local ch_state = current_character_state
 
     if not cur_zone or not ch_state then return end
+
+    -- Walking a maze by hand takes as long as it takes.
+    if type(maze_trip_active) == "function" and maze_trip_active() then eiat.i = 0 end
 
     if cur_zone ~= eiat.arid then
         eiat.i = eiat.i + 1
@@ -1044,6 +1407,9 @@ function execute_in_room_tick()
     local ch_state = current_character_state
 
     if not cur_rm or not ch_state then return end
+
+    -- Walking a maze by hand takes as long as it takes.
+    if type(maze_trip_active) == "function" and maze_trip_active() then eirt.i = 0 end
 
     if cur_rm ~= eirt.rmid then
         eirt.i = eirt.i + 1
@@ -1315,6 +1681,10 @@ function search_rooms_results(results, no_autonav, mob_name)
             activity  = current_target.activity,
             target_id = current_target.index,
             mob_key   = current_target.name or "",
+            -- With mob_key, identifies the row, so the position can be
+            -- found again after the list is rebuilt.
+            arid      = current_target.area,
+            room_name = current_target.room_name,
             gotoIndex = gotoIndex,
             next_room = next_room,
             gotoArea  = gotoArea,
@@ -1425,6 +1795,8 @@ function search_rooms_results(results, no_autonav, mob_name)
     if #results == 0 then
         InfoNote("SnD: No rooms found.")
     end
+    print_full_room_notes(results, qw_room_notes)
+    qw_room_notes = nil
 
     -- Autonav (xset autonav on): when the search resolved to exactly one
     -- mapper room, navigate to it immediately instead of waiting for the

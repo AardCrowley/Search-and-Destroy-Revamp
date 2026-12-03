@@ -489,6 +489,13 @@ local function bfs_from(start_room, stop_rooms, shared_db)
     return dist
 end
 
+-- Hop counts from one room to each of several: { ["roomid"] = hops }. A room
+-- that cannot be reached is absent.
+function pathing_distances(from_room, rooms)
+    if not tonumber(from_room) then return {} end
+    return bfs_from(from_room, rooms)
+end
+
 -- ─── MAPPER PATHFINDING BRIDGE ───────────────────────────────────────────────
 
 -- Returns the Aardwolf mapper module's findpath function, or nil.

@@ -66,6 +66,7 @@ function xset_express(name, line, wildcards)
     if changed then
         -- The list already on screen was built under the old rule, so which
         -- targets count as express has just changed underneath it.
+        if type(snd_route_dirty) == "function" then snd_route_dirty() end
         if type(build_main_target_list) == "function"
         and type(current_activity) == "string"
         and (current_activity == "cp" or current_activity == "gq") then

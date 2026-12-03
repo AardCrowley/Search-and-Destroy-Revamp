@@ -1,0 +1,922 @@
+-- maze.lua (Search & Destroy)
+-- Maze guidance. In an Aardwolf maze a room always leads to the same rooms;
+-- only which direction goes where changes when the area repops. The mapper
+-- cannot see where the exits go, so S&D learns it as you walk:
+--   * connections (room -> room) are kept for good, in maze_links;
+--   * directions are kept only until the area repops.
+-- When the mapper has no path but the learned connections do, S&D runs you to
+-- the maze, guides you through ('mstep' moves one room), and carries on.
+-- It never moves by itself inside a maze.
+-- Dependencies: constants.lua, util.lua, db.lua; pathing.lua
+-- (pathing_distances), navigation.lua (do_mapper_goto).
+
+local PAIR_WINDOW  = 5     -- seconds an arrival may follow its move
+local LOOP_WAIT    = 2     -- seconds a repeated room waits before it is a loop
+local ENTRY_LIMIT  = 120   -- seconds to reach the maze before the walk is dropped
+
+local DIRECTIONS = {
+    n = "n", north = "n", e = "e", east = "e", s = "s", south = "s",
+    w = "w", west = "w", u = "u", up = "u", d = "d", down = "d",
+}
+local DIR_ORDER = { "n", "e", "s", "w", "u", "d" }
+
+-- The only commands that may be sent between a move and its arrival. Anything
+-- else might move you another way (recall, a portal, a special exit, a speedwalk
+-- ...), so a move it overlaps is not trusted.
+local HARMLESS = {
+    l = true, look = true, scan = true, exits = true, con = true, consider = true,
+    where = true, map = true, who = true, i = true, inv = true, inventory = true,
+    eq = true, equipment = true, score = true, sc = true, affects = true, aff = true,
+}
+
+local _pending = nil      -- { dir, from, at, looped? } or { poisoned = true, at, mv? }
+                          -- mv: when the last move that may still be on its way was sent
+local _here    = nil      -- the last room.info: { rmid, arid, maze, exits }
+local _dirs    = {}       -- [area][from][dir] = to, since the last repop
+local _seen    = {}       -- [area][room] = its exits, since the last repop
+local _stepped = nil      -- { from, dir }: the last mstep
+local _generation = 0     -- changes whenever guidance starts or stops
+local _links   = {}       -- [area] = { [from] = { [to] = true } }  (cache)
+local _trip    = nil      -- { target, area, graph, entered }
+local _done    = {}       -- [area] = true once "every exit linked" has been said (until a repop)
+local maze_all_linked      -- (room) -> true when nothing reachable has anything left to learn
+
+-- High-resolution time where MUSHclient offers it.
+function maze_now()
+    if type(utils) == "table" and type(utils.timer) == "function" then return utils.timer() end
+    return os.time()
+end
+
+local function guide_on()
+    return snd_get_setting("maze_guide", "on") ~= "off"
+end
+
+-- ─── STORED CONNECTIONS ──────────────────────────────────────────────────────
+
+local TABLE_SQL = "CREATE TABLE IF NOT EXISTS maze_links (" ..
+    "fromuid INTEGER NOT NULL, touid INTEGER NOT NULL, area TEXT NOT NULL, " ..
+    "PRIMARY KEY (fromuid, touid))"
+
+-- How many exits each maze room has. A room whose exits all lead somewhere
+-- known (as many distinct links as exits) has nothing left to learn.
+local ROOMS_SQL = "CREATE TABLE IF NOT EXISTS maze_rooms (" ..
+    "uid INTEGER PRIMARY KEY, area TEXT NOT NULL, exits INTEGER NOT NULL)"
+
+local function with_links_db(what, fn)
+    local db = db_open()
+    local ok, err = pcall(function()
+        dbcheck(db, db:exec(TABLE_SQL), "maze_links: create")
+        dbcheck(db, db:exec(ROOMS_SQL), "maze_rooms: create")
+        fn(db)
+    end)
+    db_close(db)
+    if not ok then DebugNote("SnD: maze " .. what .. " failed: " .. tostring(err)) end
+    return ok
+end
+
+local function area_links(area)
+    if _links[area] then return _links[area] end
+    local out = {}
+    local ok = with_links_db("read", function(db)
+        for r in db:nrows("SELECT fromuid, touid FROM maze_links WHERE area = " .. fixsql(area)) do
+            local from, to = tonumber(r.fromuid), tonumber(r.touid)
+            out[from] = out[from] or {}
+            out[from][to] = true
+        end
+    end)
+    if ok then _links[area] = out end
+    return out
+end
+
+local _exitn = {}        -- [area] = { [uid] = number of exits }  (cache)
+local _names = {}        -- [uid] = room name, as last seen
+
+local function area_exit_counts(area)
+    if _exitn[area] then return _exitn[area] end
+    local out = {}
+    local ok = with_links_db("read exits", function(db)
+        for r in db:nrows("SELECT uid, exits FROM maze_rooms WHERE area = " .. fixsql(area)) do
+            out[tonumber(r.uid)] = tonumber(r.exits)
+        end
+    end)
+    if ok then _exitn[area] = out end
+    return out
+end
+
+local function exit_count(area, uid) return area_exit_counts(area)[uid] end
+
+local function record_exits(area, uid, n)
+    local known = area_exit_counts(area)
+    if known[uid] == n then return end
+    if with_links_db("save exits", function(db)
+        dbcheck(db, db:exec(string.format(
+            "INSERT OR REPLACE INTO maze_rooms (uid, area, exits) VALUES (%d, %s, %d)",
+            uid, fixsql(area), n)), "maze_rooms: save")
+    end) then
+        known[uid] = n
+    end
+end
+
+-- Distinct rooms this room is known to lead to (not itself).
+local function link_count(area, uid)
+    local n = 0
+    for to in pairs(area_links(area)[uid] or {}) do if to ~= uid then n = n + 1 end end
+    return n
+end
+
+local function count_maze_rooms(area)
+    local n = 0
+    for _ in pairs(area_exit_counts(area)) do n = n + 1 end
+    return n
+end
+
+local function exits_linked(area, uid)
+    local n = exit_count(area, uid)
+    return n ~= nil and link_count(area, uid) >= n
+end
+
+local function label(uid)
+    local name = _names[uid]
+    return name and string.format("%s (%d)", name, uid) or tostring(uid)
+end
+
+local function insert_link(db, from, to, area)
+    dbcheck(db, db:exec(string.format(
+        "INSERT OR IGNORE INTO maze_links (fromuid, touid, area) VALUES (%d, %d, %s)",
+        from, to, fixsql(area))), "maze_links: add")
+    return db:changes()
+end
+
+local function save_link(from, to, area)
+    local known = area_links(area)
+    if known[from] and known[from][to] then return end
+    if with_links_db("save", function(db) insert_link(db, from, to, area) end) then
+        known[from] = known[from] or {}
+        known[from][to] = true
+    end
+end
+
+local function forget_link(from, to, area)
+    if with_links_db("drop", function(db)
+        dbcheck(db, db:exec(string.format(
+            "DELETE FROM maze_links WHERE fromuid = %d AND touid = %d", from, to)), "maze_links: drop")
+    end) then
+        local known = area_links(area)
+        if known[from] then known[from][to] = nil end
+    end
+end
+
+-- ─── DIRECTIONS SINCE THE LAST REPOP ─────────────────────────────────────────
+
+local function dirs_of(area, from)
+    return _dirs[area] and _dirs[area][from] or {}
+end
+
+-- Returns the room this exit led to before, when it now leads elsewhere: the
+-- area repopped without saying, so every direction is forgotten. The
+-- connections between rooms (maze_links) are never touched.
+local function set_dir(area, from, dir, to)
+    local before = dirs_of(area, from)[dir]
+    local repopped
+    if before and before ~= to then
+        _dirs[area], _seen[area], _done[area] = nil, nil, nil
+        repopped = before
+    end
+    _dirs[area] = _dirs[area] or {}
+    _dirs[area][from] = _dirs[area][from] or {}
+    _dirs[area][from][dir] = to
+    return repopped
+end
+
+local function say_repop(from, dir, expected, got)
+    InfoNote("SnD: maze: ", label(from), " -", dir, "-> led to ", label(got), ", not ", label(expected),
+             " as before: the area must have repopped. The exits are forgotten; the connections ",
+             "between rooms are kept.")
+end
+
+-- The direction from one maze room to another, if walked since the repop.
+function maze_known_dir(from, to)
+    for _, byroom in pairs(_dirs) do
+        for dir, dest in pairs(byroom[tonumber(from)] or {}) do
+            if dest == tonumber(to) then return dir end
+        end
+    end
+end
+
+function maze_on_repop(zone)
+    if not zone or not _dirs[zone] then return end
+    _dirs[zone], _seen[zone], _stepped = nil, nil, nil
+    _done[zone] = nil
+    if _trip and _trip.area == zone and _trip.entered then
+        InfoNote("SnD: maze: ", zone, " repopped -- the exits have moved. The rooms they join have not.")
+    end
+end
+
+-- ─── WATCHING MOVES ──────────────────────────────────────────────────────────
+
+-- 'moving': the command that caused this was itself a move. Whatever else was
+-- typed, a move still on its way is remembered in 'mv' -- only that holds mstep
+-- back; a typed command alone never does.
+local _mstep_sending = false  -- mstep is sending its own move right now
+
+local function poison(now, moving)
+    local old = _pending
+    if old and old.own then return end   -- mstep chose that exit itself: other commands do not change what it learns
+    local mv
+    if moving then mv = now
+    elseif old and old.poisoned then mv = old.mv
+    elseif old and old.dir then mv = old.at end
+    _pending = { poisoned = true, at = now, mv = mv }
+end
+
+-- A room repeated after a move, with nothing else arriving since: that exit
+-- leads back where you were, until the next repop. Never saved for good.
+local function settle_loop(now)
+    local p = _pending
+    if p and p.looped and now - p.looped >= LOOP_WAIT then
+        _pending = nil
+        if _here then
+            local was = set_dir(_here.arid, p.from, p.dir, p.from)
+            if was then say_repop(p.from, p.dir, was, p.from) end
+        end
+    end
+end
+
+function maze_step_flush()
+    settle_loop(maze_now())
+end
+
+-- Every command sent to the game passes through here (OnPluginSend).
+function maze_on_send(text)
+    local cmd = tostring(text or ""):lower():match("^%s*(.-)%s*$")
+    local now = maze_now()
+    local dir = DIRECTIONS[cmd]
+    if _mstep_sending and dir then
+        -- mstep's own move: it knows the room and the exit it chose, so nothing
+        -- sent around it needs watching.
+        _pending = nil
+        if _here and _here.exits[dir] ~= nil then
+            _pending = { dir = dir, from = _here.rmid, at = now, own = true }
+        end
+        return
+    end
+    if not dir then
+        local word = cmd:match("^%S*")
+        if word == "" or (HARMLESS[word] and not cmd:find("[;\n]")) then return end
+        poison(now)
+        return
+    end
+    settle_loop(now)
+    if _pending and now - _pending.at < PAIR_WINDOW then
+        -- Something is still on its way: which arrival is this move's is a guess.
+        poison(now, true)
+        return
+    end
+    _pending = nil
+    -- A move that cannot happen must not be paired with a later arrival.
+    if current_character_state == "3" and _here and _here.maze
+    and _here.exits[dir] ~= nil then
+        _pending = { dir = dir, from = _here.rmid, at = now }
+    end
+end
+
+-- The character's state changed: a fight or a stun can move you by itself.
+function maze_on_state(state)
+    if _pending and not _pending.poisoned and tostring(state) ~= "3" then
+        _pending = { poisoned = true, at = maze_now() }   -- a fight or stun can move you by itself
+    end
+end
+
+local function snapshot(room)
+    return {
+        rmid = tonumber(room.rmid), arid = room.arid, name = room.name,
+        maze = tostring(room.maze) == "1", exits = room.exits or {},
+    }
+end
+
+-- ─── THE MAP THE GUIDE WORKS FROM ────────────────────────────────────────────
+
+-- The target's area: the mapper's exits plus the learned connections.
+-- graph.next[from][to] = direction | true (learned);  graph.maze[uid] = true.
+local function load_graph(area)
+    local graph = { next = {}, prev = {}, maze = {}, name = {}, learned = {} }
+    local function add(from, to, how)
+        graph.next[from] = graph.next[from] or {}
+        graph.prev[to]   = graph.prev[to] or {}
+        if graph.next[from][to] == nil or how ~= true then graph.next[from][to] = how end
+        graph.prev[to][from] = true
+    end
+    if not mapper_db_file then return graph end
+    local level = tonumber(gmcp("char.status.level")) or 201
+    local mapdb = sqlite3.open(mapper_db_file)
+    local ok, err = pcall(function()
+        for r in mapdb:nrows("SELECT uid, name, info FROM rooms WHERE area = " .. fixsql(area)) do
+            local id = tonumber(r.uid)
+            if id then
+                graph.name[id] = r.name
+                if tostring(r.info or ""):find("maze", 1, true) then graph.maze[id] = true end
+            end
+        end
+        for r in mapdb:nrows(
+            "SELECT e.fromuid AS f, e.touid AS t, e.dir AS dir, e.level AS lvl FROM exits e " ..
+            "JOIN rooms r ON r.uid = e.fromuid WHERE r.area = " .. fixsql(area)
+        ) do
+            local from, to = tonumber(r.f), tonumber(r.t)
+            if from and to and to > 0 and (tonumber(r.lvl) or 0) <= level then
+                add(from, to, r.dir)
+            end
+        end
+    end)
+    mapdb:close()
+    if not ok then DebugNote("SnD: maze map failed: " .. tostring(err)) end
+    for from, dests in pairs(area_links(area)) do
+        graph.maze[from] = true
+        for to in pairs(dests) do
+            graph.learned[from .. ">" .. to] = true
+            add(from, to, true)
+        end
+    end
+    for id in pairs(mazeStartRooms or {}) do
+        if graph.name[tonumber(id)] then graph.maze[tonumber(id)] = true end
+    end
+    return graph
+end
+
+-- Rooms from 'from' to the first one 'wanted' accepts, or nil.
+local function walk_to(next_of, from, wanted)
+    local came, queue, i = { [from] = false }, { from }, 1
+    while queue[i] do
+        local at = queue[i]
+        if at ~= from and wanted(at) then
+            local path = { at }
+            while came[path[1]] do table.insert(path, 1, came[path[1]]) end
+            return path
+        end
+        local order = {}
+        for to in pairs(next_of(at)) do order[#order + 1] = to end
+        table.sort(order)
+        for _, to in ipairs(order) do
+            if came[to] == nil then came[to] = at; queue[#queue + 1] = to end
+        end
+        i = i + 1
+    end
+end
+
+local function mapper_reaches(from, to)
+    if from == to then return true end
+    local d = pathing_distances(from, { to })
+    return d[tostring(to)] ~= nil
+end
+
+-- Where to enter the maze for 'target': rooms from which a route to it uses
+-- learned connections, nearest the target first; the first one you can get to.
+local function find_entrance(graph, here, target)
+    local used, queue, i = { [target] = false }, { target }, 1
+    local candidates = {}
+    while queue[i] do
+        local at = queue[i]
+        if used[at] and graph.maze[at] then candidates[#candidates + 1] = at end
+        local order = {}
+        for from in pairs(graph.prev[at] or {}) do order[#order + 1] = from end
+        table.sort(order)
+        for _, from in ipairs(order) do
+            if used[from] == nil then
+                used[from] = used[at] or graph.learned[from .. ">" .. at] == true
+                queue[#queue + 1] = from
+            end
+        end
+        i = i + 1
+    end
+    if used[here] and graph.maze[here] then return here end     -- already inside
+    if #candidates == 0 then return nil end
+    local reach = pathing_distances(here, candidates)
+    for _, room in ipairs(candidates) do
+        if reach[tostring(room)] then return room end
+    end
+end
+
+-- ─── GUIDANCE ────────────────────────────────────────────────────────────────
+
+local function untried(area, room)
+    local known, out = dirs_of(area, room.rmid), {}
+    for _, d in ipairs(DIR_ORDER) do
+        if room.exits[d] ~= nil and not known[d] then out[#out + 1] = d end
+    end
+    return out
+end
+
+local advice
+
+-- The next room on the way, and the directions that may lead there:
+-- one if it is known, otherwise all not ruled out.
+function advice(room)
+    local path = walk_to(function(at) return _trip.graph.next[at] or {} end,
+                         room.rmid, function(at) return at == _trip.target end)
+    if not path then return nil end
+    local to = path[2]
+    for _, d in ipairs(DIR_ORDER) do
+        if room.exits[d] ~= nil and dirs_of(_trip.area, room.rmid)[d] == to then
+            return to, { d }, true
+        end
+    end
+    local how = _trip.graph.next[room.rmid][to]
+    if how ~= true and DIRECTIONS[how] then return to, { how }, true end
+    local left = untried(_trip.area, room)
+    if #left == 0 and how == true then
+        -- Every exit has been walked and none leads there: that stored
+        -- connection is wrong. Drop it (walking it again would save it again).
+        _trip.graph.next[room.rmid][to] = nil
+        forget_link(room.rmid, to, _trip.area)
+        return advice(room)
+    end
+    if #left == 0 then
+        -- Every exit goes elsewhere, so what is remembered here is out of date.
+        if _dirs[_trip.area] then _dirs[_trip.area][room.rmid] = nil end
+        left = untried(_trip.area, room)
+    end
+    return to, left, false
+end
+
+local function step_link()
+    if type(Hyperlink) == "function" then
+        Hyperlink("mstep", "  [mstep]", "Move one room", "#00B4E0", "", false, true)
+        print("")
+    end
+end
+
+-- Says how to get on from the room you are in.
+function maze_guide_now()
+    if not _trip or not _here then return end
+    local to, dirs, sure = advice(_here)
+    if not to then
+        InfoNote("SnD: maze: no learned way from here to the target. 'mstep' tries an exit ",
+                 "not yet tried, and S&D learns as you go; 'mstop' ends this.")
+    else
+        local name = tostring(_trip.graph.name[to] or "?")
+        if sure then
+            InfoNote("SnD: maze: go ", dirs[1], " -> ", name, " (", to, ")")
+        else
+            InfoNote("SnD: maze: next is ", name, " (", to, "). Direction not known yet; try: ",
+                     table.concat(dirs, " "))
+        end
+    end
+    step_link()
+end
+
+local function end_trip()
+    _trip, _generation = nil, _generation + 1
+end
+
+-- Disconnected, another character, or the target given up: nothing carries on.
+function maze_reset()
+    end_trip()
+    _pending, _stepped = nil, nil
+end
+
+function maze_stop(quiet)
+    if _trip and not quiet then InfoNote("SnD: maze guidance stopped.") end
+    end_trip()
+end
+
+-- Alias handler: 'mstop' (an alias passes arguments maze_stop does not take).
+function maze_stop_alias()
+    if not _trip then InfoNote("SnD: no maze guidance is running.") end
+    maze_stop()
+end
+
+function maze_trip_active()
+    return _trip ~= nil
+end
+
+-- Out of the maze: hand the rest of the way back to the mapper. Not if
+-- anything has stopped or replaced the guidance during the pause.
+function maze_continue(target, generation)
+    if generation == _generation and type(do_mapper_goto) == "function" then do_mapper_goto(tostring(target)) end
+end
+
+local function follow_trip(room, moved)
+    if not _trip.entered and maze_now() - _trip.started > ENTRY_LIMIT then
+        end_trip()                       -- the run to the maze was given up
+        return
+    end
+    if room.rmid == _trip.target then
+        end_trip()                       -- arrival itself is noticed elsewhere
+        return
+    end
+    if room.arid ~= _trip.area then
+        if _trip.entered then
+            InfoNote("SnD: maze: you have left ", _trip.area, " -- guidance stopped.")
+            end_trip()
+        end
+        return
+    end
+    if room.maze then
+        _trip.entered = true
+        if moved then maze_guide_now() end
+        return
+    end
+    if not _trip.entered then return end          -- still on the way in
+    if mapper_reaches(room.rmid, _trip.target) then
+        local target = _trip.target
+        InfoNote("SnD: maze: you are through. Carrying on to room ", target, ".")
+        end_trip()
+        DoAfterSpecial(0.5, string.format("maze_continue(%d, %d)", target, _generation),
+                       sendto.script)
+    elseif advice(room) then
+        if moved then maze_guide_now() end
+    else
+        InfoNote("SnD: maze: this room does not lead on to the target -- guidance stopped. ",
+                 "'xcp' or 'go' starts again.")
+        end_trip()
+    end
+end
+
+-- Every room.info from the game.
+function maze_on_room(current, previous)
+    local room = snapshot(current)
+    if not room.rmid or room.rmid <= 0 then _here, _pending = nil, nil return end
+    local was, now = _here, maze_now()
+    if _stepped then _stepped.waiting = false end
+    _here = room
+    local moved = not was or was.rmid ~= room.rmid
+
+    if room.name and room.name ~= "" then _names[room.rmid] = room.name end
+    if room.maze then
+        _seen[room.arid] = _seen[room.arid] or {}
+        _seen[room.arid][room.rmid] = room.exits
+        local n = 0
+        for _ in pairs(room.exits) do n = n + 1 end
+        record_exits(room.arid, room.rmid, n)
+    end
+
+    local p = _pending
+    if p and p.poisoned then
+        if now - p.at >= PAIR_WINDOW then _pending = nil
+        elseif moved then p.mv = nil end    -- something arrived: nothing is known to be in flight
+    elseif p and was and p.from == was.rmid and now - p.at <= PAIR_WINDOW then
+        if moved then
+            local expected = set_dir(was.arid, p.from, p.dir, room.rmid)
+            if expected then say_repop(p.from, p.dir, expected, room.rmid) end
+            local fresh = not (area_links(was.arid)[p.from] or {})[room.rmid]
+            save_link(p.from, room.rmid, was.arid)
+            -- Said for mstep's own moves and for anything new; the rest only in debug.
+            local total, linked = exit_count(was.arid, p.from), link_count(was.arid, p.from)
+            local progress = ""
+            if total and linked >= total then
+                progress = string.format(" All %d exit%s of %s are linked.", total, total == 1 and "" or "s", label(p.from))
+            elseif total then
+                progress = string.format(" %d of %d exits of %s linked.", linked, total, label(p.from))
+            end
+            local say = (p.own or fresh) and InfoNote or DebugNote
+            say("SnD: maze: ", label(p.from), " -", p.dir, "-> ", label(room.rmid), ".", progress)
+            -- The last exit of the last room: say so now, not at the next mstep.
+            if room.maze then
+                if maze_all_linked(room) then
+                    if not _done[room.arid] then
+                        _done[room.arid] = true
+                        InfoNote(string.format(
+                            "SnD: maze: every maze room reached from here has all exits linked (%d rooms known). " ..
+                            "Nothing left to learn until the area repops.", count_maze_rooms(room.arid)))
+                    end
+                else
+                    _done[room.arid] = nil
+                end
+            end
+            if _trip and was.arid == _trip.area then
+                _trip.graph.maze[p.from] = true
+                _trip.graph.next[p.from] = _trip.graph.next[p.from] or {}
+                if _trip.graph.next[p.from][room.rmid] == nil then
+                    _trip.graph.next[p.from][room.rmid] = true
+                end
+            end
+            _pending = nil
+        else
+            -- Perhaps a loop, perhaps the game re-sending the room ahead of
+            -- the real arrival: wait and see.
+            p.looped = now
+        end
+    elseif moved then
+        _pending = nil
+    end
+
+    if _trip then follow_trip(room, moved) end
+end
+
+-- ─── TAKING OVER A WALK ──────────────────────────────────────────────────────
+
+local function room_area(uid)
+    local area
+    if not mapper_db_file then return nil end
+    local mapdb = sqlite3.open(mapper_db_file)
+    pcall(function()
+        for r in mapdb:nrows("SELECT area FROM rooms WHERE uid = " .. fixsql(tostring(uid))) do
+            area = r.area
+        end
+    end)
+    mapdb:close()
+    return area
+end
+
+-- Called for every walk S&D starts. True when it has taken the walk over (and
+-- sent the character to the maze itself).
+function maze_takeover(rmid, arid)
+    local target = tonumber(rmid)
+    end_trip()                      -- a new walk replaces any guidance
+    if not guide_on() or not target or type(pathing_distances) ~= "function" then return false end
+    local here = tonumber(gmcp("room.info.num"))
+    if not here or here == target then return false end
+    local area = room_area(target) or arid
+    if not area then return false end
+
+    local graph = load_graph(area)
+    -- Only areas with a maze are worth the time of a path search.
+    if next(graph.maze) == nil then return false end
+    if mapper_reaches(here, target) then return false end
+
+    local entrance = find_entrance(graph, here, target)
+    if not entrance then
+        InfoNote("SnD: no mapper path, and no learned way through the maze in ", area,
+                 " yet. Get to the maze and 'mstep' through it; S&D learns each exit.")
+        return false
+    end
+
+    _trip = { target = target, area = area, graph = graph, entered = false,
+              started = maze_now() }
+    if entrance == here then
+        _trip.entered = true
+        InfoNote("SnD: maze: the way to room ", target, " is through this maze.")
+        maze_guide_now()
+    else
+        InfoNote("SnD: maze: the mapper has no path to room ", target, ", but there is a way ",
+                 "through a maze. Running to ", tostring(graph.name[entrance] or "it"),
+                 " (", entrance, "); guidance starts there.")
+        do_mapper_goto(tostring(entrance))
+    end
+    return true
+end
+
+-- ─── STEPPING ────────────────────────────────────────────────────────────────
+
+-- Still something to learn at a room: not every exit linked yet, and (when
+-- it has been seen since the repop) an exit not yet tried.
+local function wants(area, uid)
+    if exits_linked(area, uid) then return false end
+    local exits = _seen[area] and _seen[area][uid]
+    if not exits then return true end
+    local known = dirs_of(area, uid)
+    for _, d in ipairs(DIR_ORDER) do
+        if exits[d] ~= nil and not known[d] then return true end
+    end
+    return false
+end
+
+-- A room worth walking through: one we have learned something about.
+local function is_maze_room(area, uid)
+    return exit_count(area, uid) ~= nil or area_links(area)[uid] ~= nil
+end
+
+-- Toward the nearest maze room that still has something to learn, through the
+-- connections learned (for good) and the directions known this repop.
+local function path_toward_wanted(here)
+    local area = here.arid
+    return walk_to(function(at)
+        local out = {}
+        for _, to in pairs(dirs_of(area, at)) do
+            if to ~= at and is_maze_room(area, to) then out[to] = true end
+        end
+        for to in pairs(area_links(area)[at] or {}) do
+            if to ~= at and is_maze_room(area, to) then out[to] = true end
+        end
+        return out
+    end, here.rmid, function(at) return wants(area, at) end)
+end
+
+function maze_all_linked(room)
+    return not wants(room.arid, room.rmid) and path_toward_wanted(room) == nil
+end
+
+-- 'mstep': one move, only when you ask for it.
+function maze_step()
+    if not _here or not (_here.maze or (_trip and _trip.entered)) then
+        InfoNote("SnD: mstep: you are not in a maze.")
+        return
+    end
+    if current_character_state ~= "3" then
+        InfoNote("SnD: mstep: you need to be standing and out of combat.")
+        return
+    end
+    local now = maze_now()
+    settle_loop(now)
+    local p = _pending
+    -- Only a move that may still be arriving holds mstep back: not a command
+    -- typed in between, and never for longer than the pairing window.
+    local in_flight = _stepped and _stepped.waiting and now - _stepped.at < PAIR_WINDOW
+    if in_flight then
+        InfoNote("SnD: mstep: waiting for the last move to arrive.")
+        return
+    end
+    if p and p.looped then
+        InfoNote("SnD: mstep: one moment -- checking where that exit led.")
+        return
+    end
+    if next(_here.exits) == nil then
+        InfoNote("SnD: mstep: this room shows no exit to try.")
+        return
+    end
+
+    local area = _here.arid
+    local dir, sure, choices
+    if _trip then
+        local to, dirs, known = advice(_here)
+        if to then dir, sure, choices = dirs[1], known, dirs end
+    end
+    if not dir and wants(area, _here.rmid) then
+        choices = untried(area, _here)
+        dir = choices[1]
+    end
+    if not dir then
+        -- Nothing left to learn here: on to the nearest room that has.
+        local path = path_toward_wanted(_here)
+        if path then
+            local to = path[#path]
+            dir = maze_known_dir(_here.rmid, path[2])
+            sure = dir ~= nil
+            if not dir then
+                choices = untried(area, _here)
+                if #choices == 0 then          -- what is remembered here is out of date
+                    if _dirs[area] then _dirs[area][_here.rmid] = nil end
+                    choices = untried(area, _here)
+                end
+                dir = choices[1]
+            end
+            local total = exit_count(area, _here.rmid)
+            InfoNote("SnD: mstep: ", label(_here.rmid),
+                exits_linked(area, _here.rmid)
+                    and string.format(" has all %d exit%s linked", total, total == 1 and "" or "s")
+                    or " has no exit left to try",
+                "; heading for ", label(to), ", which still has exits to learn.")
+        else
+            InfoNote(string.format(
+                "SnD: mstep: every maze room reached from here has all exits linked (%d rooms known). " ..
+                "Nothing left to learn until the area repops.", count_maze_rooms(area)))
+            return
+        end
+    end
+    if not dir then
+        InfoNote("SnD: mstep: this room shows no exit to try.")
+        return
+    end
+    -- Still in the room after trying one (a very late loop, a shut door):
+    -- move on to the next instead of repeating it.
+    if not sure and _stepped and _stepped.from == _here.rmid then
+        for i, d in ipairs(choices) do
+            if d == _stepped.dir then dir = choices[i % #choices + 1] break end
+        end
+    end
+    _stepped = { from = _here.rmid, dir = dir, at = now, waiting = true }
+    _mstep_sending = true
+    local ok, err = pcall(Execute, dir)
+    _mstep_sending = false
+    if not ok then error(err, 0) end
+end
+
+-- ─── COMMANDS ────────────────────────────────────────────────────────────────
+
+function xset_maze_guide(name, line, wildcards)
+    local state = tostring(wildcards and wildcards.state or ""):lower():match("^%s*(.-)%s*$")
+    if state == "" then state = guide_on() and "off" or "on" end
+    snd_set_setting("maze_guide", state, true)
+    if state == "off" then end_trip() end
+    if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
+    InfoNote("SnD: maze guidance is ", state:upper(), ". Mazes are learned either way.")
+end
+
+function xset_maze_links()
+    local rows = {}
+    with_links_db("count", function(db)
+        for r in db:nrows("SELECT area, COUNT(*) AS n, COUNT(DISTINCT fromuid) AS rooms " ..
+                          "FROM maze_links GROUP BY area ORDER BY area") do
+            rows[#rows + 1] = r
+        end
+    end)
+    if #rows == 0 then
+        InfoNote("SnD: no maze connections learned yet. Walk a maze, or 'xset maze import'.")
+        return
+    end
+    InfoNote("SnD: learned maze connections:")
+    for _, r in ipairs(rows) do
+        InfoNote(string.format("  %-14s %4d connections from %3d rooms", r.area, r.n, r.rooms))
+    end
+end
+
+-- ─── SHARING: EXPORT AND IMPORT ──────────────────────────────────────────────
+-- A plain text file, one connection per line: "<from room> <to room> <area>".
+-- Lines starting with # are comments. It lives in MUSHclient's own folder.
+
+local DEFAULT_FILE = "SnD_maze_links"
+
+-- The path for a file name given by the player: a plain name only, so a command
+-- cannot reach outside MUSHclient's folder. ".txt" is added when there is no
+-- extension.
+local function links_file(name)
+    name = (name and name ~= "") and name or DEFAULT_FILE
+    if not name:match("^[%w_%-%.]+$") or name:find("..", 1, true) then
+        InfoNote("SnD: use a plain file name (letters, numbers, - _ .), not a path.")
+        return nil
+    end
+    if not name:find("%.") then name = name .. ".txt" end
+    return GetInfo(66) .. name, name
+end
+
+function xset_maze_export(name, line, wildcards)
+    local path, shown = links_file(wildcards and wildcards.file)
+    if not path then return end
+    local rows = {}
+    with_links_db("export", function(db)
+        for r in db:nrows("SELECT fromuid, touid, area FROM maze_links ORDER BY area, fromuid, touid") do
+            rows[#rows + 1] = string.format("%d %d %s", r.fromuid, r.touid, r.area)
+        end
+    end)
+    if #rows == 0 then
+        InfoNote("SnD: nothing to export: no maze connections have been learned yet.")
+        return
+    end
+    local f, err = io.open(path, "w")
+    if not f then
+        ErrorNote("SnD: could not write ", path, ": ", tostring(err))
+        return
+    end
+    local ok = f:write("# Search & Destroy maze connections: <from room> <to room> <area>\n",
+                       table.concat(rows, "\n"), "\n")
+    local closed = f:close()
+    if not (ok and closed) then
+        ErrorNote("SnD: writing ", path, " failed; the file may be incomplete.")
+        return
+    end
+    InfoNote("SnD: exported ", #rows, " maze connections to ", path)
+    InfoNote("SnD: someone else can put the file in their MUSHclient folder and run 'xset maze import ",
+             shown:gsub("%.txt$", ""), "'.")
+end
+
+function xset_maze_import(name, line, wildcards)
+    local path = links_file(wildcards and wildcards.file)
+    if not path then return end
+    local f = io.open(path, "r")
+    if not f then
+        InfoNote("SnD: nothing to import: ", path, " was not found.")
+        return
+    end
+    local found, skipped = {}, 0
+    for text in f:lines() do
+        text = text:gsub("\r$", "")
+        if text:match("%S") and not text:match("^%s*#") then
+            local from, to, area = text:match("^%s*(%d+)%s+(%d+)%s+([%w_%-]+)%s*$")
+            from, to = tonumber(from), tonumber(to)
+            if from and to and from > 0 and to > 0 and from ~= to then
+                found[#found + 1] = { from, to, area }
+            else
+                skipped = skipped + 1
+            end
+        end
+    end
+    f:close()
+    -- The mapper's area for the room left wins; a room it does not know keeps
+    -- the file's.
+    local added = 0
+    local saved = with_links_db("import", function(db)
+        execute_in_transaction(db, function(db)
+            for _, c in ipairs(found) do
+                local area = room_area(c[1]) or c[3]
+                added = added + insert_link(db, c[1], c[2], area)
+            end
+        end)
+    end)
+    _links = {}
+    if not saved then
+        ErrorNote("SnD: the maze import failed; nothing was changed.")
+        return
+    end
+    InfoNote("SnD: imported ", added, " new maze connections (", #found - added,
+             " were already known", skipped > 0 and (", " .. skipped .. " lines skipped") or "", ").")
+end
+
+-- Re-reads the stored connections on next use.
+function xset_maze_forget_cache()
+    _links = {}
+end
+
+-- 'xset maze forget': drop what was learned about the area you are in.
+function xset_maze_forget()
+    local area = _here and _here.arid
+    if not area then
+        InfoNote("SnD: stand in the area whose maze connections you want to forget.")
+        return
+    end
+    if with_links_db("forget", function(db)
+        dbcheck(db, db:exec("DELETE FROM maze_links WHERE area = " .. fixsql(area)), "maze_links: forget")
+    end) then
+        _links[area], _dirs[area], _seen[area] = nil, nil, nil
+        end_trip()
+        InfoNote("SnD: forgot the learned maze connections for ", area, ".")
+    end
+end

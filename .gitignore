@@ -1,0 +1,10 @@
+# Player data, logs and local files never belong here.
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.bak
+*.orig
+*.backup
+*.zip
+dist/

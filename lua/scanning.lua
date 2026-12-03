@@ -10,6 +10,7 @@ local scan_full_display        = {}
 local mobs_in_scanned_room     = {}
 local doors_in_scanned_room    = {}
 local scanned_mobs_here        = {}
+local players_here             = 0   -- roomchars counts these lines too
 
 -- Flags set during scan processing.
 local scanning_current_room    = false
@@ -48,6 +49,7 @@ function scan_start()
     EnableTriggerGroup("scan", true)
     doors_in_scanned_room = {}
     scanned_mobs_here     = {}
+    players_here          = 0
     scan_full_display     = {{doors = doors_in_scanned_room}}
 end
 
@@ -96,7 +98,7 @@ function scan_end()
             play_target_found_sound()
         else
             if running_smart_scan
-            and #scanned_mobs_here < mob_count_here then
+            and #scanned_mobs_here + players_here < mob_count_here then
                 InfoNote("SnD: Potential noscan mob. Running consider.")
                 consider_begin(true)
                 SendNoEcho("con")
@@ -117,6 +119,7 @@ end
 function scan_location_current_room(name, line, wildcards, style)
     scanning_current_room = true
     scanned_mobs_here     = {}
+    players_here          = 0
     _setup_scan_room(style)
 end
 
@@ -143,9 +146,22 @@ end
 function scan_mob(name, line, wildcards, style)
     -- Skip player lines. (Player) can appear in flags or mob_name; check all three patterns.
     local mob_name_raw = wildcards.mob_name
+    -- The short form '(P)' is not among the trigger's flags, so it arrives at
+    -- the front of the name, among any other leading (flags).
+    local rest = mob_name_raw
+    while true do
+        local flag, after = rest:match("^%s*(%b())(.*)$")
+        if not flag then break end
+        if flag == "(P)" then
+            if scanning_current_room then players_here = players_here + 1 end
+            return
+        end
+        rest = after
+    end
     if string.match(wildcards.flags or "", "%(Player%)") or
        string.find(wildcards.flags  or "", "(P)", 1, true) or
        string.match(mob_name_raw,          "%(Player%)") then
+        if scanning_current_room then players_here = players_here + 1 end
         return
     end
     -- Strip flags (R)(I)(H) etc. for storage and activity matching;

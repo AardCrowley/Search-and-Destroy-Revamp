@@ -148,7 +148,7 @@ going_to_room = nil
 -- Defaults here are intentionally hardcoded.  init_xml_settings() (called from
 -- init_plugin_after_load() after DB migration) overwrites these with values from
 -- the settings table, so they only apply for the brief window before DB init.
-win = "sd_window_" .. GetPluginID()
+win = "snd_window_" .. GetPluginID()
 
 mshow = {}
 
@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.0.6"
+SND_VERSION = "6.0.7"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -332,6 +332,7 @@ function init_xml_settings()
     -- would look identical to a release install.
     snd_update_channel          = snd_get_setting("snd_update_channel",       "")
     apply_xset_gqalias()
+    apply_xset_cpalias()
 end
 
 -- ─── LIFECYCLE HANDLERS ───────────────────────────────────────────────────────
@@ -360,12 +361,17 @@ _snd_mapper_path_parts = {}
 function OnPluginBroadcast(msg, id, name, text)
     if msg == 502 and id == PLUGIN_ID_MAPPER then
         _snd_mapper_path_raw = text
+        -- Only S&D's own lookups empty this; a player who walks with the mapper
+        -- alone would otherwise grow it for the whole session.
+        if #_snd_mapper_path_parts >= 20 then _snd_mapper_path_parts = {} end
         _snd_mapper_path_parts[#_snd_mapper_path_parts + 1] = text
     end
 
     if id == _GMCP_HANDLER_ID then
         if text == "char.status" then
             current_character_state = gmcp("char.status.state")
+            if type(gq_repeat_kill_resume) == "function" then gq_repeat_kill_resume() end
+            if type(maze_on_state) == "function" then maze_on_state(current_character_state) end
             local lvl = tonumber(gmcp("char.status.level"))
             if lvl and lvl < 200 and anex_automatic_onoff == "on" then
                 if type(anex_check_tnl_silent) == "function" then
@@ -383,6 +389,10 @@ function OnPluginBroadcast(msg, id, name, text)
                 ri.maze = (ri.details and ri.details:find("maze") ~= nil) and 1 or 0
                 previous_room = current_room or {rmid = "-2", arid = "-2"}
                 current_room = {rmid = ri.num, arid = ri.zone, exits = ri.exits, maze = ri.maze, name = ri.name}
+                if type(maze_on_room) == "function" then
+                    local ok, err = pcall(maze_on_room, current_room, previous_room)
+                    if not ok then DebugNote("SnD: maze_on_room failed: ", tostring(err)) end
+                end
                 if current_room.rmid ~= previous_room.rmid then
                     if going_to_room == current_room.rmid then
                         if type(action_on_destination_arrived) == "function" then
@@ -402,12 +412,22 @@ function OnPluginBroadcast(msg, id, name, text)
                     end
                 end
             end
+        elseif text == "comm.tick" then
+            if type(gq_repop_tick) == "function" then gq_repop_tick() end
+            if type(gq_repop_wait_tick) == "function" then gq_repop_wait_tick() end
+        elseif text == "comm.repop" then
+            local zone = gmcp("comm.repop.zone")
+            if zone == nil or zone == "" then zone = gmcp("room.info.zone") end
+            if type(gq_repop_zone) == "function" then gq_repop_zone(zone) end
+            if type(maze_on_repop) == "function" then maze_on_repop(zone) end
+            if type(gq_repop_wait_zone) == "function" then gq_repop_wait_zone(zone) end
         elseif text == "comm.quest" then
             if type(quest_status_gmcp) == "function" then
                 quest_status_gmcp(gmcp("comm.quest"))
             end
         elseif text == "config" then
             noexp_onoff = (gmcp("config.noexp") == "YES") and "on" or "off"
+            if type(xg_draw_window) == "function" then xg_draw_window() end
         end
     elseif id == _Z_ORDER_ID and msg == 996 and text == "re-register z" then
         if type(xg_create_window) == "function" then
@@ -490,6 +510,7 @@ function init_plugin()
         toggle_con_overwrite_triggers()
         check_for_updates()
         apply_xset_gqalias()
+        apply_xset_cpalias()
     end
 end
 
@@ -515,9 +536,12 @@ function player_start_new_cp() -- called by line "good luck on your campaign" wh
     can_get_new_cp = "no"
     local x = tonumber(gmcp("char.status.level"))
     cp_info_level = x
+    if type(cp_set_deadline) == "function" then
+        cp_set_deadline(os.time() + 168 * 3600)
+    end
     current_activity = "cp"
     xg_draw_window()
-    if (noexp_onoff == "on") and (anex_tnl_cutoff > 0) then
+    if (anex_automatic_onoff == "on") and (noexp_onoff == "on") and (anex_tnl_cutoff > 0) then
         InfoNote("Search and Destroy: Turning 'noexp' OFF (you have started a new CP)")
         anex_set_noexp("off")
     end
@@ -594,28 +618,45 @@ end
 -- Called from GQ-ending events.  Each variant records the correct status then
 -- resets the GQ tracking state via player_not_on_gq().
 
+-- A finished gquest's number must not be asked about again: 'gq info', [R] and
+-- the id-less start message would all use it.
+function _snd_forget_gq()
+    gqid_joined, gqid_extended = "-1", "-1"
+    snd_set_setting("gqid_joined",   "-1", false)
+    snd_set_setting("gqid_extended", "-1", false)
+end
+
 function gq_end_won()
     -- gq_reward_mode_on() was already called; rewards have been captured.
     history_end(HISTORY_TYPE_GQ, HISTORY_STATUS_COMPLETE)
     gq_history_id = nil
+    _snd_forget_gq()
     player_not_on_gq()
 end
 
 function gq_end_failed()
     history_end(HISTORY_TYPE_GQ, HISTORY_STATUS_FAILED)
     gq_history_id = nil
+    _snd_forget_gq()
     player_not_on_gq()
 end
 
 function gq_end_timeout()
     history_end(HISTORY_TYPE_GQ, HISTORY_STATUS_TIMEOUT)
     gq_history_id = nil
+    _snd_forget_gq()
     player_not_on_gq()
 end
 
 function gq_quit_handler(name, line, wildcards)
-    history_end(HISTORY_TYPE_GQ, HISTORY_STATUS_FAILED)
+    -- Always live, so a gquest joined but not started can be left: check whose.
+    local id = wildcards and wildcards.gq_id
+    if id and id ~= gqid_joined then return end
+    if player_on_gq == "yes" then
+        history_end(HISTORY_TYPE_GQ, HISTORY_STATUS_FAILED)
+    end
     gq_history_id = nil
+    _snd_forget_gq()
     player_not_on_gq()
 end
 
@@ -624,11 +665,15 @@ function gqmsg_joined(name, line, wildcards)
     gqid_joined = wildcards.gq_id
 
     snd_set_setting("gqid_joined", gqid_joined, false)
-    DebugNote("Joined gq ", gqid_joined, " gqid_started ", gqid_started)
+    DebugNote("Joined gq ", gqid_joined, " (last gq seen starting or loaded: ", gqid_started, ")")
+    if type(gq_note_joined) == "function" then gq_note_joined() end
     if (gqid_joined == gqid_started) then
         EnableTriggerGroup("trg_gqmsg", true)
-        do_gq_info()
     end
+    -- Always ask. If the start message is missed, or came before the join,
+    -- nothing else loads the list; if it has not started, the reply is empty
+    -- and changes nothing.
+    do_gq_info()
 end
 
 function gqmsg_info_num(name, line, wildcards)
@@ -650,14 +695,26 @@ function gqmsg_completed_other(name, line, wildcards)
 end
 
 function gqmsg_started(name, line, wildcards)
-    -- "The global quest for levels X to Y has now started." has no gq_id.
-    -- If we've joined a GQ, this start message is for it.
-    if gqid_joined ~= "-1" then
+    -- Two wordings are matched: "The global quest for levels X to Y has now
+    -- started." and the numbered "Global Quest: Global quest # N ... has now
+    -- started." The numbered one is remembered even if not joined yet.
+    DebugNote("GQ start line: ", tostring(line))
+    local id = wildcards and wildcards.gq_id
+    if id == "" then id = nil end
+    if id then
+        gqid_started = id
+        snd_set_setting("gqid_started", gqid_started, false)
+        if id ~= gqid_joined then return end
+    else
+        if gqid_joined == "-1" then return end
         gqid_started = gqid_joined
         snd_set_setting("gqid_started", gqid_started, false)
-        EnableTriggerGroup("trg_gqmsg", true)
-        do_gq_info()
     end
+    EnableTriggerGroup("trg_gqmsg", true)
+    local last = _snd_gq_start_loaded
+    if last and last.id == gqid_joined and os.time() - last.at < 5 then return end
+    _snd_gq_start_loaded = { id = gqid_joined, at = os.time() }
+    do_gq_info()
 end
 
 --	[[ Gquest check functions ]]
@@ -708,7 +765,12 @@ end
 
 function gq_ended(name, line, wildcards)
     if gqid_joined == wildcards.gq_id then
-        gq_end_timeout()
+        if player_on_gq == "yes" then
+            gq_end_timeout()
+        else
+            _snd_forget_gq()      -- cancelled before it started: no history
+            player_not_on_gq()
+        end
     end
 end
 
@@ -916,8 +978,6 @@ function anex_set_noexp(x)
             send_gmcp_packet("config noexp " .. x)
             DebugNote("noexp: " .. noexp_onoff)
         end
-    else
-        noexp_onoff = "off"
     end
     xg_draw_window()
 end
@@ -1114,12 +1174,66 @@ function xset_gqalias(name, line, wildcards)
     InfoNote("\nExtra 'gq check' aliases are now ", string.upper(x), "\n")
 end
 
+function xset_gq_refresh(name, line, wildcards)
+    if type(snd_set_gq_refresh_command) ~= "function" then
+        InfoNote("\nSnD: 'xset gqrefresh' needs updated modules.\n")
+        return
+    end
+    local wanted = Trim(wildcards.command or "")
+    if wanted ~= "" and not snd_set_gq_refresh_command(wanted) then
+        InfoNote("\nSnD: '", wanted, "' can't be used: S&D sends 'gq' commands itself. ",
+                 "Pick your own alias, such as 'gqi'.\n")
+        return
+    end
+    local cmd = snd_gq_refresh_command()
+    if cmd == "" then
+        InfoNote("\nNo gquest refresh command is set. Set one with 'xset gqrefresh <command>'.\n")
+    else
+        InfoNote("\nSending '", cmd, "' now also reloads the gquest list. ",
+                 "It must reach the game as typed (an in-game alias, not a MUSHclient one). ",
+                 "'xset gqrefresh off' stops this.\n")
+    end
+end
+
 function apply_xset_gqalias()
     if (xset_gq_check_extra_aliases == "on") then
         EnableAlias("extra_gq_check_aliases", true)
     else
         EnableAlias("extra_gq_check_aliases", false)
     end
+end
+
+--  [[ "xset cpalias <word>" ]] -- the player's own word for 'cp check'
+function apply_xset_cpalias()
+    local word = snd_get_setting("cp_check_alias", "")
+    DeleteAlias("snd_user_cp_check")
+    if word == "" then return end
+    AddAlias("snd_user_cp_check", word, "", alias_flag.Enabled + alias_flag.IgnoreAliasCase
+             + alias_flag.Temporary + alias_flag.Replace, "do_cp_check")
+end
+
+function xset_cpalias(name, line, wildcards)
+    -- Words that would swallow an S&D or common game command.
+    local CPALIAS_TAKEN = { cp = true, xcp = true, go = true, nx = true, qw = true, qs = true,
+        ht = true, ah = true, kk = true, xset = true, snd = true, gq = true, quest = true,
+        get = true, give = true, put = true, look = true, who = true, say = true, kill = true,
+        n = true, s = true, e = true, w = true, u = true, d = true }
+    local word = Trim(tostring(wildcards.word or "")):lower()
+    if word == "" then
+        local now = snd_get_setting("cp_check_alias", "")
+        InfoNote("SnD: your 'cp check' alias is ", now ~= "" and ("'" .. now .. "'") or "not set",
+                 ". 'xset cpalias <word>' sets it, 'xset cpalias off' removes it.")
+        return
+    end
+    if word ~= "off" and (not word:match("^%a[%w_]*$") or CPALIAS_TAKEN[word]) then
+        UsageNote("SnD: xset cpalias: '", word, "' cannot be used. Pick a word of letters ",
+                  "that is not already a command.")
+        return
+    end
+    snd_set_setting("cp_check_alias", word == "off" and "" or word, true)
+    apply_xset_cpalias()
+    InfoNote("SnD: ", word == "off" and "'cp check' alias removed."
+             or ("'" .. word .. "' now runs 'cp check'."))
 end
 
 --	[[ "xset vidblain" ]]
@@ -1801,6 +1915,7 @@ function ExecSql(name, line, wildcards)
 end
 
 function xmapper_move(name, line, wildcards)
+    if type(maze_stop) == "function" then maze_stop(true) end
     local r = wildcards.roomid
     local s = wildcards.speed
     if (r == "-1") then
@@ -1811,6 +1926,8 @@ function xmapper_move(name, line, wildcards)
 end
 
 function quest_timer_tick()
+    if type(cp_expiry_tick) == "function" then cp_expiry_tick() end
+    if type(xg_quest_ago_tick) == "function" then xg_quest_ago_tick() end
     if not next_quest_time then return end
     local mins = math.max(0, math.ceil((next_quest_time - os.time()) / 60))
     local new_text
@@ -1826,6 +1943,30 @@ function quest_timer_tick()
         end
     end
 end
+-- Watches for the command chosen with 'xset gqrefresh'. Must return true, or
+-- the command is not sent.
+function OnPluginSend(text)
+    if type(maze_on_send) == "function" then
+        local ok, err = pcall(maze_on_send, text)
+        if not ok and type(DebugNote) == "function" then
+            DebugNote("SnD: maze watch failed: ", tostring(err))
+        end
+    end
+    if type(snd_gq_refresh_watch) == "function" then
+        local ok, err = pcall(snd_gq_refresh_watch, text)
+        if not ok and type(DebugNote) == "function" then
+            DebugNote("SnD: gq refresh watch failed: ", tostring(err))
+        end
+    end
+    return true
+end
+
+function OnPluginWorldOutputResized()
+    if type(xg_check_window_position) == "function" then
+        xg_check_window_position()
+    end
+end
+
 function OnPluginSaveState()
     if type(xg_save_window_state) == "function" then
         xg_save_window_state()
@@ -1842,6 +1983,11 @@ function OnPluginClose()
 end
 
 function OnPluginDisconnect()
+    if type(maze_reset) == "function" then maze_reset() end
+    -- Keep a place the window was dragged to since the last save.
+    if type(xg_save_window_state) == "function" then
+        xg_save_window_state()
+    end
     if type(xg_destroy_window) == "function" then
         xg_destroy_window()
     end
@@ -2692,6 +2838,19 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
         _snd_consume_pending_reload()
         return
     end
+    -- A 200 is not proof of a plugin file: an empty, cut-off or substituted
+    -- body written over this one would not load, and so could never update
+    -- itself again. The closing tag has to be at the very end.
+    if type(page) ~= "string"
+    or not page:find('SND_VERSION%s*=%s*"')
+    or not page:find("<muclient", 1, true)
+    or not page:sub(-200):find("</muclient>%s*$") then
+        ErrorNote("SnD: the downloaded plugin file is not complete, so it was not installed.")
+        ErrorNote("SnD: your modules are current; the plugin file was left alone.")
+        _snd_consume_pending_reload()
+        return
+    end
+
     -- A string, not tonumber(): tonumber("6.0.1") is nil, which would print
     -- "updating to nil" and error outright when a beta tag is appended below.
     -- Read the real version from SND_VERSION, not from the plugin attribute:
@@ -2713,19 +2872,75 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
                   " -- the release is inconsistent and updates may repeat.")
     end
 
-    ImportantNote("Updating from version ", pluginVer, " to ", upstream_version, ". Do not touch anything!")
-    -- Never reload on a write we could not make: that would restart the plugin
-    -- expecting new code and get the old file back, with no explanation.
     local path = GetPluginInfo(GetPluginID(), 6)
-    local file = io.open(path, "w")
-    if not file then
-        ErrorNote("SnD: could not open the plugin file for writing: ", tostring(path))
-        ErrorNote("SnD: the update was not applied.")
+    local function same_text(a, b)
+        return a ~= nil and b ~= nil
+           and a:gsub("\r\n", "\n") == b:gsub("\r\n", "\n")
+    end
+    local function read_all(p)
+        local f = io.open(p, "rb")
+        if not f then return nil end
+        local data = f:read("*a")
+        f:close()
+        return data
+    end
+    -- true only if every byte was accepted AND the file closed cleanly.
+    local function write_all(p, mode, data)
+        local f = io.open(p, mode)
+        if not f then return false end
+        local wrote = f:write(data)
+        local closed = f:close()
+        return (wrote and closed) and true or false
+    end
+
+    -- 'snd dev update' always fetches this file. Writing an identical one
+    -- would replace the backup of the last different version with a copy of
+    -- what is already installed.
+    local current = read_all(path)
+    if same_text(current, page) then
+        DebugNote("SnD: the plugin file is already this one.")
+        -- Already on disk but not running (another world updated it, or an
+        -- earlier reload never happened): it still needs loading.
+        local carried_now = page:match('SND_VERSION%s*=%s*"([^"]*)"')
+        if carried_now and carried_now ~= _snd_version_str() then
+            _snd_pending_module_reload = true
+        end
         _snd_consume_pending_reload()
         return
     end
-    file:write(page)
-    file:close()
+
+    ImportantNote("Updating from version ", pluginVer, " to ", upstream_version, ". Do not touch anything!")
+    -- Keep the file being replaced, so a bad release can be undone by hand.
+    -- Written aside first, so a failure also spares the previous backup.
+    if current then
+        local staged = path .. ".backup.new"
+        local ok = write_all(staged, "wb", current) and same_text(read_all(staged), current)
+        if ok then
+            os.remove(path .. ".backup")   -- Windows will not rename over a file
+            ok = os.rename(staged, path .. ".backup")
+        end
+        if not ok then
+            os.remove(staged)
+            ErrorNote("SnD: could not back up the plugin file, so it was not replaced.")
+            _snd_consume_pending_reload()
+            return
+        end
+    end
+
+    -- Never reload on a write we could not make: that would restart the plugin
+    -- expecting new code and get a cut-short or old file back.
+    if not (write_all(path, "w", page) and same_text(read_all(path), page)) then
+        ErrorNote("SnD: could not write the plugin file: ", tostring(path))
+        if current then
+            if write_all(path, "wb", current) and read_all(path) == current then
+                ErrorNote("SnD: your previous plugin file was restored.")
+            else
+                ErrorNote("SnD: restore it from ", tostring(path), ".backup before reloading.")
+            end
+        end
+        _snd_consume_pending_reload()
+        return
+    end
 
     -- The write below reloads, which covers the modules too.
     _snd_pending_module_reload = false
@@ -2855,7 +3070,8 @@ end
 
 function copyPwarWarn()
     InfoNote(
-        "Are you sure you want to do this? It will wipe out your existing mob and keyword data. Type ",
+        "Are you sure you want to do this? It replaces your mob sightings, and shared keywords Pwar also has ",
+        "(kill history is kept, and your database is backed up first). Type ",
         "snd migrate confirm",
         " to migrate data from your pwar database."
     )
@@ -2870,7 +3086,55 @@ function copyPwarDB()
     end
 end
 
-function rawCopyPwarDB()
+-- Everything the import needs is read and checked BEFORE anything is changed,
+-- the database is backed up, and all writes share one transaction: any failure
+-- leaves the player's data as it was. mob_kills is left alone -- Pwar has
+-- nothing to refill it with.
+
+-- Opens an existing database. sqlite3.open creates an empty file for a name
+-- that does not exist, which then fails later and further from the cause.
+local function _pwar_open_existing(path, what, handles)
+    local f = path and io.open(path, "r")
+    if not f then
+        error("SnD: cannot find the " .. what .. ": " .. tostring(path) ..
+              ". Nothing was changed.", 0)
+    end
+    f:close()
+    local db = assert(sqlite3.open(path))
+    handles[#handles + 1] = db
+    return db
+end
+
+-- Copies the plugin database aside. Never overwrites an earlier backup: after
+-- a first import, that one holds the only copy of the original data.
+local function _pwar_backup(db)
+    for row in db:nrows("PRAGMA wal_checkpoint(TRUNCATE)") do
+        if tonumber(row.busy) ~= 0 then
+            error("SnD: the database is busy, so it could not be backed up. " ..
+                  "Nothing was changed.", 0)
+        end
+    end
+    local path = snd_db_file .. ".pre-migrate.bak"
+    local earlier = io.open(path, "rb")
+    if earlier then
+        earlier:close()
+        path = snd_db_file .. ".pre-migrate." .. os.time() .. ".bak"
+    end
+    local src = io.open(snd_db_file, "rb")
+    local data = src and src:read("*a")
+    if src then src:close() end
+    local dst = data and io.open(path, "wb")
+    local ok = dst and dst:write(data)
+    if dst then ok = dst:close() and ok end
+    if not ok then
+        os.remove(path)   -- never leave a cut-short file looking like a backup
+        error("SnD: could not back up the database to " .. path ..
+              ". Nothing was changed.", 0)
+    end
+    InfoNote("Backed up your current database to " .. path)
+end
+
+local function _pwar_import(handles)
     local pwar_path = GetInfo(60) .. "WinkleGold_Database.db"
     local f = io.open(pwar_path, "r")
     if not f then
@@ -2881,44 +3145,44 @@ function rawCopyPwarDB()
     end
     f:close()
 
-    InfoNote("Now rebuilding the database with data from Pwar's Search & Destroy.")
+    local PwarDb   = _pwar_open_existing(pwar_path, "Pwar database", handles)
+    local mapperDb = _pwar_open_existing(mapper_db_file, "mapper database", handles)
 
-    local PwarDb   = assert(sqlite3.open(pwar_path))
-    local mapperDb = assert(sqlite3.open(GetInfo(66) .. "Aardwolf.db"))
-    local SnDdb    = db_open()
-
-    -- ── Step 1: Clear existing mob and global-keyword data ───────────────────
-    InfoNote("Clearing existing mob data...")
-    execute_in_transaction(SnDdb, function(db)
-        dbcheck(db, db:exec("DELETE FROM mob_sightings"),
-                "pwar: clear mob_sightings")
-        dbcheck(db, db:exec("DELETE FROM mob_kills"),
-                "pwar: clear mob_kills")
-        dbcheck(db, db:exec("DELETE FROM mob_keywords WHERE char_id IS NULL"),
-                "pwar: clear global mob_keywords")
-    end)
-
-    -- ── Step 2: Load mob rows from Pwar and collect room IDs ─────────────────
-    InfoNote("Reading Pwar mob data...")
+    -- ── Step 1: Read everything from the Pwar database ───────────────────────
+    InfoNote("Reading Pwar data...")
     local migrateTable = {}
     local roomsToLookup = {}
     for row in PwarDb:nrows(
         "SELECT roomid, mobname, sum(freq) AS count FROM mobs GROUP BY roomid, mobname"
     ) do
-        migrateTable[#migrateTable + 1] = {
-            roomid = row.roomid,
-            mob    = row.mobname,
-            count  = row.count,
-        }
-        roomsToLookup[row.roomid] = true
+        local roomid = tonumber(row.roomid)
+        if roomid and row.mobname then
+            migrateTable[#migrateTable + 1] = {
+                roomid = roomid,
+                mob    = row.mobname,
+                count  = tonumber(row.count) or 0,
+            }
+            roomsToLookup[roomid] = true
+        end
+    end
+    local keywords = {}
+    for row in PwarDb:nrows("SELECT mobname, areaid, subname FROM mobsubs") do
+        keywords[#keywords + 1] = row
+    end
+    local startrooms = {}
+    for row in PwarDb:nrows("SELECT areaname, roomid FROM startrooms") do
+        startrooms[#startrooms + 1] = row
+    end
+    if #migrateTable == 0 then
+        error("SnD: the Pwar database holds no mob data. Nothing was changed.", 0)
     end
 
-    -- ── Step 3: Resolve room IDs → area key + room name from mapper DB ───────
+    -- ── Step 2: Resolve room IDs → area key + room name from mapper DB ───────
     InfoNote("Resolving room locations from mapper...")
     local roomsById = {}
     local id_list = {}
     for rid in pairs(roomsToLookup) do
-        id_list[#id_list + 1] = rid
+        id_list[#id_list + 1] = tonumber(rid)
     end
 
     -- Chunk the IN clause to stay within SQLite expression limits.
@@ -2935,82 +3199,106 @@ function rawCopyPwarDB()
             roomsById[tostring(row.uid)] = { area = row.area, name = row.name }
         end
     end
-    mapperDb:close()
-
-    -- ── Step 4: Migrate mob sightings → mob_sightings ────────────────────────
-    InfoNote("Migrating mob sightings...")
-    local batch      = {}
-    local BATCH_SIZE = 5000
-    local function flush_batch()
-        if #batch == 0 then return end
-        execute_in_transaction(SnDdb, function(db)
-            for _, sql in ipairs(batch) do
-                -- Direct exec (no dbcheck): FK violations for unknown zone keys
-                -- are silently skipped so an unrecognized area doesn't abort the
-                -- entire migration.
-                db:exec(sql)
-            end
-        end)
-        batch = {}
+    if next(roomsById) == nil then
+        error("SnD: your mapper database knows none of the Pwar rooms. " ..
+              "Nothing was changed.", 0)
     end
 
-    local sightings_count = 0
-    for _, entry in ipairs(migrateTable) do
-        local room = roomsById[tostring(entry.roomid)]
-        if room then
-            batch[#batch + 1] = string.format(
-                "INSERT OR IGNORE INTO mob_sightings " ..
-                "(mob, room_name, roomid, zone, seen_count) " ..
-                "VALUES (%s, %s, %d, %s, %d)",
-                fixsql(entry.mob), fixsql(room.name),
-                entry.roomid, fixsql(room.area), entry.count
-            )
-            sightings_count = sightings_count + 1
-            if #batch >= BATCH_SIZE then flush_batch() end
-        end
-    end
-    flush_batch()
-    InfoNote("Migrated " .. sightings_count .. " mob sightings.")
+    local SnDdb = db_open()
+    handles[#handles + 1] = SnDdb
+    _pwar_backup(SnDdb)
 
-    -- ── Step 5: Migrate keyword exceptions → mob_keywords ────────────────────
-    InfoNote("Migrating mob keyword exceptions...")
-    local kw_count = 0
-    for row in PwarDb:nrows("SELECT mobname, areaid, subname FROM mobsubs") do
-        batch[#batch + 1] = string.format(
-            "INSERT OR REPLACE INTO mob_keywords (char_id, zone, mob_name, keyword) " ..
-            "VALUES (NULL, %s, %s, %s)",
-            fixsql(row.areaid), fixsql(row.mobname), fixsql(row.subname)
-        )
-        kw_count = kw_count + 1
-        if #batch >= BATCH_SIZE then flush_batch() end
-    end
-    flush_batch()
-    InfoNote("Migrated " .. kw_count .. " keyword exceptions.")
-
-    -- ── Step 6: Migrate start rooms → areas table ────────────────────────────
-    InfoNote("Migrating area start rooms...")
-    local marks_count = 0
+    -- ── Step 3: Replace the data, all or nothing ─────────────────────────────
+    InfoNote("Rebuilding the database with data from Pwar's Search & Destroy...")
+    local sightings_count, kw_count, marks_count = 0, 0, 0
+    local sightings_skipped, kw_skipped = 0, 0
     execute_in_transaction(SnDdb, function(db)
-        for row in PwarDb:nrows("SELECT areaname, roomid FROM startrooms") do
+        local function run(query, what)
+            dbcheck(db, db:exec(query), what)
+        end
+        -- Rows for an area S&D does not know cannot be stored. They are
+        -- counted and reported; any other failure aborts the whole import.
+        local known = {}
+        for row in db:nrows("SELECT key FROM areas") do known[row.key] = true end
+
+        run("DELETE FROM mob_sightings", "pwar: clear mob_sightings")
+        for _, entry in ipairs(migrateTable) do
+            local room = roomsById[tostring(entry.roomid)]
+            if room and known[room.area] then
+                run(string.format(
+                    "INSERT OR IGNORE INTO mob_sightings " ..
+                    "(mob, room_name, roomid, zone, seen_count) " ..
+                    "VALUES (%s, %s, %d, %s, %d)",
+                    fixsql(entry.mob), fixsql(room.name),
+                    entry.roomid, fixsql(room.area), entry.count
+                ), "pwar: sighting")
+                sightings_count = sightings_count + db:changes()
+            else
+                sightings_skipped = sightings_skipped + 1
+            end
+        end
+        if sightings_count == 0 then
+            error("SnD: none of the Pwar sightings are in an area S&D knows. " ..
+                  "Nothing was changed.", 0)
+        end
+
+        -- Pwar's keywords replace ours mob by mob; the rest are kept.
+        local usable = {}
+        for _, row in ipairs(keywords) do
+            if row.mobname and row.subname and known[row.areaid] then
+                usable[#usable + 1] = row
+            else
+                kw_skipped = kw_skipped + 1
+            end
+        end
+        local seen = {}
+        for _, row in ipairs(usable) do
+            -- NULL char_ids never collide under UNIQUE, so a repeated
+            -- Pwar entry has to be cleared by hand; the last one wins.
+            local where = " AND zone = " .. fixsql(row.areaid) ..
+                          " AND mob_name = " .. fixsql(row.mobname)
+            run("DELETE FROM mob_keywords WHERE char_id IS NULL" .. where,
+                "pwar: replace keyword")
+            run(string.format(
+                "INSERT INTO mob_keywords (char_id, zone, mob_name, keyword) " ..
+                "VALUES (NULL, %s, %s, %s)",
+                fixsql(row.areaid), fixsql(row.mobname), fixsql(row.subname)
+            ), "pwar: keyword")
+            local id = tostring(row.areaid) .. "\0" .. tostring(row.mobname):lower()
+            if not seen[id] then
+                seen[id] = true
+                kw_count = kw_count + 1
+            end
+        end
+
+        for _, row in ipairs(startrooms) do
             local rid = tonumber(row.roomid)
             if rid and rid > 0 then
                 -- Ensure the area row exists before updating start_room.
-                db:exec(
-                    "INSERT OR IGNORE INTO areas (key, name, source, difficulty) VALUES (" ..
-                    fixsql(row.areaname) .. ", " .. fixsql(row.areaname) .. ", 'scrape', 0)"
-                )
-                db:exec(
-                    "UPDATE areas SET start_room=" .. rid ..
-                    " WHERE key=" .. fixsql(row.areaname)
-                )
+                run("INSERT OR IGNORE INTO areas (key, name, source, difficulty) VALUES (" ..
+                    fixsql(row.areaname) .. ", " .. fixsql(row.areaname) .. ", 'scrape', 0)",
+                    "pwar: area")
+                run("UPDATE areas SET start_room=" .. rid ..
+                    " WHERE key=" .. fixsql(row.areaname), "pwar: start room")
                 marks_count = marks_count + 1
             end
         end
     end)
-    InfoNote("Migrated " .. marks_count .. " area start rooms.")
 
-    PwarDb:close()
-    db_close(SnDdb)
+    InfoNote("Migrated " .. sightings_count .. " mob sightings" ..
+             (sightings_skipped > 0 and (" (" .. sightings_skipped ..
+              " skipped: room or area unknown)") or "") .. ".")
+    InfoNote("Migrated " .. kw_count .. " keyword exceptions" ..
+             (kw_skipped > 0 and (" (" .. kw_skipped .. " skipped: unusable or area unknown)") or "") .. ".")
+    if kw_count == 0 then InfoNote("Your existing shared keywords were kept.") end
+    InfoNote("Migrated " .. marks_count .. " area start rooms.")
+end
+
+function rawCopyPwarDB()
+    local handles = {}
+    local ok, err = pcall(_pwar_import, handles)
+    for i = #handles, 1, -1 do pcall(function() handles[i]:close() end) end
+    if not ok then error(err, 0) end
 
     -- Rebuild in-memory caches to reflect the newly imported data.
     if type(build_area_name_xref) == "function" then
@@ -3278,11 +3566,12 @@ function xset_maze()
         return
     end
     local zone = current_room.arid or ""
+    -- "== false": older modules return nothing from these.
     if is_maze_room(roomId) then
-        maze_room_delete(roomId)
+        if maze_room_delete(roomId) == false then return end
         InfoNote("Maze start flag ", "REMOVED", " from room: ", tostring(roomId))
     else
-        maze_room_add(roomId, zone)
+        if maze_room_add(roomId, zone) == false then return end
         InfoNote("Maze start flag ", "ADDED", " to room: ", tostring(roomId),
                  " (", zone, ")")
     end
@@ -3312,7 +3601,7 @@ function xset_maze_delete(name, line, wildcards)
         InfoNote("Room " .. tostring(roomid) .. " is not registered as a maze room.")
         return
     end
-    maze_room_delete(roomid)
+    if maze_room_delete(roomid) == false then return end
     InfoNote("Maze room ", tostring(roomid), " removed.")
 end
 
@@ -3327,14 +3616,14 @@ function xset_area_list()
     local SRT_COL  = RGBColourToName(0x44CC44)
     local NONE_COL = RGBColourToName(0xFF6666)
     local NAME_COL = RGBColourToName(0xE0E0E0)
-    local DIM_COL  = RGBColourToName(0x506070)
+    local DIM_COL  = RGBColourToName(0x706050)
     -- Difficulty colours: 1=default/dim, 2=green, 3=yellow, 4=orange, 5=red
     local DIFF_COLS = {
-        RGBColourToName(0x506070),
+        RGBColourToName(0x908070),
         RGBColourToName(0x44CC44),
-        RGBColourToName(0xFFCC00),
-        RGBColourToName(0xFF8800),
-        RGBColourToName(0xFF3333),
+        RGBColourToName(0x00CCFF),
+        RGBColourToName(0x0088FF),
+        RGBColourToName(0x3333FF),
     }
     local BAR = string.rep("-", 78)
     if #rows == 0 then
@@ -3511,6 +3800,7 @@ function xset_area_edit_difficulty(name, line, wildcards)
         end
     end
 
+    if type(snd_route_dirty) == "function" then snd_route_dirty() end
     if type(build_main_target_list) == "function"
     and type(current_activity) == "string"
     and (current_activity == "cp" or current_activity == "gq") then
@@ -3534,6 +3824,19 @@ function xset_cp_reroll(name, line, wildcards)
     send_cp_reroll(n, main_target_list[n])
 end
 
+function xset_mob_unique(name, line, wildcards)
+    local w    = (type(wildcards) == "table" and wildcards) or {}
+    local mob  = Trim(w["mob"] or "")
+    local zone = current_room.arid or ""
+    if mob == "" or zone == "" then
+        InfoNote("Usage: xset mob unique <mob name>  (while in the mob's area)")
+        return
+    end
+    local on = mob_toggle_tag(mob, zone, "unique_mob")
+    if on == nil then return end   -- not saved; already explained
+    InfoNote("Mob '", mob, "' unique tag: ", on and "ON" or "OFF", " (zone: ", zone, ")")
+end
+
 function xset_mob_nowhere(name, line, wildcards)
     local w   = (type(wildcards) == "table" and wildcards) or {}
     local mob  = Trim(w["mob"] or "")
@@ -3543,6 +3846,7 @@ function xset_mob_nowhere(name, line, wildcards)
         return
     end
     local on = mob_toggle_tag(mob, zone, "nowhere")
+    if on == nil then return end   -- not saved; already explained
     InfoNote("Mob '", mob, "' nowhere flag: ", on and "ON" or "OFF",
              " (zone: ", zone, ")")
 end
@@ -3556,6 +3860,7 @@ function xset_mob_nohunt(name, line, wildcards)
         return
     end
     local on = mob_toggle_tag(mob, zone, "nohunt")
+    if on == nil then return end   -- not saved; already explained
     InfoNote("Mob '", mob, "' nohunt flag: ", on and "ON" or "OFF",
              " (zone: ", zone, ")")
 end
@@ -3569,6 +3874,7 @@ function xset_mob_noscan(name, line, wildcards)
         return
     end
     local on = mob_toggle_tag(mob, zone, "noscan")
+    if on == nil then return end   -- not saved; already explained
     InfoNote("Mob '", mob, "' noscan flag: ", on and "ON" or "OFF",
              " (zone: ", zone, ")")
     if on then
@@ -3585,6 +3891,7 @@ function xset_mob_levelok(name, line, wildcards)
         return
     end
     local on = mob_toggle_tag(mob, zone, "levelok")
+    if on == nil then return end   -- not saved; already explained
     InfoNote("Mob '", mob, "' levelok flag: ", on and "ON" or "OFF",
              " (zone: ", zone, ")")
     if on then
@@ -3661,7 +3968,11 @@ function xset_mob_difficulty(name, line, wildcards)
         InfoNote("SnD: Its area's routing difficulty now averages this in, ",
                  "and it sorts after easier-to-reach mobs there.")
     end
-    if type(build_main_target_list) == "function" then build_main_target_list() end
+    if type(snd_route_dirty) == "function" then snd_route_dirty() end
+    if type(build_main_target_list) == "function"
+    and (current_activity == "cp" or current_activity == "gq") then
+        build_main_target_list(current_activity, area_room_type)
+    end
 end
 
 function xset_mob_noaction(name, line, wildcards)
@@ -3677,7 +3988,8 @@ function xset_mob_noaction(name, line, wildcards)
                and mob_has_tag(mob, zone, "nohunt")
                and mob_has_tag(mob, zone, "noscan")
     local on = not all_on
-    mob_set_tags(mob, zone, { nowhere = on, nohunt = on, noscan = on })
+    -- "== false": older modules return nothing here.
+    if mob_set_tags(mob, zone, { nowhere = on, nohunt = on, noscan = on }) == false then return end
     InfoNote("Mob '", mob, "' noaction (nowhere + nohunt + noscan): ", on and "ON" or "OFF",
              " (zone: ", zone, ")")
 end
@@ -3765,7 +4077,10 @@ function mobdeaths_trigger_end()
     local stored = 0
     for _, data in pairs(by_mob) do
         table.sort(data.levels, function(a, b) return tonumber(a) < tonumber(b) end)
-        mob_duplicates_set(data.mob, _mobdeaths_arid, data.count, data.levels)
+        -- One failure means the rest will fail the same way.
+        if mob_duplicates_set(data.mob, _mobdeaths_arid, data.count, data.levels) == false then
+            break
+        end
         stored = stored + 1
     end
     InfoNote(string.format("SnD: xmobdeaths — stored %d mob name(s) for %s.", stored, _mobdeaths_arid))
@@ -3839,6 +4154,7 @@ function xset_mob_express(name, line, wildcards)
     end
 
     local on = mob_toggle_tag(mob, zone, "express")
+    if on == nil then return end   -- not saved; already explained
 
     -- Express means "go to the room, not the area entrance", so it has to
     -- record WHICH room. It only stored the zone, which is what the mob was
@@ -3851,18 +4167,19 @@ function xset_mob_express(name, line, wildcards)
             mob_toggle_tag(mob, zone, "express")   -- undo; nothing to point at
             return
         end
-        mob_set_priority_room(mob, zone, roomid)
+        if mob_set_priority_room(mob, zone, roomid) == false then return end
         InfoNote("Mob '", mob, "' express flag: ON -- going straight to room ",
                  tostring(roomid), " (zone: ", zone, ").")
         InfoNote("This mob will always use express navigation regardless of kill count.")
     else
         -- The room was only ever there to serve express; leaving it behind
         -- would keep steering routes at it after the flag was turned off.
-        mob_set_priority_room(mob, zone, nil)
+        if mob_set_priority_room(mob, zone, nil) == false then return end
         InfoNote("Mob '", mob, "' express flag: OFF (zone: ", zone,
                  "). Its pinned room is cleared too.")
     end
 
+    if type(snd_route_dirty) == "function" then snd_route_dirty() end
     if type(build_main_target_list) == "function"
     and type(current_activity) == "string"
     and (current_activity == "cp" or current_activity == "gq") then
@@ -3887,11 +4204,12 @@ function xset_mob_unexpress(name, line, wildcards)
         InfoNote("SnD: Not in a known area (no GMCP zone data).")
         return
     end
-    mob_set_tags(mob, zone, { express = false })
-    mob_set_priority_room(mob, zone, nil)
+    if mob_set_tags(mob, zone, { express = false }) == false then return end
+    if mob_set_priority_room(mob, zone, nil) == false then return end
     InfoNote("Mob '", mob, "' express flag: OFF (zone: ", zone,
              "). Its pinned room is cleared too.")
 
+    if type(snd_route_dirty) == "function" then snd_route_dirty() end
     if type(build_main_target_list) == "function"
     and type(current_activity) == "string"
     and (current_activity == "cp" or current_activity == "gq") then
@@ -3914,12 +4232,13 @@ function xset_mob_tags(name, line, wildcards)
         InfoNote("No mob flags set for zone '", zone, "'.")
         return
     end
-    InfoNote(string.format("  %-30s  %-7s  %-7s  %-7s  %-7s  %-7s  %-4s  %s",
-        "Mob", "Nowhere", "NoHunt", "NoScan", "Express", "LevelOK", "Diff", "Priority Room"))
-    InfoNote("  " .. string.rep("-", 97))
+    InfoNote(string.format("  %-30s  %-6s  %-7s  %-7s  %-7s  %-7s  %-7s  %-4s  %s",
+        "Mob", "Unique", "Nowhere", "NoHunt", "NoScan", "Express", "LevelOK", "Diff", "Priority Room"))
+    InfoNote("  " .. string.rep("-", 105))
     for _, r in ipairs(rows) do
-        InfoNote(string.format("  %-30s  %-7s  %-7s  %-7s  %-7s  %-7s  %-4s  %s",
+        InfoNote(string.format("  %-30s  %-6s  %-7s  %-7s  %-7s  %-7s  %-7s  %-4s  %s",
             r.mob,
+            r.unique_mob and "yes" or "-",
             r.nowhere  and "yes" or "-",
             r.nohunt   and "yes" or "-",
             r.noscan   and "yes" or "-",
@@ -3938,7 +4257,7 @@ function xset_mob_clearflags(name, line, wildcards)
         InfoNote("Usage: xset mob clearflags <mob name>")
         return
     end
-    mob_clear_tags(mob, zone)
+    if mob_clear_tags(mob, zone) == false then return end
     -- This drops the whole mob_tags row, so the difficulty rating goes with
     -- the flags. Say so rather than let a rating vanish silently.
     InfoNote("All flags cleared for '", mob, "' in zone '", zone,
@@ -4041,6 +4360,7 @@ local _snd_modules = {
     "settings.lua",
     "characters.lua",
     "areas.lua",
+    "maze.lua",
     "mobs.lua",
     "keywords.lua",
     "targets.lua",
@@ -4052,6 +4372,7 @@ local _snd_modules = {
     "history.lua",
     "window.lua",
     "settings_popup.lua",
+    "history_popup.lua",
     "help.lua",
     "changelog.lua",
 }
@@ -4603,7 +4924,11 @@ function _snd_smart_update(force, ref)
         -- otherwise would mislabel the install for good.
         if type(snd_set_setting) == "function" then
             snd_update_channel = ref or "release"
-            snd_set_setting("snd_update_channel", snd_update_channel)
+            if type(snd_set_install_setting) == "function" then
+                snd_set_install_setting("snd_update_channel", snd_update_channel)
+            else
+                snd_set_setting("snd_update_channel", snd_update_channel, true)
+            end
         end
 
         -- Determine which files need downloading.
@@ -4893,7 +5218,7 @@ local _snd_subroutines = {
     "auto_hunt_portal", "changelog_auto", "changelog_since", "consider_end", "consider_mob_line",
     "consider_unkillable", "copyPwarDB", "copyPwarWarn", "cp_check_can_get_new_cp",
     "cp_check_cannot_get_new_cp", "cp_mob_killed", "cp_premonition_body", "cp_premonition_end",
-    "cp_premonition_start", "do_cp_check", "do_cp_complete",
+    "cp_premonition_start", "cp_reroll_result_end", "cp_reroll_result_start", "do_cp_check", "do_cp_complete",
     "do_cp_info", "do_cp_quit", "do_gq_check", "do_gq_info",
     "do_xwhere", "echo_gqid_joined", "goto_next", "goto_number",
     "goto_previous", "gq_check_not_yet_started", "gq_end_failed", "gq_ended",
@@ -4918,18 +5243,18 @@ local _snd_subroutines = {
     "xdb_clean", "xg_create_window", "xg_window_command", "xg_window_tabs_command", "xmap_rooms_linking_here",
     "xmapper_move", "xmark_list", "xmobdeaths_cmd", "xq_command",
     "xrt_noarg", "xrun_to_alias", "xset_area_delete", "xset_area_edit_difficulty",
-    "xset_area_edit_lock", "xset_area_edit_max", "xset_area_edit_min", "xset_area_edit_name",
+    "xset_area_edit_lock", "xset_area_edit_longrepop", "xset_area_edit_max", "xset_area_edit_min", "xset_area_edit_name",
     "xset_area_edit_noquest", "xset_area_edit_start", "xset_area_edit_vidblain", "xset_area_list",
     "xset_area_list_unset", "xset_autonav", "xset_autoreload", "xset_cols",
     "xset_con_overwrite", "xset_cp_reroll",
-    "xset_debug", "xset_express", "xset_gqalias", "xset_import_area_vars", "xset_kw",
-    "xset_kw_list", "xset_kw_fix",
+    "xset_debug", "xset_express", "xset_gq_dead", "xset_gq_nearest", "xset_kill_check", "xset_gq_refresh", "xset_gqalias", "xset_cpalias", "xset_qw_notes", "xset_window_buttons",  "xset_import_area_vars", "xset_kw",
+    "xset_kw_list", "xset_kw_fix", "xset_kw_restore",
     "xset_index_areas", "xset_level_area", "xset_level_area_reset", "xset_level_buffer",
     "xset_mark_current", "xset_mark_set", "xset_marks_delete", "xset_marks_edit",
     "xset_marks_list", "xset_marks_search", "xset_maze", "xset_maze_delete",
-    "xset_maze_list", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express",
+    "xset_maze_list", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express",
     "xset_mob_levelok", "xset_mob_noaction", "xset_mob_nohunt", "xset_mob_noscan",
-    "xset_mob_nowhere", "xset_mob_tags", "xset_mob_unexpress",
+    "xset_mob_nowhere", "xset_mob_tags", "xset_mob_unexpress", "xset_mob_unique",
     "xset_noexp_tnl", "xset_nx", "xset_pathing", "xset_pathing_express",
     "xset_quick_kill_command", "xset_rlink", "xset_silent_mode", "xset_snd_dev_update",
     "xset_snd_force_update", "xset_snd_update", "xset_sound", "xset_table_notes",
@@ -4977,6 +5302,7 @@ end
         <trigger match="^You have now joined Global Quest # (?<gq_id>\d{1,5})\. See 'help gquest' for available commands\.$" script="gqmsg_joined" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <trigger match="^The global quest for levels (?<min_lvl>\d{1,3}) to (?<max_lvl>\d{1,3}) has now started\.$" script="gqmsg_started" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^Global Quest: Global quest # (?<gq_id>\d{1,5}) for levels (?<min_lvl>\d{1,3}) to (?<max_lvl>\d{1,3})(?: - .*)? has now started\.$" script="gqmsg_started" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <!-- gq messages to only listen for when in a gquest -->
         <trigger match="^You have finished this global quest\.$" script="gq_end_failed" name="trg_gq_finished_extended" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
@@ -4985,13 +5311,13 @@ end
 
         <trigger match="^The global quest will go into extended time for \d+ more minutes?\.$" script="gqmsg_extended_time" name="trg_gqmsg_extended_time" group="trg_gqmsg_ext" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^Global Quest: (?:No active players remaining, )?Global [Qq]uest # (?<gq_id>\d{1,5}) is now over\.$" script="gq_ended" name="trg_gqmsg_extended_end" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^Global Quest: (?:No active players remaining, )?Global [Qq]uest # (?<gq_id>\d{1,5})(?: \(extended\))? is now over\.$" script="gq_ended" name="trg_gqmsg_extended_end" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^Global Quest: Global quest # (?<gq_id>\d{1,5}) has been cancelled due to lack of activity\.$" script="gq_ended" name="trg_gqmsg_extended_end2" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^Global Quest: Global quest # (?<gq_id>\d{1,5}) has been cancelled due to lack of activity\.$" script="gq_ended" name="trg_gqmsg_extended_end2" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <trigger match="^Global Quest: (?<winner>\w+) has completed Global Quest # (?<gq_id>\d{1,5})\.$" script="gqmsg_completed_other" name="trg_gqmsg_completed_other" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^You are no longer part of Global Quest # (?<gq_id>\d{1,5}) and will be unable to rejoin\.$" script="gq_quit_handler" name="trg_gqmsg_quit" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^You are no longer part of Global Quest # (?<gq_id>\d{1,5}) and will be unable to rejoin\.$" script="gq_quit_handler" name="trg_gqmsg_quit" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <trigger match="^Congratulations, that was one of the GLOBAL QUEST mobs\!$" script="gq_mob_killed" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
@@ -5028,9 +5354,16 @@ end
              active capture. -->
         <trigger match="^You see a premonition of your campaign targets\.*$" script="cp_premonition_start" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^(?<num>\d+) - You still have to kill \* (?<mob>.+) \((?<loc>.+)\)\.?$" script="cp_premonition_body" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^\s*(?<num>\d+) - You still have to kill \* (?<mob>.+) \((?<loc>.+)\)\.?$" script="cp_premonition_body" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <trigger match="^Your premonition will not last for long\." script="cp_premonition_end" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+
+        <!-- A reroll prints the whole list again with one slot replaced; the
+             same body trigger above records it. The blank line after the list
+             ends it (that trigger is only enabled during the capture). -->
+        <trigger match="^You reroll your campaign to:\s*$" script="cp_reroll_result_start" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+
+        <trigger match="^\s*$" name="trg_cp_reroll_end" script="cp_reroll_result_end" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <!-- QUICK WHERE -->
         <trigger match="^(?<mobname>.{30}) (?<roomname>[^ (0-9].*)$" script="qw_match" name="trg_quick_where_match" group="QuickWhere" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
@@ -5177,7 +5510,7 @@ end
         <!-- Plugin Update automatic -->
         <alias enabled="y" match="snd update" script="xset_snd_update" sequence="100">
         </alias>
-        <alias enabled="y" match="^(?:xhelp|snd help)(?:\s(?<search>.*))?$" regexp="y" script="onHelp" sequence="100">
+        <alias enabled="y" match="^(?:xhelp|snd help)(?:\s(?<search>.*))?$" regexp="y" script="onHelp" sequence="100" ignore_case="y">
         </alias>
 
         <alias match="^snd dev update$" script="xset_snd_dev_update" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
@@ -5212,7 +5545,7 @@ end
 
         <alias match="^(?:gg|qq)$" script="do_gq_check" name="extra_gq_check_aliases" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
-        <alias match="^(?:gq (?:c|ch|check))$" script="do_gq_check" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^(?:gq|gquest) (?:c|ch|che|chec|check)$" script="do_gq_check" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <!-- xcp commands  -->
         <alias match="^xcp$" script="xcp_noarg" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
@@ -5220,6 +5553,11 @@ end
         <alias match="^xcp (?<index>[0-9]+)$" script="xcp_arg" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xcp mode(?: (?<option>ht|qw|off))?$" script="xcp_set_action_mode" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+
+        <alias match="^xset killcheck(?: (?<state>\w+))?$" script="xset_kill_check" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset gqnearest(?: (?<state>\w+))?$" script="xset_gq_nearest" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+
+        <alias match="^xset gqdead(?: (?<state>\w+))?$" script="xset_gq_dead" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xcp q(uest)?$" script="xcp_toggle_quest_targeting" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
@@ -5282,7 +5620,7 @@ end
 
         <alias match="^xmall(?:\ {(?<mob>[^\}]+)\})? (?<loc>.+)$" script="map_area_all" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
-        <alias match="^(?:xm|xmap|xmapper) rlh(?: (?<room_id>\d+))?$" script="xmap_rooms_linking_here" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^(?:xm|xmap|xmapper) rlh(?: (?<room_id>\d+))?$" script="xmap_rooms_linking_here" enabled="y" regexp="y" sequence="99" ignore_case="y" send_to="12"></alias>
 
         <!-- xmark commands -->
         <alias match="^xmark list(?:\s+(.+))?$" script="xmark_list" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
@@ -5294,6 +5632,12 @@ end
 
         <!-- xset start: set an area's start room (areas table) -->
         <alias match="^xset start(?:\s(\w+))?(?:\s(\d+))?$" script="xset_to_mark" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+
+        <alias match="^xset gqr(?:e(?:f(?:r(?:e(?:s(?:h)?)?)?)?)?)?(?:\s+(?<command>.+))?$" script="xset_gq_refresh" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+
+        <alias match="^xset cpalias(?: (?<word>\S+))?$" script="xset_cpalias" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset buttons(?: (?<state>on|off))?$" script="xset_window_buttons" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset qwnotes(?: (?<state>on|off))?$" script="xset_qw_notes" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset gqalias$" script="xset_gqalias" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
@@ -5307,6 +5651,8 @@ end
         <alias match="^xset kw$" script="set_mob_keyword" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset kw list(?: (?<area>\S+))?$" script="xset_kw_list" enabled="y" regexp="y" sequence="99" ignore_case="y" send_to="12"></alias>
+
+        <alias match="^xset kw restore$" script="xset_kw_restore" enabled="y" regexp="y" sequence="99" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset kw fix$" script="xset_kw_fix" enabled="y" regexp="y" sequence="99" ignore_case="y" send_to="12"></alias>
         <alias match="^xset kw (?<keyword>.+)$" script="xset_kw" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
@@ -5339,6 +5685,16 @@ end
         <alias match="^xset autoreload ?(?<state>on|off)?$" script="xset_autoreload" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset autonav ?(?<state>on|off)?$" script="xset_autonav" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
+        <alias match="^mstep$" script="maze_step" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^mstop$" script="maze_stop_alias" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset mobarea\s*(?<args>.*)$" script="xset_mobarea" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+
+        <alias match="^xset maze guide(?: (?<state>on|off))?$" script="xset_maze_guide" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset maze links$" script="xset_maze_links" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset maze import(?: (?<file>\S+))?$" script="xset_maze_import" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset maze export(?: (?<file>\S+))?$" script="xset_maze_export" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset maze forget$" script="xset_maze_forget" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+
         <alias match="^xset maze$" script="xset_maze" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset maze list$" script="xset_maze_list" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
@@ -5363,11 +5719,13 @@ end
         <alias match="^(?:xw|xwh|xwhere)( (?<n1>\d+))?( (?<n2>\d+))?( (?<mob>.+))?$" script="do_xwhere" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^(?:xg|xgui) (?:ref|refresh)$" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12">
-            <send>if current_activity == "gq" then do_gq_check() else do_cp_check() end</send>
+            <send>if type(reconcile_activity_with_focused_tab) == "function" then reconcile_activity_with_focused_tab() end
+if current_activity == "gq" then do_gq_check() else do_cp_check() end</send>
         </alias>
 
         <alias match="^(?:xg|xgui) (?:rel|reload)$" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12">
-            <send>if current_activity == "gq" then do_gq_info() else do_cp_info() end</send>
+            <send>if type(reconcile_activity_with_focused_tab) == "function" then reconcile_activity_with_focused_tab() end
+if current_activity == "gq" then do_gq_info() else do_cp_info() end</send>
         </alias>
 
 
@@ -5448,8 +5806,8 @@ end
         <alias match="^snd changelog auto(?: (?<state>on|off))?$" script="changelog_auto" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <!-- History and stats commands -->
-        <alias match="^snd history(?<hist_type> (campaign|cp|quest|q|gq|gquest))?$" script="alias_print_history" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
-        <alias match="^snd stats(?<arg1> \w+)?(?<arg2> \w+)?(?<arg3> \w+)?$" script="alias_print_stats" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd history(?<win1> win)?(?<hist_type> (campaign|cp|quest|q|gq|gquest))?(?<win> win)?$" script="alias_print_history" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd stats(?<arg1> \w+)?(?<arg2> \w+)?(?<arg3> \w+)?(?<arg4> \w+)?$" script="alias_print_stats" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^snd summary$" script="alias_session_summary" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <!-- Pathing, level buffer, and room link settings -->
@@ -5471,12 +5829,15 @@ end
         <alias match="^xset area edit (?<key>\w+) min (?<level>\d{1,3})$" script="xset_area_edit_min" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) max (?<level>\d{1,3})$" script="xset_area_edit_max" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) lock (?<lock>\d{1,3})$" script="xset_area_edit_lock" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset area edit (?<key>\w+) longrepop (?<val>on|off|0|1)$" script="xset_area_edit_longrepop" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) noquest (?<val>on|off|0|1)$" script="xset_area_edit_noquest" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) vidblain (?<val>on|off|0|1)$" script="xset_area_edit_vidblain" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) name (?<aname>.+)$" script="xset_area_edit_name" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) difficulty (?<diff>\d)$" script="xset_area_edit_difficulty" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <!-- Mob flag management -->
+        <alias match="^xset mob unique (?<mob>.+)$" script="xset_mob_unique" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+
         <alias match="^xset mob nowhere (?<mob>.+)$" script="xset_mob_nowhere" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset mob nohunt (?<mob>.+)$" script="xset_mob_nohunt" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>

@@ -11,6 +11,7 @@ require "scrollbar"
 
 local SP_WIN        = "snd_sp"
 local SP_FONT       = "sp_f"
+local SP_FONT_B     = "sp_f_b"
 local SP_MIN_W      = 300
 local SP_MIN_H      = 180
 local SP_DEF_W      = 410
@@ -26,6 +27,7 @@ local _sp_width     = SP_DEF_W
 local _sp_height    = SP_DEF_H
 local _sp_hs        = {}
 local _sp_scroll    = 0
+local _sp_max_off   = 0
 local _sp_sb        = nil
 local _sp_items     = {}
 local _sp_resize_sx = 0
@@ -40,23 +42,17 @@ local SP_DEFS = {
     { cat = "Colors -- Window",
       key = "color_accent",          label = "Active Tab Line",            type = "color",  is_global = true, default = "#00B4E0" },
     { cat = "Colors -- Window",
-      key = "color_accent2",         label = "Tab Border",                 type = "color",  is_global = true, default = "#005070" },
+      key = "color_accent2",         label = "Tab Border",                 type = "color",  is_global = true, default = "", theme = true },
     { cat = "Colors -- Window",
-      key = "color_info_bg",         label = "Info Bar BG",                type = "color",  is_global = true, default = "#0A1A20" },
+      key = "color_info_bg",         label = "Info Bar BG",                type = "color",  is_global = true, default = "", theme = true },
     { cat = "Colors -- Window",
       key = "color_info_tnl",        label = "Info Bar TNL Text",          type = "color",  is_global = true, default = "#C0C0C0" },
     { cat = "Colors -- Window",
-      key = "color_info_nx",         label = "Info Bar NX:ON",             type = "color",  is_global = true, default = "#00DD44" },
+      key = "color_info_nx",         label = "Info Bar NoExp Flag",        type = "color",  is_global = true, default = "#00DD44" },
     { cat = "Colors -- Window",
-      key = "color_info_today_label",label = "Info Bar Today Label",       type = "color",  is_global = true, default = "#506070" },
+      key = "color_info_today_label",label = "Info Bar Today Label",       type = "color",  is_global = true, default = "", theme = true },
     { cat = "Colors -- Window",
-      key = "color_info_today_val",  label = "Info Bar Today Count",       type = "color",  is_global = true, default = "#87CEFA" },
-    { cat = "Colors -- Window",
-      key = "color_status_bg",       label = "Status Bar BG",              type = "color",  is_global = true, default = "#060C10" },
-    { cat = "Colors -- Window",
-      key = "color_status_text",     label = "Status Bar Text",            type = "color",  is_global = true, default = "#506070" },
-    { cat = "Colors -- Window",
-      key = "color_status_empty",    label = "Status Bar No History",      type = "color",  is_global = true, default = "#2A3540" },
+      key = "color_info_today_val",  label = "Info Bar Cutoff & Today",       type = "color",  is_global = true, default = "#87CEFA" },
     { cat = "Colors -- Tabs",
       key = "color_tab_quest",       label = "Quest Tab Line",             type = "color",  is_global = true, default = "" },
     { cat = "Colors -- Tabs",
@@ -66,6 +62,8 @@ local SP_DEFS = {
     { cat = "Colors -- Tabs",
       key = "color_tab_flash",       label = "Quest Ready Flash",          type = "color",  is_global = true, default = "#FFA500" },
     { cat = "Colors -- Targets",
+      key = "color_unique_tag",      label = "Unique Mob Mark",            type = "color",  is_global = true, default = "#FF66FF" },
+    { cat = "Colors -- Targets",
       key = "color_normal",          label = "Normal",                     type = "color",  is_global = true, default = "#E0E0E0" },
     { cat = "Colors -- Targets",
       key = "color_targeted",        label = "Current Target",             type = "color",  is_global = true, default = "#FF4000" },
@@ -74,13 +72,11 @@ local SP_DEFS = {
     { cat = "Colors -- Targets",
       key = "color_unknown",         label = "Unknown Location",           type = "color",  is_global = true, default = "#FF0000" },
     { cat = "Colors -- Targets",
-      key = "color_alternating_row", label = "Alternating Row",            type = "color",  is_global = true, default = "#0C0C1A" },
+      key = "color_alternating_row", label = "Alternating Row",            type = "color",  is_global = true, default = "", theme = true },
     { cat = "Colors -- Quest",
       key = "color_quest_available", label = "Quest Ready",                type = "color",  is_global = true, default = "#1E90FF" },
     { cat = "Colors -- Quest",
       key = "color_quest_complete",  label = "Quest Complete",             type = "color",  is_global = true, default = "#7CFC00" },
-    { cat = "Colors -- Quest",
-      key = "color_quest_waiting",   label = "Quest Cooldown",             type = "color",  is_global = true, default = "#FF8C00" },
     { cat = "Colors -- Mob Search",
       key = "color_ms_mob",          label = "Mob Name",                   type = "color",  is_global = true, default = "#FFFFFF" },
     { cat = "Colors -- Mob Search",
@@ -124,25 +120,74 @@ local SP_DEFS = {
     { cat = "Colors -- Consider",
       key = "color_con_13",          label = "+51 and above",              type = "color",  is_global = true, default = "red" },
     { cat = "Display",
+      help = "autoexpand",
       key = "list_display_mode",     label = "Auto-Expand List (CP/GQ)",   type = "toggle", is_global = true,
       values = { "expand", "scroll" }, default = "expand" },
     { cat = "Display",
+      help = "window buttons",
+      key = "window_buttons",        label = "Command Buttons",            type = "toggle", is_global = true,  default = "on" },
+    { cat = "Display",
+      help = "show tabs",
       key = "tab_show_cp",           label = "Show CP Tab",                type = "toggle", is_global = false, default = "on" },
     { cat = "Display",
+      help = "show tabs",
       key = "tab_show_gq",           label = "Show GQ Tab",                type = "toggle", is_global = false, default = "on" },
     { cat = "Display",
+      help = "cols",
       key = "col_show_hops",         label = "Column: Hops",               type = "toggle", is_global = true,  default = "on" },
     { cat = "Display",
+      help = "cols",
       key = "col_show_diff",         label = "Column: Diff",               type = "toggle", is_global = true,  default = "on" },
     { cat = "Display",
+      help = "cols",
       key = "col_show_kw",           label = "Column: Keyword",            type = "toggle", is_global = true,  default = "off" },
     { cat = "Display",
+      help = "cols",
       key = "col_show_type",         label = "Column: Type",               type = "toggle", is_global = true,  default = "on" },
+    { cat = "Main Window Statistics",
+      help = "window stats",
+      key = "panel_show_last", label = "Show Last Section", type = "toggle", is_global = true, default = "on" },
+    { cat = "Main Window Statistics",
+      help = "window stats",
+      key = "panel_show_today", label = "Show Today Section", type = "toggle", is_global = true, default = "on" },
+    { cat = "Main Window Statistics",
+      help = "window stats",
+      key = "panel_show_since", label = "Show Since Section", type = "toggle", is_global = true, default = "on" },
+    { cat = "Main Window Statistics",
+      help = "window stats",
+      key = "panel_show_results", label = "Show Wins and Failures", type = "toggle", is_global = true, default = "on" },
+    { cat = "Main Window Statistics",
+      help = "window stats",
+      key = "panel_show_qp", label = "Show Quest Points", type = "toggle", is_global = true, default = "on" },
+    { cat = "Main Window Statistics",
+      help = "window stats",
+      key = "panel_show_rewards", label = "Show Gold and Rewards", type = "toggle", is_global = true, default = "on" },
+    { cat = "Main Window Statistics",
+      help = "window stats",
+      key = "panel_show_times", label = "Show Times", type = "toggle", is_global = true, default = "on" },
     { cat = "Behavior",
+      help = "xset killcheck",
+      key = "kill_check",            label = "Check After Each Kill",      type = "toggle", is_global = false, default = "on" },
+    { cat = "Global Quest",
+      help = "xset gqnearest",
+      key = "gq_nearest",            label = "GQ: Run to Nearest Room",    type = "toggle", is_global = false, default = "off" },
+    { cat = "Global Quest",
+      help = "xset gqdead",
+      key = "gq_dead",               label = "GQ: Hunt Dead Mobs",         type = "toggle", is_global = false, default = "off" },
+    { cat = "Behavior",
+      help = "xset qwnotes",
+      key = "qw_notes",              label = "Room Notes After qw",        type = "toggle", is_global = true,  default = "off" },
+    { cat = "Behavior",
+      help = "maze guide",
+      key = "maze_guide",            label = "Maze Guidance",              type = "toggle", is_global = true,  default = "on" },
+    { cat = "Behavior",
+      help = "xset debug",
       key = "debug_mode",            label = "Debug Mode",                 type = "toggle", is_global = true,  default = "off" },
     { cat = "Pathing",
+      help = "pathing",
       key = "pathing_enabled",       label = "Route Optimization",         type = "toggle", is_global = true,  default = "on" },
     { cat = "Pathing",
+      help = "pathing",
       key = "pathing_express_group", label = "Express Mob Grouping",       type = "cycle",  is_global = true,  default = "off",
       values = { "off", "first", "last" } },
 }
@@ -175,16 +220,10 @@ local function sp_setup_font()
     local bold   = snd_get_setting("window_font_bold",   "off") == "on"
     local italic = snd_get_setting("window_font_italic", "off") == "on"
     WindowFont(SP_WIN, SP_FONT, name, size, bold, italic, false, false, 0)
+    WindowFont(SP_WIN, SP_FONT_B, name, size, true, italic, false, false, 0)
 end
 
 -- ─── COLOR HELPERS ───────────────────────────────────────────────────────────
-
-local function sp_rgb_to_colorref(rgb)
-    local r = bit.band(bit.rshift(rgb, 16), 0xFF)
-    local g = bit.band(bit.rshift(rgb,  8), 0xFF)
-    local b = bit.band(rgb,                 0xFF)
-    return bit.lshift(b, 16) + bit.lshift(g, 8) + r
-end
 
 local function sp_colorref_to_rgb(cref)
     local r = bit.band(cref,                 0xFF)
@@ -212,7 +251,7 @@ local function sp_display(def)
         return cur:sub(1,1):upper() .. cur:sub(2)
     elseif def.type == "color" then
         local v = snd_get_setting(def.key, def.default or "")
-        return v ~= "" and v or "(default)"
+        return v ~= "" and v or (def.theme and "(theme)" or "(default)")
     end
     return snd_get_setting(def.key, def.default or "")
 end
@@ -227,8 +266,9 @@ local function sp_edit(def)
 
     if def.type == "color" then
         local cur = snd_get_setting(def.key, def.default or "")
-        if cur == "" then cur = def.default or "#FFFFFF" end
-        local result = PickColour(sp_rgb_to_colorref(ColourNameToRGB(cur)))
+        if cur == "" then cur = "#FFFFFF" end
+        -- ColourNameToRGB already answers in the order PickColour wants.
+        local result = PickColour(ColourNameToRGB(cur))
         if result and result >= 0 then
             snd_set_setting(def.key,
                 string.format("#%06X", sp_colorref_to_rgb(result)),
@@ -274,6 +314,19 @@ end
 
 -- ─── DRAW ────────────────────────────────────────────────────────────────────
 
+-- The main window's colours and shapes. Modules update one at a time, so an
+-- older window.lua may not have them.
+local function sp_palette()
+    if type(xg_palette) == "function" then return xg_palette() end
+    return { bg = 0x000000, text = 0xE0E0E0, muted = 0xA0A0A0, dim = 0x707070,
+             stripe = 0x101010, panel = 0x1C1C1C, edge = 0x404040,
+             idle = 0xF0965A, good = 0x69BE46 }
+end
+
+local function sp_round(...)
+    if type(xg_round_box) == "function" then xg_round_box(...) end
+end
+
 local function sp_clear_hs()
     for _, id in ipairs(_sp_hs) do WindowDeleteHotspot(SP_WIN, id) end
     _sp_hs = {}
@@ -293,62 +346,90 @@ function sp_draw()
     sp_setup_font()
     sp_clear_hs()
 
-    local lh       = sp_font_lh()
+    local P        = sp_palette()
+    local text_h   = sp_font_lh()
+    local lh       = text_h + 6          -- row height, text centred in it
     local font_h   = Theme.TextHeight(SP_WIN, SP_FONT)
     local _, body_top = Theme.BodyMetrics(SP_WIN, SP_FONT, font_h, 1)
 
-    WindowRectOp(SP_WIN, 2, 0, body_top, _sp_width, _sp_height, Theme.PRIMARY_BODY)
+    WindowRectOp(SP_WIN, 2, 0, body_top, _sp_width, _sp_height, P.bg)
 
     _sp_items = sp_build_items()
 
-    local content_top = body_top
-    local content_bot = _sp_height
+    local content_top = body_top + 2
+    local content_bot = _sp_height - 3
 
     local visible  = math.max(1, math.floor((content_bot - content_top) / lh))
     local need_sb  = #_sp_items > visible
     local sb_res   = need_sb and SP_SB_W or 0
     local max_off  = math.max(0, #_sp_items - visible)
     _sp_scroll     = math.min(_sp_scroll, max_off)
+    _sp_max_off    = max_off
     local offset   = _sp_scroll
 
     local row_right = _sp_width - SP_PAD_RIGHT - sb_res
     local usable_w  = _sp_width - SP_PAD_LEFT - SP_PAD_RIGHT - sb_res
     local val_right = row_right - 4
     local val_left  = val_right - math.min(220, math.floor(usable_w * 0.45))
+    local help_w    = WindowTextWidth(SP_WIN, SP_FONT, "help") + 6
 
     local y = content_top
     for i = offset + 1, math.min(#_sp_items, offset + visible) do
         local item = _sp_items[i]
         local hs   = "sp_r" .. i
+        local ty   = y + 3
         if item.is_header then
-            WindowRectOp(SP_WIN, 2, 0, y, row_right, y + lh, 0x081420)
-            WindowText(SP_WIN, SP_FONT, item.label, SP_PAD_LEFT + 2, y, row_right, 0, 0x44AACC, false)
+            sp_round(SP_WIN, SP_PAD_LEFT, y + 1, row_right, y + lh - 1, P.panel, P.edge)
+            WindowText(SP_WIN, SP_FONT_B, item.label, SP_PAD_LEFT + 6, ty, row_right - 4, 0, P.idle, false)
             sp_add_hs(hs, 0, y, row_right, y + lh, "", "", miniwin.cursor_arrow)
             WindowScrollwheelHandler(SP_WIN, hs, "snd_sp_scroll")
         else
             if (i % 2) == 0 then
-                local alt = ColourNameToRGB(snd_get_setting("color_alternating_row", "#0C0C1A"))
-                if alt ~= 0 then WindowRectOp(SP_WIN, 2, 0, y, row_right, y + lh, alt) end
+                WindowRectOp(SP_WIN, 2, SP_PAD_LEFT, y, row_right, y + lh, P.stripe)
             end
             WindowText(SP_WIN, SP_FONT, item.label,
-                SP_PAD_LEFT + 8, y, val_left - 6, 0, Theme.BODY_TEXT, false)
+                SP_PAD_LEFT + 10, ty, val_left - 6, 0, P.text, false)
             if item.type == "color" then
                 local hex = snd_get_setting(item.key, item.default or "")
                 if hex ~= "" then
                     local rgb = ColourNameToRGB(hex)
-                    local sw  = lh - 4
-                    WindowRectOp(SP_WIN, 2, val_left,      y + 2, val_left + sw, y + lh - 2, rgb)
-                    WindowRectOp(SP_WIN, 1, val_left,      y + 2, val_left + sw, y + lh - 2, 0x888888)
-                    WindowText(SP_WIN, SP_FONT, hex, val_left + sw + 3, y, val_right, 0, rgb, false)
+                    local sw  = lh - 6
+                    sp_round(SP_WIN, val_left, y + 3, val_left + sw, y + lh - 3, rgb, P.muted)
+                    WindowText(SP_WIN, SP_FONT, hex, val_left + sw + 6, ty, val_right, 0, P.muted, false)
                 else
-                    WindowText(SP_WIN, SP_FONT, "(default)", val_left, y, val_right, 0, 0x446688, false)
+                    WindowText(SP_WIN, SP_FONT, sp_display(item), val_left, ty, val_right, 0, P.dim, false)
                 end
+            elseif item.type == "toggle" or item.type == "cycle" then
+                local shown = sp_display(item)
+                local lit   = shown ~= "Off"
+                local pw    = WindowTextWidth(SP_WIN, SP_FONT, shown) + 16
+                local room  = val_right - (item.help and help_w + 4 or 0)
+                sp_round(SP_WIN, val_left, y + 2, math.min(room, val_left + pw), y + lh - 2,
+                    P.panel, lit and P.good or P.edge)
+                WindowText(SP_WIN, SP_FONT, shown, val_left + 8, ty, room, 0,
+                    lit and P.good or P.muted, false)
             else
                 WindowText(SP_WIN, SP_FONT, sp_display(item),
-                    val_left, y, val_right, 0, 0x88AACC, false)
+                    val_left, ty, val_right, 0, P.idle, false)
             end
-            sp_add_hs(hs, SP_PAD_LEFT, y + 1, row_right, y + lh,
-                "snd_sp_row_click", "Click to edit: " .. item.label, miniwin.cursor_hand)
+            -- A "help" link at the right; the row's own click stops short of it.
+            local click_right = row_right
+            if item.help then
+                local hx = val_right - help_w
+                WindowText(SP_WIN, SP_FONT, "help", hx + 3, ty, val_right, 0, P.idle, false)
+                WindowLine(SP_WIN, hx + 3, ty + text_h, val_right - 3, ty + text_h, P.idle,
+                    miniwin.pen_solid, 1)
+                local hid = "sp_h" .. i
+                sp_add_hs(hid, hx, y, row_right, y + lh, "snd_sp_help_click",
+                    "Show the help for this setting (xhelp " .. item.help .. ")",
+                    miniwin.cursor_hand)
+                WindowScrollwheelHandler(SP_WIN, hid, "snd_sp_scroll")
+                click_right = hx
+            end
+            sp_add_hs(hs, SP_PAD_LEFT, y, click_right, y + lh,
+                "snd_sp_row_click", "Click to edit: " .. item.label ..
+                (item.type == "color" and "\nRight-click: back to the default" or ""),
+                miniwin.cursor_hand)
             WindowScrollwheelHandler(SP_WIN, hs, "snd_sp_scroll")
         end
         y = y + lh
@@ -364,18 +445,21 @@ function sp_draw()
     -- Scrollbar
     if need_sb then
         local sb_x = _sp_width - SP_PAD_RIGHT - SP_SB_W
+        -- Ending above the resize grip, which would otherwise lie under its arrow.
+        local sb_bottom = content_bot - 17
         if not _sp_sb then
-            _sp_sb = ScrollBar.new(SP_WIN, "sp", sb_x, content_top, sb_x + SP_SB_W, content_bot)
+            _sp_sb = ScrollBar.new(SP_WIN, "sp", sb_x, content_top, sb_x + SP_SB_W, sb_bottom)
             _sp_sb:addUpdateCallback(nil, function(step)
                 _sp_scroll = step - 1
                 sp_draw()
             end)
         else
-            _sp_sb:setRect(sb_x, content_top, sb_x + SP_SB_W, content_bot)
+            _sp_sb:setRect(sb_x, content_top, sb_x + SP_SB_W, sb_bottom)
         end
         _sp_sb:setScroll(offset + 1, visible, #_sp_items, true)
         _sp_sb:draw(true)
     elseif _sp_sb then
+        _sp_sb:unInit()
         _sp_sb = nil
     end
 
@@ -384,16 +468,22 @@ function sp_draw()
     Theme.AddResizeTag(SP_WIN, 1, nil, nil,
         "snd_sp_resize_dn", "snd_sp_resize_mv", "snd_sp_resize_up")
 
-    -- [x] painted over the right side of the title bar.
+    -- [x] painted over the right side of the title bar, left of Window Dock's
+    -- own button when that is there.
+    local right = _sp_width - 3
+    if type(WindowHotspotInfo) == "function" then
+        local dock_left = tonumber(WindowHotspotInfo(SP_WIN, "0mwdock_" .. SP_WIN, 1))
+        if dock_left and dock_left > 0 then right = dock_left - 3 end
+    end
     local btn    = "[x]"
-    local btn_w  = WindowTextWidth(SP_WIN, SP_FONT, btn) + 4
-    local btn_x  = _sp_width - btn_w - 2
-    local btn_ty = math.max(0, math.floor((body_top - lh) / 2))
-    WindowText(SP_WIN, SP_FONT, btn, btn_x, btn_ty, 0, 0, 0x4488AA, false)
+    local btn_x  = right - WindowTextWidth(SP_WIN, SP_FONT, btn) - 6
+    local btn_ty = math.max(0, math.floor((body_top - text_h) / 2))
+    sp_round(SP_WIN, btn_x, btn_ty - 1, right, btn_ty + text_h + 1, P.panel, P.edge)
+    WindowText(SP_WIN, SP_FONT, btn, btn_x + 3, btn_ty, 0, 0, P.text, false)
     local hs_x = "sp_closex"
     table.insert(_sp_hs, hs_x)
     WindowDeleteHotspot(SP_WIN, hs_x)
-    WindowAddHotspot(SP_WIN, hs_x, btn_x - 1, 0, _sp_width, body_top,
+    WindowAddHotspot(SP_WIN, hs_x, btn_x, 0, right, body_top,
         "", "", "", "", "snd_sp_close_btn",
         "Close Settings", miniwin.cursor_hand, 0)
 
@@ -421,8 +511,8 @@ function sp_open()
             miniwin.pos_top_left,
             miniwin.create_absolute_location,
             false, nil, nil,
-            { x = math.floor((sx - _sp_width)  / 2),
-              y = math.floor((sy - _sp_height) / 2) }
+            { x = math.max(0, math.floor((sx - _sp_width)  / 2)),
+              y = math.max(0, math.floor((sy - _sp_height) / 2)) }
         )
 
         WindowCreate(SP_WIN,
@@ -471,12 +561,27 @@ end
 -- ─── HOTSPOT CALLBACKS ───────────────────────────────────────────────────────
 
 function snd_sp_row_click(flags, hotspot_id)
-    if bit.band(flags, miniwin.hotspot_got_rh_mouse) ~= 0 then return end
+    local right = bit.band(flags, miniwin.hotspot_got_rh_mouse) ~= 0
     local idx = tonumber(hotspot_id:match("^sp_r(%d+)$"))
     if not idx then return end
     local item = _sp_items[idx]
     if not item or item.is_header then return end
+    if right then
+        if item.type == "color" then
+            snd_set_setting(item.key, item.default or "", item.is_global ~= false)
+            xg_draw_window()
+            sp_draw()
+        end
+        return
+    end
     sp_edit(item)
+end
+
+function snd_sp_help_click(flags, hotspot_id)
+    local item = _sp_items[tonumber(hotspot_id:match("^sp_h(%d+)$")) or 0]
+    if item and item.help and type(onHelp) == "function" then
+        onHelp(nil, nil, { search = item.help })
+    end
 end
 
 function snd_sp_close_btn(flags, hotspot_id)
@@ -486,11 +591,7 @@ end
 function snd_sp_scroll(flags, hotspot_id)
     flags = flags or 0
     if #_sp_items == 0 then return end
-    local lh      = sp_font_lh()
-    local font_h  = Theme.TextHeight(SP_WIN, SP_FONT)
-    local _, body_top = Theme.BodyMetrics(SP_WIN, SP_FONT, font_h, 1)
-    local visible = math.max(1, math.floor((_sp_height - body_top) / lh))
-    local max_off  = math.max(0, #_sp_items - visible)
+    local max_off = _sp_max_off   -- from the last draw, which knows the row height
     if max_off == 0 then return end
     if bit.band(flags, 0x100) ~= 0 then
         _sp_scroll = math.min(max_off, _sp_scroll + 3)

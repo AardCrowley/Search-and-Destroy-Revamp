@@ -105,6 +105,7 @@ local TOPICS = {
             "xset cols <hops|diff|kw|type> [on|off]",
             "xset cols <on|off> [column]",
             "xset cols <characters>",
+            "xset cols mob <25-75>   (the mob name's share against the destination)",
         },
         summary  = "Choose which columns the target list shows.",
         sections = {
@@ -220,6 +221,83 @@ local TOPICS = {
         see_also = { "xm|xmall|rlh", "xcp", "xset maze" },
     },
 
+    {
+        key      = "window stats",
+        category = "Window & Display",
+        syntax   = {
+            "snd settings  (Main Window Statistics)",
+        },
+        summary  = "Choose which statistics the main window shows.",
+        sections = {
+            {
+                text = "The quest tab, and the campaign and gquest tabs while nothing is under way, show Last, Today and Since sections.  During a campaign or gquest those two tabs show the target list instead.",
+            },
+            {
+                text = "Show Last Section, Show Today Section and Show Since Section remove a whole section.  The other four switches (Wins and Failures, Quest Points, Gold and Rewards, Times) remove those figures from Today and Since.  Wins and Failures includes the success rate and the game's campaign counts.  All are on by default.  Clicking a section name still rolls that one up.  The statistics window ('snd stats win') always shows everything, and has the Reset button if Since is switched off here.",
+            },
+        },
+        see_also = { "stats window", "snd settings" },
+    },
+
+    {
+        key      = "stats window",
+        aliases  = { "snd stats win", "snd history win", "history window", "hist" },
+        category = "Window & Display",
+        syntax   = {
+            "snd stats win                (open the statistics window)",
+            "snd history win              (the same)",
+            "snd stats <quest|cp|gq> win  (open it on that tab; 'snd history ... win' too)",
+        },
+        summary  = "A window with all your statistics tiles.",
+        sections = {
+            {
+                text = "Tabs for Quest, CP and GQ, matching the tabs the main window offers.  Each shows the Last, Today and Since sections in full, even during a campaign or gquest.  Scroll with the mouse wheel if they do not all fit; close it with [x].  The 'hist' button opens and closes it, and 'History...' on the main window's right-click menu opens it.  Without 'win', 'snd stats' and 'snd history' print text to the game window.",
+            },
+        },
+        see_also = { "window stats", "snd history", "snd stats" },
+    },
+
+    {
+        key      = "window buttons",
+        aliases  = { "xset buttons", "buttons" },
+        category = "Window & Display",
+        syntax   = { "xset buttons [on|off]" },
+        summary  = "The row of command buttons under the title bar.",
+        sections = {
+            {
+                text = "On by default.  Left-click / right-click:  xcp (next target / clear it), go (first room / area start), kk (quick kill), nx (next / previous room), qs (quick scan), qw (quick where / exact name), ht (hunt trick / stop it), ref (cp or gq check / info), hist (statistics window).  Turn them off with 'xset buttons off' or 'Command Buttons' in the settings window.",
+            },
+        },
+        see_also = { "win", "snd settings" },
+    },
+
+    {
+        key      = "autoexpand",
+        aliases  = { "auto-expand" },
+        category = "Window & Display",
+        syntax   = { "snd settings  (Auto-Expand List)" },
+        summary  = "Whether the window grows to fit its list.",
+        sections = {
+            {
+                text = "'Auto-Expand List (CP/GQ)' in the settings window.  On (the default): the window grows to show the whole campaign or gquest list, and the statistics sections on an idle tab, as far as the screen allows.  Off: the window keeps the height you gave it, and a long list scrolls.",
+            },
+        },
+        see_also = { "win", "snd settings" },
+    },
+
+    {
+        key      = "show tabs",
+        category = "Window & Display",
+        syntax   = { "snd settings  (Show CP Tab / Show GQ Tab)" },
+        summary  = "Hide the campaign or gquest tab.",
+        sections = {
+            {
+                text = "'Show CP Tab' and 'Show GQ Tab' in the settings window.  Each is on by default and saved for each character.  Turn one off if you never use it.  To show only the tab for what you are doing, use 'xset win tabs single' instead.",
+            },
+        },
+        see_also = { "win", "snd settings" },
+    },
+
     -- ── NAVIGATION ──────────────────────────────────────────────────────────
 
     {
@@ -277,6 +355,7 @@ local TOPICS = {
     {
         key      = "go",
         category = "Navigation",
+        aliases  = { "goto" },
         syntax   = {
             "go          (first room in list)",
             "go <index>  (jump to index number)",
@@ -390,7 +469,7 @@ local TOPICS = {
 
     {
         key      = "ht",
-        aliases  = { "ht abort", "ht0", "hta" },
+        aliases  = { "ht abort", "ht0", "hta", "hunt", "hunt trick" },
         category = "Scanning & Hunting",
         syntax   = {
             "ht          (hunt current target)",
@@ -409,7 +488,7 @@ local TOPICS = {
     {
         key      = "ah|aha",
         aliases  = { "ah", "aha",
-            "ah0",
+            "ah0", "auto hunt",
         },
         category = "Scanning & Hunting",
         syntax   = {
@@ -454,6 +533,7 @@ local TOPICS = {
 
     {
         key      = "qs",
+        aliases  = { "scan", "quick scan" },
         category = "Scanning & Hunting",
         syntax   = { "qs" },
         summary  = "Scan for your current campaign/gquest/quest target in the room.",
@@ -534,7 +614,7 @@ local TOPICS = {
                 text = "These commands delegate to the game's 'campaign' and 'gquest' commands, while also loading the resulting target list into the S&D miniwindow.  The 'info'/'i' variants load the list; the 'check'/'c' variants run a check.",
             },
         },
-        see_also = { "xcp", "xcp mode", "xset gqalias" },
+        see_also = { "xcp", "xcp mode", "xset gqalias", "xset gqrefresh" },
     },
 
     {
@@ -606,7 +686,7 @@ local TOPICS = {
 
     {
         key      = "quest|xcp quest",
-        aliases  = { "quest", "xcp quest" },
+        aliases  = { "xcp q", "quest", "xcp quest" },
         category = "Campaign & Quest",
         syntax   = { "xcp quest" },
         summary  = "Toggle targeting your quest mob when xcp is used with no argument.",
@@ -655,7 +735,60 @@ local TOPICS = {
         summary  = "Prevent accidental levelling during campaign levelling.",
         sections = {
             {
-                text = "Without an argument, shows the current setting.  With 'off', disables noexp monitoring.  With a number, S&D will automatically toggle 'noexp' on when your TNL drops below that number — preventing accidental level-ups when grinding campaigns.",
+                text = "Without an argument, shows the current setting.  With 'off', disables noexp monitoring.  With a number, S&D will automatically toggle 'noexp' on when your TNL drops below that number — preventing accidental level-ups when grinding campaigns.  The info bar's - and + buttons change the threshold by 100, and Off turns it off.",
+            },
+        },
+        see_also = { "cp|gq" },
+    },
+
+    {
+        key      = "xset killcheck",
+        category = "Campaign & Quest",
+        syntax   = { "xset killcheck [on|off]" },
+        summary  = "Run 'campaign check' / 'gquest check' after every kill, or not.",
+        sections = {
+            {
+                text = "On by default.  After each kill S&D sends 'campaign check' or 'gquest check' a moment later, to resync its list with the game's own.  Turn it off to send nothing; the list then updates from kill messages alone, so type 'cp check' / 'gq check' (or click the ref button) if it drifts.  The setting is per character.",
+            },
+        },
+        see_also = { "xcp", "xset gqnearest", "xset gqdead" },
+    },
+
+    {
+        key      = "xset gqnearest",
+        category = "Campaign & Quest",
+        syntax   = { "xset gqnearest [on|off]" },
+        summary  = "On a gquest, run to the closest room the mob has been recorded in.",
+        sections = {
+            {
+                text = "Off by default.  When on, xcp on a global quest goes to the nearest room (by map distance) where the mob has been seen or killed, then runs your 'xcp mode' action.  If the gquest names a room, only recorded rooms of that name count.  'nx' tries the others.  Express mobs behave as before, and so does a mob with no recorded room.  Campaigns are not affected.",
+            },
+        },
+        see_also = { "xcp", "xset gqnearest", "xset gqdead", "xset area" },
+    },
+
+    {
+        key      = "xset gqdead",
+        category = "Campaign & Quest",
+        syntax   = { "xset gqdead [on|off]" },
+        summary  = "On a gquest, let xcp go after dead mobs and wait for them to repop.",
+        sections = {
+            {
+                text = "Off by default.  When on, bare xcp no longer skips dead mobs (it never returns for one you have finished off).  A dead, non-express mob is approached like 'xset gqnearest': the closest recorded room, or its area if none is recorded, then 'where'.  If 'where' does not find a gquest mob, it is flagged 'repop'.  Stay in its area and 'where' is asked once more when the game says the area repopped.  With this on or off, a mob a gq check shows as dead is also tagged 'repop'.  Leave the area and the next tick lists a repop mob alive again, unless its area is set with 'xset area edit <key> longrepop on'.  While you are in the area it waits for the area to repop.",
+            },
+        },
+        see_also = { "xcp", "xset gqnearest", "xset gqdead", "xset area" },
+    },
+
+    {
+        key      = "xset gqrefresh",
+        aliases  = { "xset gqr" },
+        category = "Campaign & Quest",
+        syntax   = { "xset gqrefresh <command>", "xset gqrefresh off", "xset gqrefresh" },
+        summary  = "Reload the gquest list whenever you send a command of your choosing.",
+        sections = {
+            {
+                text = "Choose any command, such as an in-game alias 'gqi' made with the game's own 'alias' command.  The command still goes to the game; when S&D sees it sent, it also reloads the gquest list in the background.  S&D does not create the alias for you.  It must reach the game exactly as you type it: a MUSHclient alias replaces what you typed before S&D can see it.  Commands starting 'gq' or 'gquest' followed by a space can't be used, because S&D sends those itself.  With no argument, shows the current command.",
             },
         },
         see_also = { "cp|gq" },
@@ -672,6 +805,32 @@ local TOPICS = {
             },
         },
         see_also = { "cp|gq" },
+    },
+
+    {
+        key      = "xset cpalias",
+        category = "Campaign & Quest",
+        syntax   = { "xset cpalias <word>", "xset cpalias off" },
+        summary  = "Give 'cp check' your own short command.",
+        sections = {
+            {
+                text = "'xset cpalias cpc' makes typing cpc run a campaign check.",
+            },
+        },
+        see_also = { "cp|gq" },
+    },
+
+    {
+        key      = "xset qwnotes",
+        category = "Campaign & Quest",
+        syntax   = { "xset qwnotes [on|off]" },
+        summary  = "Print the notes of the rooms a qw lists, in full.",
+        sections = {
+            {
+                text = "Off by default.  When on, each room with a mapper note has it printed in full under the qw results.  Also in the settings window.",
+            },
+        },
+        see_also = { "xset cpalias" },
     },
 
     -- ── DATA & KEYWORDS ──────────────────────────────────────────────────────
@@ -702,6 +861,7 @@ local TOPICS = {
             "xset kw             (interactive keyword dialog)",
             "xset kw list [<area>]  (show the keywords you have stored)",
             "xset kw fix         (re-check stored keywords for a lost - or ')",
+            "xset kw restore     (put back missing built-in keywords; yours are kept)",
         },
         summary  = "Override a mob's target keyword when the default does not work.",
         sections = {
@@ -807,6 +967,70 @@ local TOPICS = {
     },
 
     {
+        key      = "maze guide",
+        aliases  = { "mstep", "mstop", "xset maze guide", "xset maze links", "xset maze export", "xset maze import", "xset maze forget" },
+        category = "Area Management",
+        syntax   = {
+            "mstep                      (move one room through a maze)",
+            "mstop                      (stop the guidance)",
+            "xset maze guide [on|off]   (taking over walks; on by default)",
+            "xset maze links            (what has been learned, by area)",
+            "xset maze export [file]    (save what has been learned to a text file)",
+            "xset maze import [file]    (add connections from such a file)",
+            "xset maze forget           (drop what was learned in this area)",
+        },
+        summary  = "Learns mazes as you walk them, and guides you through.",
+        sections = {
+            {
+                heading = "Learning",
+                text    = "A maze room always leads to the same rooms; only which direction goes where changes when the area repops.  When you move one step out of a maze room, S&D saves that connection for good, and remembers its direction until the area repops.  It learns nothing from a move it cannot be sure of: several moves typed at once, fleeing, recalling, speedwalking and the like.  Connections are one-way until walked the other way.",
+            },
+            {
+                heading = "Guidance",
+                text    = "When S&D is about to walk somewhere the mapper has no path to, and what it has learned shows a way through a maze, it runs you to the maze and then tells you the next room at each step: 'go e' when the direction is known since the last repop, otherwise the directions not yet ruled out.  A wrong turn is not a problem: it works out the way again from where you are.  Once you are out the other side it carries on to the target.",
+            },
+            {
+                heading = "Sharing",
+                text    = "'xset maze export' writes everything learned to SnD_maze_links.txt in MUSHclient's folder, one connection per line.  Someone else puts that file in their own MUSHclient folder and runs 'xset maze import' to add it to theirs; connections they already have are not duplicated.  Give a plain file name after either command to use another file ('xset maze export hell' writes hell.txt).",
+            },
+            {
+                heading = "mstep",
+                text    = "Moves you exactly one room each time you use it: the known direction, or one not yet tried.  S&D never walks a maze by itself.  Click [mstep] under the guidance, or give mstep a macro key in MUSHclient.  With no guidance running, mstep explores the maze you are in, trying exits not yet tried.  S&D keeps how many exits each maze room has; when a room leads to that many different rooms, all its exits are linked, and mstep walks on through it to the nearest room that still has exits to learn.  If a move along a known direction lands in a different room than it did before, S&D takes it that the area repopped: it forgets every direction (the connections between rooms stay) and says so.  Each move says which two rooms it linked and how many of the room's exits are linked so far.  When every room it can reach is fully linked, S&D says so as soon as the move that links the last exit arrives (once per repop), and mstep then stays put until the area repops.",
+            },
+        },
+        see_also = { "xset maze", "xset rlink" },
+    },
+
+    {
+        key      = "mobarea",
+        aliases  = { "xset mobarea", "xset mobarea strike", "xset mobarea restore", "xset mobarea list", "xset mobarea use" },
+        category = "Campaign & Quest",
+        syntax   = {
+            "xset mobarea strike <row> [<n>]      (never this area for that mob; n = its number in the list)",
+            "xset mobarea strike <area> <mob>     (the same, by name)",
+            "xset mobarea restore <area>|all <mob>",
+            "xset mobarea list [<mob>]            (what has been struck off)",
+            "xset mobarea use <row> <n>            (go to another area on the list)",
+        },
+        summary  = "Which area a campaign or global quest mob is in, when several fit.",
+        sections = {
+            {
+                heading = "How the area is chosen",
+                text    = "A target gives a room or an area name, and several areas may have it.  S&D takes every area that fits, then looks for the mob itself in them, in whatever room: areas where you have seen it, killed it or given it a keyword are the likely ones, and with no record anywhere every area is.  The best one is the row; the others wait behind a [+] in front of its destination (click it to open the list), and in the printed list as 'also in' links.  Ranking: seen in a room of that name, then kills, then sightings, then a keyword, then whether your level fits.",
+            },
+            {
+                heading = "Striking an area off",
+                text    = "Right-click a row (or an area under it) and choose 'Not this area (never)', or use 'xset mobarea strike'.  That area is never offered for that mob again, even if you meet the mob there; 'xset mobarea restore' undoes it.  Strike every area and the mob shows as unknown.",
+            },
+            {
+                heading = "Choosing another area",
+                text    = "Click an area in the open list, or use 'xset mobarea use <row> <n>': it becomes the row, and S&D goes there.",
+            },
+        },
+        see_also = { "xcp", "xset mob" },
+    },
+
+    {
         key      = "xset maze",
         aliases  = { "maze", "xset maze list", "maze list", "xset maze del", "maze del" },
         category = "Area Management",
@@ -851,12 +1075,13 @@ local TOPICS = {
             "xset area edit <key> difficulty <1-5>    (set area difficulty rating)",
             "xset area edit <key> noquest <on|off>    (mark area as no-quest)",
             "xset area edit <key> vidblain <on|off>   (mark area as vidblain-style)",
+            "xset area edit <key> longrepop <on|off>  (gquest mobs take longer than a tick to repop)",
             "xset area edit <key> name <text>         (rename the area)",
         },
         summary  = "View and edit area records you have added or customized.",
         sections = {
             {
-                text = "Manages area entries that you have created or imported (source = 'scrape' or 'stub').  Areas seeded from the official areas.json are read-only and cannot be deleted or renamed here.",
+                text = "Manages area entries that you have created or imported (source = 'scrape' or 'stub').  Areas seeded from the official areas.json are read-only and cannot be deleted or renamed here. Their difficulty rating is yours to set.",
             },
             {
                 heading = "xset area list",
@@ -887,6 +1112,7 @@ local TOPICS = {
             "mob nowhere",    "xset mob nowhere",
             "mob nohunt",     "xset mob nohunt",
             "mob noscan",     "xset mob noscan",
+            "mob unique",     "xset mob unique",
             "mob express",    "xset mob express",
             "mob unexpress",  "xset mob unexpress",
             "mob tags",       "xset mob tags",
@@ -900,6 +1126,7 @@ local TOPICS = {
             "xset mob nowhere <mob>            (toggle: mob can't be found via 'where')",
             "xset mob nohunt <mob>             (toggle: mob can't be hunted)",
             "xset mob noscan <mob>             (toggle: mob not visible in scan output)",
+            "xset mob unique <mob>             (toggle: mark a mob with no similarly named one)",
             "xset mob express                         (toggle express for current target in this room)",
             "xset mob express <mob>                   (toggle express for named mob in current zone)",
             "xset mob express <mob> here              (same as above — explicit current room)",
@@ -929,6 +1156,10 @@ local TOPICS = {
             {
                 heading = "difficulty",
                 text    = "Your assessment of how hard a mob is to GET TO, on the same 1-5 scale as an area's difficulty -- awkward to reach, buried behind a maze, needs a key, wanders, whatever makes it a chore. It is not a measure of how dangerous the mob is in a fight. Defaults to whatever you are currently targeting.\n\nRun it bare to see the current target's rating, give a number to set one, and give 0 to clear it so the mob goes back to inheriting its area's rating. Ratings are per mob per zone, so the same mob name in two areas is rated separately -- one may be trivial to reach and the other a long detour.\n\nA rating affects routing in two ways. An area is rated by the average of its targets, and only ever upward: an unrated mob counts as its area's own rating, so an area with nothing rated averages exactly to itself and does not move, while rating mobs pulls the average toward their numbers. An area rated 3 with four targets, one of them rated 5, averages (5+3+3+3)/4 = 3.5 and sorts between plain-3 and plain-4 areas; rate three of those four and it becomes 4.5. Averaging below the area's own rating never demotes it. Difficulty outranks hop distance entirely. Within an area the easiest-to-reach mobs are listed first, so you pick up the quick ones on the way in and leave the awkward one for last. Express mobs are still listed before non-express ones regardless of rating, because that ordering is about having a known kill room to navigate to rather than about how awkward the mob is to reach.\n\nThe Diff column in the CP/GQ window shows the mob's own rating where it has one and its area's otherwise. Note that 'xset mob clearflags' removes the rating along with the flags, and that a rating only affects a route while that mob is actually one of your targets.",
+            },
+            {
+                heading = "unique <mob>",
+                text    = "Marks a mob that no other is named like, as a cue to go for it first.  It does not change the route.  The window and the printed list show UQ beside it; NS, NW and NH show noscan, nowhere and nohunt the same way.  Hover a window row to read what its marks mean.  Also on the row's right-click menu.",
             },
             {
                 heading = "noscan",
@@ -991,7 +1222,7 @@ local TOPICS = {
         summary  = "Import area data from the MUD into the S&D database.",
         sections = {
             {
-                text = "Sends 'areas keywords 0 300' (or 'areas keywords <zone>' for a single area) to the MUD and inserts any areas not yet in the S&D database.  Newly added areas get a start room of -1; use 'xset mark' once you visit the area to set the correct start room.",
+                text = "Sends 'areas keywords 0 300' (or 'areas keywords <zone>' for a single area) to the MUD and inserts any areas not yet in the S&D database.  Newly added areas get a start room of -1; use 'xset mark' once you visit the area to set the correct start room.  An area already in the database is left alone unless its level range is missing (a placeholder, or 1-201), in which case the game's range is filled in.",
             },
             {
                 heading = "Fixing a wrong level range",
@@ -1159,7 +1390,7 @@ local TOPICS = {
         summary  = "Import mob sighting data from Pwar's Search & Destroy.",
         sections = {
             {
-                text = "Migrates mob sightings, kills, and keyword data from the original Pwar S&D database into this version.  The source file must be named 'WinkleGold_Database.db' and located in your MUSHclient plugins folder.  Run this once after switching from Pwar's version.",
+                text = "Replaces your mob sightings and shared keywords with those from the original Pwar S&D database, and imports its area start rooms. Your kill history is kept, and your current database is backed up first (SnDdb.db.pre-migrate.bak). If anything cannot be read, nothing is changed.  The source file must be named 'WinkleGold_Database.db' and located in your MUSHclient plugins folder.  Run this once after switching from Pwar's version.",
             },
         },
         see_also = { "ms" },
@@ -1182,6 +1413,7 @@ local TOPICS = {
             "snd history campaign",
             "snd history quest",
             "snd history gquest",
+            "snd history [type] win      (open the statistics window instead)",
         },
         summary  = "Show the last 20 campaign, quest, or gquest history rows.",
         sections = {
@@ -1200,6 +1432,7 @@ local TOPICS = {
             "snd stats quest|campaign|gquest [<period> [<N>|last]]",
             "snd stats overtime",
             "snd stats areas",
+            "snd stats [type] win        (open the statistics window instead)",
         },
         summary  = "Display per-level stats with optional time range, a daily summary, or area kill counts.",
         sections = {
@@ -1809,8 +2042,24 @@ function onHelp(name, line, wildcards)
         return
     end
 
-    -- 1. Exact key / alias lookup.
+    -- 1. Exact key / alias lookup. Then the same with trailing words dropped
+    --    and 'xset ' / 'snd ' added or removed, since people type the command
+    --    they want help with. A bare 'xset' or 'snd' is too broad to count.
     local topic = TOPIC_MAP[raw]
+    if not topic then
+        local bare = raw:gsub("^xset ", ""):gsub("^snd ", "")
+        for _, form in ipairs{ bare, "xset " .. bare, "snd " .. bare } do
+            if not topic then topic = TOPIC_MAP[form] end
+        end
+        local shorter = raw
+        while not topic do
+            shorter = shorter:match("^(.*)%s+%S+$")
+            if not shorter or shorter == "xset" or shorter == "snd" then break end
+            local short_bare = shorter:gsub("^xset ", ""):gsub("^snd ", "")
+            topic = TOPIC_MAP[shorter] or TOPIC_MAP[short_bare]
+                 or TOPIC_MAP["xset " .. short_bare] or TOPIC_MAP["snd " .. short_bare]
+        end
+    end
     if topic then
         show_help_topic(topic)
         return
@@ -1827,6 +2076,8 @@ function onHelp(name, line, wildcards)
             if not already then key_matches[#key_matches + 1] = t end
         end
     end
+
+    table.sort(key_matches, function(a, b) return a.key < b.key end)
 
     if #key_matches == 1 then
         show_help_topic(key_matches[1])
@@ -1848,6 +2099,11 @@ function onHelp(name, line, wildcards)
 
     -- 3. Full-content search across summaries, syntax lines, and section text.
     local content_matches = search_topic_content(raw)
+
+    if #content_matches == 1 then
+        show_help_topic(content_matches[1].topic)
+        return
+    end
 
     if #content_matches > 0 then
         ColourNote(C_HDR_LABEL, "", HR)

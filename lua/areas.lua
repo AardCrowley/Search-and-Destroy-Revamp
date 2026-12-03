@@ -617,17 +617,71 @@ end
 
 -- Initiate an async download of areas.json if the areas table is empty.
 -- Returns immediately; the actual insert happens in areas_json_received().
-function fetch_areas_if_empty()
-    local db = db_open()
-    local count = 0
-    for row in db:nrows("SELECT COUNT(*) AS n FROM areas") do
-        count = row.n
+-- Makes sure the one-time seed (start rooms and keyword exceptions) gets
+-- applied: runs it if it is waiting, and downloads it for an install that never
+-- had it -- the release archive ships the modules without it.
+function snd_ensure_seed_data()
+    if snd_get_setting("seed_data_applied", "") ~= "" then return end
+    if type(snd_apply_pending_seed) == "function" then
+        snd_apply_pending_seed()
+        return
     end
+
+    local path = GetPluginInfo(GetPluginID(), 20) .. "snd_modules/seed_data.lua"
+    local function run_seed()
+        _snd_seed_path = path
+        local ok, err = pcall(dofile, path)
+        _snd_seed_path = nil
+        if not ok then ErrorNote("SnD: seed_data.lua error: " .. tostring(err)) end
+    end
+
+    local f = io.open(path, "r")
+    if f then
+        f:close()
+        run_seed()
+        return
+    end
+
+    if type(snd_raw_url) ~= "function" or type(snd_http_get) ~= "function" then return end
+    snd_http_get(snd_raw_url("lua/seed_data.lua"), function(_, page, status)
+        -- Compiling is not enough on its own: check it is the seed.
+        if status ~= 200 or type(page) ~= "string"
+        -- The older seed seeds the moment it runs, areas.json or not, so
+        -- require the one that waits.
+        or not page:find("snd_apply_pending_seed", 1, true) or not loadstring(page) then
+            DebugNote("SnD: could not download seed_data.lua (", tostring(status), ")")
+            return
+        end
+        local out = io.open(path, "wb")
+        if not out then
+            ErrorNote("SnD: could not save seed_data.lua to " .. path)
+            return
+        end
+        out:write(page)
+        out:close()
+        run_seed()
+    end)
+end
+
+-- Whether areas.json has ever been loaded here. A row count cannot say: areas
+-- indexed as the player walks fill the table without it.
+function areas_json_applied()
+    if snd_get_setting("areas_json_applied", "") ~= "" then return true end
+    local db = db_open()
+    local found = false
+    pcall(function()
+        for _ in db:nrows("SELECT 1 FROM areas WHERE source='json' LIMIT 1") do
+            found = true
+        end
+    end)
     db_close(db)
+    return found
+end
 
-    if count > 0 then return end
+function fetch_areas_if_empty()
+    if areas_json_applied() then return end
 
-    InfoNote("SnD: Areas table is empty. Fetching areas.json ...")
+    InfoNote("SnD: Base area list not loaded yet. Fetching areas.json ...")
     if type(async) ~= "table" then
         local ok
         ok, async = pcall(require, "async")
@@ -640,7 +694,11 @@ function fetch_areas_if_empty()
     if not url then return end
     -- snd_http_get (XML preamble) owns loading async and picking the third
     -- argument, which has meant different things across package versions.
-    snd_http_get(url, "areas_json_received")
+    -- A function, never its name: the library runs loadstring() on a string,
+    -- which gives nil for a bare name. Its argument order differs too.
+    snd_http_get(url, function(_, page, status)
+        areas_json_received(url, status, page)
+    end)
 end
 
 -- Callback fired by MUSHclient when the areas.json async request completes.
@@ -671,7 +729,7 @@ function areas_json_received(url, status, content)
                     else
                         start_sql = "NULL"
                     end
-                    db:exec(
+                    dbcheck(db, db:exec(
                         "INSERT OR IGNORE INTO areas " ..
                         "(key, name, minlvl, maxlvl, lock, start_room, noquest, vidblain, source, difficulty) " ..
                         "VALUES (" ..
@@ -686,7 +744,7 @@ function areas_json_received(url, status, content)
                         "'json'" .. ", " ..
                         "0" ..
                         ")"
-                    )
+                    ), "areas.json insert")
                     if db:changes() > 0 then inserted = inserted + 1 end
                 end
             end
@@ -702,6 +760,9 @@ function areas_json_received(url, status, content)
 
     build_area_name_xref()
     InfoNote("SnD: Loaded " .. inserted .. " areas from areas.json.")
+
+    if #data > 0 then snd_set_setting("areas_json_applied", "1", true) end
+    if type(snd_ensure_seed_data) == "function" then snd_ensure_seed_data() end
 end
 
 -- ─── MAZE ROOM MANAGEMENT ─────────────────────────────────────────────────────
@@ -712,7 +773,7 @@ function maze_room_add(roomid, zone)
     local rid = tonumber(roomid)
     if not rid or rid <= 0 then
         UsageNote("SnD: maze_room_add: invalid room ID: " .. tostring(roomid))
-        return
+        return false
     end
 
     local char_id = get_current_char_id()
@@ -725,11 +786,12 @@ function maze_room_add(roomid, zone)
         rid .. ", " ..
         fixsql(tostring(zone)) .. ", " ..
         (char_id and tostring(char_id) or "NULL") .. ")"
-    ), "maze_room_add") then return end
+    ), "maze_room_add") then return false end
     db_close(db)
 
     -- Keep in-memory cache consistent.
     mazeStartRooms[rid] = { areaname = zone }
+    return true
 end
 
 -- Remove roomid from the maze_rooms table.
@@ -738,16 +800,17 @@ function maze_room_delete(roomid)
     local rid = tonumber(roomid)
     if not rid then
         UsageNote("SnD: maze_room_delete: invalid room ID: " .. tostring(roomid))
-        return
+        return false
     end
 
     local db = db_open()
     if not dbguard(db, db:exec(
         "DELETE FROM maze_rooms WHERE roomid=" .. rid
-    ), "maze_room_delete") then return end
+    ), "maze_room_delete") then return false end
     db_close(db)
 
     mazeStartRooms[rid] = nil
+    return true
 end
 
 -- Return all maze room rows as a list of {roomid, zone, area_name} tables,
@@ -863,9 +926,38 @@ function area_delete(key)
         return false
     end
 
-    dbcheck(db, db:exec(
+    -- Other tables reference the area, so SQLite refuses to delete one that
+    -- has data. Say what is in the way instead of raising its error.
+    local in_the_way = {}
+    for _, ref in ipairs{
+        { "mob_sightings",  "zone", "mob sightings" },
+        { "mob_kills",      "zone", "kill records" },
+        { "mob_keywords",   "zone", "keywords" },
+        { "mob_tags",       "zone", "mob settings" },
+        { "maze_rooms",     "zone", "maze rooms" },
+        { "mob_duplicates", "arid", "duplicate-mob records" },
+    } do
+        pcall(function()
+            for row in db:nrows(
+                "SELECT COUNT(*) AS n FROM " .. ref[1] ..
+                " WHERE " .. ref[2] .. "=" .. fixsql(key)
+            ) do
+                if row.n > 0 then
+                    in_the_way[#in_the_way + 1] = row.n .. " " .. ref[3]
+                end
+            end
+        end)
+    end
+    if #in_the_way > 0 then
+        db_close(db)
+        UsageNote("SnD: Cannot delete '" .. key .. "' while it still has data: " ..
+                  table.concat(in_the_way, ", ") .. ".")
+        return false
+    end
+
+    if not dbguard(db, db:exec(
         "DELETE FROM areas WHERE key=" .. fixsql(key)
-    ), "area_delete")
+    ), "area_delete") then return false end
     db_close(db)
 
     -- Remove the deleted area from the name cross-reference.
@@ -879,7 +971,7 @@ function area_delete(key)
     return true
 end
 
--- Edit one field of a non-JSON area.
+-- Edit one field of an area. areas.json areas accept only "difficulty".
 -- field: "start_room" | "minlvl" | "maxlvl" | "lock" | "noquest" | "vidblain" | "difficulty" | "name"
 -- Returns true on success, false on failure.
 function area_edit(key, field, value)
@@ -910,7 +1002,9 @@ function area_edit(key, field, value)
         UsageNote("SnD: Area '" .. key .. "' not found.")
         return false
     end
-    if source == "json" then
+    -- Base areas are read-only apart from the player's own difficulty rating,
+    -- which the window's right-click menu offers for any area.
+    if source == "json" and field ~= "difficulty" then
         db_close(db)
         UsageNote("SnD: Cannot edit '" .. key .. "' — it is a base area seeded from areas.json.")
         return false
@@ -926,9 +1020,9 @@ function area_edit(key, field, value)
             UsageNote("SnD: area_edit: value must be numeric for field '" .. field .. "'")
             return false
         end
-        if field == "difficulty" and (n < 1 or n > 5) then
+        if field == "difficulty" and (n < 0 or n > 5) then
             db_close(db)
-            UsageNote("SnD: area difficulty must be 1-5.")
+            UsageNote("SnD: area difficulty must be 1-5, or 0 to clear it.")
             return false
         end
         value_sql = tostring(math.floor(n))
@@ -987,6 +1081,18 @@ local function _parse_area_keywords_line(raw)
     }
 end
 
+-- A row whose level range nobody has actually answered: a bare 'stub', or an
+-- areas.json / seed row at 1-201. areas.json carries 1-201 as a stand-in for
+-- nearly every area and the seed has no levels at all, so for those the game's
+-- 'areas keywords' output is still wanted.
+local function is_placeholder_area(row)
+    if row.source == "stub" then return true end
+    -- 'scrape' too: older upgrades and imports made 1-201 rows without asking
+    -- the game. If an area really is 1-201, the game just says so again.
+    return (row.source == "json" or row.source == "seed" or row.source == "scrape")
+        and row.minlvl == 1 and row.maxlvl == 201
+end
+
 -- Process captured 'areas keywords' output and insert new areas.
 -- silent=true suppresses the summary message (used for auto-detection).
 local function _areas_index_process(captured_styles, silent)
@@ -1016,30 +1122,37 @@ local function _areas_index_process(captured_styles, silent)
                     if db:changes() > 0 then
                         inserted = inserted + 1
                     else
-                        -- Already present. Migrating mob/keyword data ahead of
-                        -- an area being indexed leaves a bare 'stub' row behind
-                        -- (key + name only, so the FK those tables reference is
-                        -- satisfied) -- source='stub', level range whatever the
-                        -- schema defaults to (1-201), never the area's real
-                        -- range. The command that just ran carries the game's
-                        -- own answer for this area in `a`, so a stub is the one
-                        -- case worth overwriting; anything already real --
-                        -- 'json' from areas.json, or a prior 'scrape' -- is
-                        -- left alone, same as before.
-                        local was_stub = false
+                        -- Already present. Fill in a placeholder from the
+                        -- game's own answer; leave a real range alone.
+                        local existing = nil
                         for row in db:nrows(
-                            "SELECT source FROM areas WHERE key=" .. fixsql(a.key) .. " LIMIT 1"
+                            "SELECT * FROM areas WHERE key=" ..
+                            fixsql(a.key) .. " LIMIT 1"
                         ) do
-                            was_stub = (row.source == "stub")
+                            existing = row
                         end
-                        if was_stub then
+                        -- updated_at marks a row the player has edited: only
+                        -- its missing levels are filled. An answer that changes
+                        -- nothing (a real 1-201) is not "filled in".
+                        local edited = existing and existing.updated_at ~= nil
+                        local news = existing and (existing.source == "stub"
+                            or existing.minlvl ~= a.min_l or existing.maxlvl ~= a.max_l
+                            or (not edited and (existing.lock or 0) ~= a.lock))
+                        if news and is_placeholder_area(existing) then
+                            -- A base area keeps its curated name and stays a
+                            -- base area. noquest is only ever added: the line
+                            -- parser knows of clan areas and no others.
+                            local own = ""
+                            if not edited
+                            and (existing.source == "stub" or existing.source == "seed") then
+                                own = "name=" .. fixsql(a.name) .. ", source='scrape', "
+                            end
                             db:exec(
-                                "UPDATE areas SET name=" .. fixsql(a.name) ..
-                                ", minlvl=" .. a.min_l ..
+                                "UPDATE areas SET " .. own ..
+                                "minlvl=" .. a.min_l ..
                                 ", maxlvl=" .. a.max_l ..
-                                ", lock="   .. a.lock ..
-                                ", noquest=" .. a.noquest ..
-                                ", source='scrape'" ..
+                                (edited and "" or (", lock=" .. a.lock)) ..
+                                ", noquest=MAX(noquest, " .. a.noquest .. ")" ..
                                 " WHERE key=" .. fixsql(a.key)
                             )
                             enriched = enriched + 1
@@ -1065,13 +1178,13 @@ local function _areas_index_process(captured_styles, silent)
         if inserted > 0 or enriched > 0 then
             InfoNote(string.format(
                 "SnD: Area index — %d new area(s) added, %d filled in from a " ..
-                "stub, %d already known.", inserted, enriched, skipped))
+                "stub or placeholder, %d already known.", inserted, enriched, skipped))
         else
-            InfoNote("SnD: Area index — no new areas found (all already in database).")
+            InfoNote("SnD: Area index — no new areas, and no missing level ranges to fill in.")
         end
     elseif inserted > 0 or enriched > 0 then
         InfoNote(string.format(
-            "SnD: Auto-indexed %d new area(s), filled in %d stub(s).", inserted, enriched))
+            "SnD: Auto-indexed %d new area(s), filled in %d stub(s) or placeholder(s).", inserted, enriched))
     end
 end
 
@@ -1106,17 +1219,23 @@ end
 -- Called from OnPluginBroadcast when room.info fires with a new zone.
 -- Silently indexes the zone if it's not yet in the areas table.
 local _last_auto_indexed_zone = nil
+local _asked_placeholders = {}   -- once per session: some really are 1-201
 function check_zone_known(zone)
     if not zone or zone == "" or zone == _last_auto_indexed_zone then return end
     local db = db_open()
-    local known = false
-    for _ in db:nrows(
-        "SELECT 1 FROM areas WHERE key=" .. fixsql(zone) .. " LIMIT 1"
-    ) do known = true end
+    local existing = nil
+    for row in db:nrows(
+        "SELECT source, minlvl, maxlvl FROM areas WHERE key=" .. fixsql(zone) .. " LIMIT 1"
+    ) do existing = row end
     db_close(db)
-    if not known then
+    local wanted = existing == nil
+    if existing and is_placeholder_area(existing) and not _asked_placeholders[zone] then
+        _asked_placeholders[zone] = true
+        wanted = true
+    end
+    if wanted then
         _last_auto_indexed_zone = zone
-        DebugNote("SnD: Zone '" .. zone .. "' not in DB — auto-indexing.")
+        DebugNote("SnD: Zone '" .. zone .. "' has no level range yet — auto-indexing.")
         Capture.untagged_output(
             "areas keywords " .. zone,
             true,   -- suppress echo

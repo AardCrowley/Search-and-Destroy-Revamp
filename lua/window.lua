@@ -1,5 +1,5 @@
 -- window.lua  (Search & Destroy)
--- Miniwindow: four-tab display (QST / CP / GQ / Settings) with themed chrome.
+-- Miniwindow: QST / CP / GQ tabs with themed chrome.
 -- Dependencies: constants.lua, util.lua, db.lua, settings.lua, history.lua
 -- MUSHClient packages used: aard_register_z_on_create, mw_theme_base,
 --   movewindow, copytable, scrollbar, commas
@@ -13,7 +13,28 @@ require "commas"
 
 -- ─── WINDOW IDENTITY ─────────────────────────────────────────────────────────
 
-local win = GetPluginID()
+-- Built here as well as in the plugin file: modules update on their own, so an
+-- older plugin file may not define the same name.
+local win = "snd_window_" .. GetPluginID()
+
+-- movewindow saves the position under the window's name. Earlier names were
+-- the bare plugin id (6.0) and "sd_window_<id>" (v5); carry that position over
+-- once so the window stays where the player put it. All keys come from the
+-- newest old name that has any, and a position under the new name always wins.
+local function adopt_legacy_window_position()
+    local current = "mw_" .. win .. "_"
+    if tonumber(GetVariable(current .. "windowx")) then return end
+    for _, old_name in ipairs{ GetPluginID(), "sd_window_" .. GetPluginID() } do
+        local legacy = "mw_" .. old_name .. "_"
+        if tonumber(GetVariable(legacy .. "windowx")) then
+            for _, key in ipairs{ "windowx", "windowy", "windowflags" } do
+                local old = tonumber(GetVariable(legacy .. key))
+                if old then SetVariable(current .. key, tostring(old)) end
+            end
+            return
+        end
+    end
+end
 
 -- ─── CONSTANTS ───────────────────────────────────────────────────────────────
 
@@ -30,25 +51,31 @@ local PAD_RIGHT    = 6
 local PAD_BOTTOM   = 4
 
 local TAB_H_MIN    = 24
-local INFO_H_MIN   = 14
-local STATUS_H_MIN = 16
+local INFO_H_MIN   = 24
 
-local TNL_STEP     = 500
+local TNL_STEP     = 100
 local FONT_ID      = "snd_font"
+local FONT_B       = "snd_font_b"   -- bold: active tab, quest mob, headings
+local FONT_S       = "snd_font_s"   -- small: column headings
 local EDGE_W       = 2
-local ROW_PAD      = 2    -- pixels of padding above and below each target-row's text
+local ROW_PAD      = 3    -- pixels of padding above and below each target-row's text
 local SCROLLBAR_W  = 10
+
+-- MUSHclient colour numbers are 0xBBGGRR, so colours are built from their
+-- red, green and blue parts rather than written as hex.
+local function rgb(r, g, b) return r + g * 256 + b * 65536 end
 
 -- Difficulty color scale (1-5), indexed by entry.difficulty
 -- (mob rating where set, else the area's).
 -- Matches the palette used by 'xset area list' (Search_and_Destroy.xml).
 local DIFF_COLS = {
-    0x506070,  -- 1: default/dim
-    0x44CC44,  -- 2: green
-    0xFFCC00,  -- 3: yellow
-    0xFF8800,  -- 4: orange
-    0xFF3333,  -- 5: red
+    rgb(112, 128, 144),  -- 1: default/dim
+    rgb( 68, 204,  68),  -- 2: green
+    rgb(255, 204,   0),  -- 3: yellow
+    rgb(255, 136,   0),  -- 4: orange
+    rgb(255,  51,  51),  -- 5: red
 }
+local EXPRESS_GOLD = rgb(255, 215, 0)
 
 -- ─── MODULE STATE ────────────────────────────────────────────────────────────
 
@@ -66,6 +93,9 @@ local _collapsed        = false
 local _pre_collapse_h   = nil
 local _screen_w         = 0
 local _screen_h         = 0
+-- Where the player put the window, and where it is shown instead while that
+-- spot is out of view.
+local _home, _rescued, _rescue_told
 local _scale            = 1.0
 local _resize_sx        = 0
 local _resize_sy        = 0
@@ -75,6 +105,12 @@ local _gq_list          = {}
 local _active_tab       = "quest"
 local _scroll_offset    = { cp = 0, gq = 0 }
 local _scrollbar        = nil
+local _drag_start_h           -- height when the resize grip was pressed
+local _quest_grew             -- the quest tab sized the window for its tiles
+local _drawn_day              -- the day the tiles' Today figures were drawn for
+local _drawn_ago              -- the 'ago' text on screen
+local _grip_restore     = nil   -- rolled-up state, until the grip is really dragged
+local _list_max_off     = 0     -- furthest the list drawn last can scroll
 
 -- Quest tab flash: set by xg_flash_quest_tab() when a quest event fires
 -- while the player is looking at cp/gq (see quest_status_gmcp in targets.lua,
@@ -88,6 +124,7 @@ local _active_font_name = ""
 local _active_font_size = 0
 
 local _row_hotspot_ids  = {}
+
 local _info_hotspot_ids = {}
 local _last_reward      = nil
 
@@ -154,6 +191,22 @@ function quest_flash_tick()
     xg_draw_window()
 end
 
+function xg_attach_tag_marks()
+    if type(attach_tag_marks) ~= "function" then return end
+    attach_tag_marks(_cp_list)
+    attach_tag_marks(_gq_list)
+end
+
+-- Another character: nothing of the last one's lists, reward or place is kept.
+function xg_reset_character_state()
+    _cp_list, _gq_list = {}, {}
+    _last_reward = nil
+    _scroll_offset = { cp = 0, gq = 0 }
+    _active_tab = "quest"
+    if type(xg_stop_quest_flash) == "function" then xg_stop_quest_flash() end
+    xg_draw_window()      -- which does nothing while there is no window
+end
+
 function xg_update_target_list(activity, list)
     if activity == "cp" then
         _cp_list           = list or {}
@@ -174,7 +227,34 @@ function xg_show_reward(activity, data)
     if type(xg_draw_window) == "function" then xg_draw_window() end
 end
 
+-- " [killed/needed]" for a gquest mob needed more than once. " xN" (still to
+-- kill) when 'gq info' does not give one clear total for the name.
+local function qty_suffix(entry, qty, finished)
+    local total, matches = nil, 0
+    if _active_tab == "gq" and type(gq_info_list) == "table" then
+        for _, v in ipairs(gq_info_list) do
+            if v.mob == entry.mob then
+                total, matches = tonumber(v.qty), matches + 1
+            end
+        end
+    end
+    if matches == 1 and total and total > 1 and total >= qty then
+        return " [" .. (finished and total or total - qty) .. "/" .. total .. "]"
+    end
+    return (qty > 1) and (" x" .. qty) or ""
+end
+
 -- ─── FONT SELECTION ──────────────────────────────────────────────────────────
+
+local _fonts_in_use           -- what apply_fonts was last given
+
+-- The chosen font, plus the bold and small versions made from it.
+local function apply_fonts(name, size, bold, italic)
+    _fonts_in_use = { name, size, bold, italic }
+    WindowFont(win, FONT_ID, name, size, bold, italic, false, false, 0)
+    WindowFont(win, FONT_B,  name, size, true, italic, false, false, 0)
+    WindowFont(win, FONT_S,  name, math.max(6, size - 1), false, italic, false, false, 0)
+end
 
 -- Combine the resolution-based heuristic (large screen -> assume the user
 -- wants a bigger window) with the OS's actual DPI setting (GetDeviceCaps(88),
@@ -183,8 +263,12 @@ end
 -- pixel resolution but is still rendering everything 1.5x visually larger,
 -- so resolution alone under-detects it -- title bar and button chrome sized
 -- off the un-scaled font metrics then gets visually clipped.
-local function compute_scale(screen_w, dpi_h)
+local function compute_scale(screen_w, dpi_h, screen_h)
     local screen_ratio = (tonumber(screen_w) or 1920) / 1920
+    -- An ultrawide screen is wide, not dense: the smaller ratio counts.
+    if tonumber(screen_h) then
+        screen_ratio = math.min(screen_ratio, screen_h / 1080)
+    end
     local dpi_ratio     = (tonumber(dpi_h) or 96) / 96
     return math.min(3.0, math.max(1.0, screen_ratio, dpi_ratio))
 end
@@ -225,8 +309,7 @@ function snd_pick_font()
     snd_set_setting("window_font_italic", result.italic == 1 and "on" or "off", true)
     _active_font_name = result.name
     _active_font_size = result.size
-    WindowFont(win, FONT_ID, result.name, result.size,
-        result.bold == 1, result.italic == 1, false, false, 0)
+    apply_fonts(result.name, result.size, result.bold == 1, result.italic == 1)
     xg_draw_window()
     if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
     InfoNote(string.format("SnD: Font set to %s %dpt%s.",
@@ -242,13 +325,69 @@ function snd_reset_font()
     local font_name, font_size = select_font(_scale)
     _active_font_name = font_name
     _active_font_size = font_size
-    WindowFont(win, FONT_ID, font_name, font_size, false, false, false, false, 0)
+    apply_fonts(font_name, font_size, false, false)
     xg_draw_window()
     if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
     InfoNote(string.format("SnD: Font reset to default (%s %dpt).", font_name, font_size))
 end
 
--- ─── COLOR ACCESSORS ─────────────────────────────────────────────────────────
+-- ─── PALETTE AND SHAPES ──────────────────────────────────────────────────────
+
+local function mix(c1, c2, t)
+    local out, scale = 0, 1
+    for _ = 1, 3 do
+        local a = math.floor(c1 / scale) % 256
+        local b = math.floor(c2 / scale) % 256
+        out   = out + math.floor(a + (b - a) * t) * scale
+        scale = scale * 256
+    end
+    return out
+end
+
+local function brightness(c)
+    return 0.299 * (c % 256) + 0.587 * (math.floor(c / 256) % 256)
+         + 0.114 * (math.floor(c / 65536) % 256)
+end
+
+-- Colours taken from the MUSHclient theme. The list colours players choose are
+-- meant for a dark window, so a light theme gets a black background.
+function xg_palette()
+    local theme = type(Theme) == "table" and Theme or {}
+    local bg = tonumber(theme.PRIMARY_BODY) or 0
+    if brightness(bg) > 110 then bg = 0 end
+    local text = tonumber(theme.BODY_TEXT) or rgb(200, 200, 200)
+    if brightness(text) < 128 then text = rgb(200, 200, 200) end
+    text = mix(text, rgb(255, 255, 255), 0.3)
+    return {
+        bg     = bg,
+        text   = text,
+        muted  = mix(text, bg, 0.30),
+        dim    = mix(text, bg, 0.55),
+        stripe = mix(bg, text, 0.06),
+        panel  = mix(bg, text, 0.10),
+        hot    = mix(bg, text, 0.16),
+        edge   = mix(bg, text, 0.26),
+        sel    = mix(bg, rgb(70, 130, 230), 0.35),
+        idle   = rgb(90, 150, 240),
+        good   = rgb(70, 190, 105),
+        warn   = rgb(235, 165, 60),
+        bad    = rgb(220, 110, 100),
+    }
+end
+
+-- A rounded rectangle. Brush style 1 leaves the inside as it is (outline only).
+function xg_round_box(window, x1, y1, x2, y2, fill, edge, brush_style)
+    if type(WindowCircleOp) ~= "function" then return end
+    WindowCircleOp(window, 3, x1, y1, x2, y2, edge or fill, 0, 1,
+                   fill, brush_style or 0, 8, 8)
+end
+
+-- A colour setting, or the theme's colour while the player has not chosen one.
+local function setting_col(key, theme_col)
+    local value = snd_get_setting(key, "")
+    if value == "" then return theme_col end
+    return ColourNameToRGB(value)
+end
 
 local function accent_col(tab_key)
     if tab_key then
@@ -256,18 +395,6 @@ local function accent_col(tab_key)
         if per ~= "" then return ColourNameToRGB(per) end
     end
     return ColourNameToRGB(snd_get_setting("color_accent", "#00B4E0"))
-end
-
-local function accent2_col()
-    return ColourNameToRGB(snd_get_setting("color_accent2", "#005070"))
-end
-
-local function info_bg_col()
-    return ColourNameToRGB(snd_get_setting("color_info_bg", "#0A1A20"))
-end
-
-local function status_bg_col()
-    return ColourNameToRGB(snd_get_setting("color_status_bg", "#060C10"))
 end
 
 -- ─── HELPERS ─────────────────────────────────────────────────────────────────
@@ -308,11 +435,11 @@ local function edge_color(entry, index)
        target_matches_current_target(entry, index) then
         return ColourNameToRGB(snd_get_setting("color_targeted", "#FF4000"))
     end
-    if entry.is_dead == "yes" then return 0x383838 end
+    if entry.is_dead == "yes" then return xg_palette().edge end
     if entry.link_type == "unknown" then
         return ColourNameToRGB(snd_get_setting("color_unknown", "#FF0000"))
     end
-    return 0x005C00
+    return mix(xg_palette().bg, rgb(70, 190, 105), 0.55)
 end
 
 local function fmt_n(n)
@@ -320,6 +447,59 @@ local function fmt_n(n)
     if n >= 1000000 then return string.format("%.1fM", n / 1000000)
     elseif n >= 1000 then return string.format("%.1fk", n / 1000)
     else return tostring(math.floor(n)) end
+end
+
+-- ─── WHICH TILES ─────────────────────────────────────────────────────────────
+
+-- Room left under the tiles for the resize grip.
+local GRIP_H = 12
+
+-- The statistics this tab shows as tiles, as data and "quest" | "cp" | "gq".
+-- A campaign or gquest tab only has them while there is nothing under way.
+-- history.lua updates on its own, so an older one may not have these.
+local function tab_panel()
+    if _active_tab == "quest" then
+        if type(history_quest_panel) ~= "function" then return nil end
+        return history_quest_panel(), "quest"
+    end
+    if type(history_activity_panel) ~= "function" then return nil end
+    local list, on, htype
+    if _active_tab == "cp" then
+        list, on, htype = _cp_list, player_on_cp == "yes", HISTORY_TYPE_CP
+    elseif _active_tab == "gq" then
+        list, on, htype = _gq_list, player_on_gq == "yes" or gq_join_pending, HISTORY_TYPE_GQ
+    else
+        return nil
+    end
+    if on or (list and #list > 0) then return nil end
+    -- After a reload nothing says it is under way until a check, but history
+    -- does. A row left open longer than an activity can last is ignored.
+    local open_for = type(history_elapsed) == "function" and history_elapsed(htype)
+    if open_for and open_for < (_active_tab == "cp" and 7 * 86400 or 2 * 3600) then
+        return nil
+    end
+    return history_activity_panel(htype), _active_tab
+end
+
+-- ─── COMMAND BUTTONS ─────────────────────────────────────────────────────────
+-- The row of buttons the old window had: label, left-click command,
+-- right-click command, tooltip.
+local COMMAND_BUTTONS = {
+    { "xcp", "xcp", "xcp 0", "Left-click: next target\nRight-click: clear the target" },
+    { "go",  "go",  "go 0",  "Left-click: go to the first room\nRight-click: go to the area start" },
+    { "kk",  "kk",  "kk",    "Click: quick kill the target" },
+    { "nx",  "nx",  "nx-",   "Left-click: next room\nRight-click: previous room" },
+    { "qs",  "qs",  "qs",    "Click: quick scan for the target" },
+    { "qw",  "qw",  "qwx",   "Left-click: quick where\nRight-click: quick where, exact name" },
+    { "ht",  "ht",  "hta",   "Left-click: hunt trick\nRight-click: stop the hunt trick" },
+    { "ref", "xgui ref", "xgui rel", "Left-click: cp or gq check\nRight-click: cp or gq info" },
+    { "hist", "snd stats win", "snd stats win", "Click: open or close the statistics window" },
+}
+local _button_ids = {}
+
+local function button_bar_h(lh)
+    if snd_get_setting("window_buttons", "on") ~= "on" then return 0 end
+    return lh + 10
 end
 
 -- ─── GEOMETRY ────────────────────────────────────────────────────────────────
@@ -330,11 +510,14 @@ local function geometry()
     local _, body_top = Theme.BodyMetrics(win, FONT_ID, font_h, 1)
 
     local tab_h    = math.max(TAB_H_MIN,    lh + 8)
-    local info_h   = math.max(INFO_H_MIN,   lh + 4)
-    local status_h = math.max(STATUS_H_MIN, lh + 4)
+    local info_h   = math.max(INFO_H_MIN,   lh + 14)
+    -- Nothing is shown along the bottom: only room for the resize grip.
+    local status_h = GRIP_H
 
-    local tab_top  = body_top
-    local tab_bot  = body_top + tab_h
+    -- The command buttons sit between the title bar and the tabs.
+    local bar_h    = button_bar_h(lh)
+    local tab_top  = body_top + bar_h
+    local tab_bot  = tab_top + tab_h
     local info_top = tab_bot + 1
     local info_bot = info_top + info_h
     local list_top = info_bot + PAD_TOP
@@ -343,6 +526,16 @@ local function geometry()
 
     -- status_h is the 9th value; used by the expand-mode chrome height calc.
     return body_top, tab_top, tab_bot, info_top, info_bot, list_top, list_bot, status_y, status_h
+end
+
+-- The shortest the window may be: with the buttons on there must still be room
+-- for a level line, a column header and one row, or rows draw over them.
+local function min_height()
+    local lh = font_line_h()
+    if button_bar_h(lh) == 0 then return MIN_H end
+    local _, _, _, _, info_bot, _, _, _, under = geometry()
+    return math.max(MIN_H, info_bot + PAD_TOP + (lh + 2) + 2 * (lh + ROW_PAD * 2)
+                           + under + PAD_BOTTOM + 4)
 end
 
 -- ─── TAB VISIBILITY ──────────────────────────────────────────────────────────
@@ -389,20 +582,21 @@ local function draw_reward_summary(data, list_top, list_bot)
                    or "Activity"
     local dur_str = (data.duration_secs and data.duration_secs > 0)
                     and ("  " .. format_duration(data.duration_secs)) or ""
+    local P = xg_palette()
     if y < list_bot then
-        WindowText(win, FONT_ID, act_label .. " Complete" .. dur_str,
-                   x, y, 0, 0, 0x44CC44, false)
+        WindowText(win, FONT_B, act_label .. " Complete" .. dur_str,
+                   x, y, _width - PAD_RIGHT, 0, P.good, false)
     end
     y = y + lh + 2
     if y < list_bot then
-        WindowLine(win, PAD_LEFT, y, _width - PAD_RIGHT, y, 0x1A3A20, miniwin.pen_solid, 1)
+        WindowLine(win, PAD_LEFT, y, _width - PAD_RIGHT, y, P.edge, miniwin.pen_solid, 1)
     end
     y = y + 4
 
     local function reward_row(label, value, col)
         if not value or value == 0 then return end
         if y >= list_bot then return end
-        local lw = WindowText(win, FONT_ID, label, x, y, 0, 0, 0x506070, false)
+        local lw = WindowText(win, FONT_ID, label, x, y, 0, 0, P.muted, false)
         WindowText(win, FONT_ID, commas(value), x + lw + 4, y, 0, 0, col, false)
         y = y + lh + 1
     end
@@ -413,14 +607,20 @@ local function draw_reward_summary(data, list_top, list_bot)
         if (data.qp_bonus or 0) > 0 then
             qp_str = qp_str .. "  (+" .. commas(data.qp_bonus) .. " daily bonus)"
         end
-        local lw = WindowText(win, FONT_ID, "QP:     ", x, y, 0, 0, 0x506070, false)
-        WindowText(win, FONT_ID, qp_str, x + lw + 4, y, 0, 0, 0xFFCC44, false)
+        local lw = WindowText(win, FONT_ID, "QP:     ", x, y, 0, 0, P.muted, false)
+        WindowText(win, FONT_ID, qp_str, x + lw + 4, y, 0, 0, rgb(255, 204, 68), false)
         y = y + lh + 1
     end
-    reward_row("Gold:   ", data.gold,   0xFFD700)
-    reward_row("TP:     ", data.tp,     0x44AAFF)
-    reward_row("Trains: ", data.trains, 0x88FF88)
-    reward_row("Pracs:  ", data.pracs,  0xFFAAAA)
+    reward_row("Gold:   ", data.gold,   EXPRESS_GOLD)
+    reward_row("TP:     ", data.tp,     rgb(68, 170, 255))
+    reward_row("Trains: ", data.trains, rgb(136, 255, 136))
+    reward_row("Pracs:  ", data.pracs,  rgb(255, 170, 170))
+end
+
+-- The campaign level to show: none once that campaign's time is up.
+local function shown_cp_level()
+    if type(cp_shown_level) == "function" then return cp_shown_level() end
+    return tonumber(type(cp_info_level) ~= "nil" and cp_info_level or 0) or 0
 end
 
 -- ─── DRAW: TAB BAR ───────────────────────────────────────────────────────────
@@ -438,7 +638,7 @@ local function tab_label(tab)
     local key = tab.key
     if key == "cp" then
         local parts = { "CP" }
-        local lv = tonumber(type(cp_info_level) ~= "nil" and cp_info_level or 0)
+        local lv = shown_cp_level()
         if lv and lv > 0 then parts[#parts + 1] = "Lv" .. lv end
         local alive = count_alive(_cp_list)
         if alive > 0 then parts[#parts + 1] = tostring(alive) end
@@ -478,13 +678,16 @@ local function draw_tab_bar(tab_top, tab_bot)
     ensure_active_tab_visible()
 
     local vtabs    = visible_tabs()
+    local P        = xg_palette()
     local usable_w = _width - PAD_LEFT - PAD_RIGHT
     local tab_w    = math.floor(usable_w / math.max(1, #vtabs))
     local lh       = font_line_h()
 
     for i, tab in ipairs(vtabs) do
         local tx1   = PAD_LEFT + (i - 1) * tab_w
-        local tx2   = (i == #vtabs) and (_width - PAD_RIGHT - 1) or (tx1 + tab_w - 2)
+        local tx2   = (i == #vtabs) and (_width - PAD_RIGHT) or (tx1 + tab_w - 4)
+        local y1    = tab_top + 3
+        local y2    = tab_bot - 2
         local active = (_active_tab == tab.key)
         -- In single-tab mode the one tab there is counts as "active"
         -- trivially (it's the only visible entry, by construction), but it
@@ -498,41 +701,36 @@ local function draw_tab_bar(tab_top, tab_bot)
             flashing = (tab.key == "quest") and (not active) and _quest_flash_on
         end
 
-        local bg = active and Theme.PRIMARY_BODY or Theme.SECONDARY_BODY
+        local edge = active and accent_col(tab.key)
+                             or setting_col("color_accent2", P.edge)
         if flashing then
-            bg = ColourNameToRGB(snd_get_setting("color_tab_flash", "#FFA500"))
-        end
-        WindowRectOp(win, 2, tx1, tab_top + 2, tx2, tab_bot - 1, bg)
-
-        if active then
-            WindowLine(win, tx1 + 1, tab_top + 2, tx2 - 1, tab_top + 2,
-                accent_col(tab.key), miniwin.pen_solid, 2)
+            WindowRectOp(win, 2, tx1 + 2, y1 + 1, tx2 - 2, y2 - 1,
+                ColourNameToRGB(snd_get_setting("color_tab_flash", "#FFA500")))
+            xg_round_box(win, tx1, y1, tx2, y2, P.bg, edge, 1)
         else
-            WindowLine(win, tx1, tab_bot - 1, tx2, tab_bot - 1,
-                accent2_col(), miniwin.pen_solid, 1)
+            xg_round_box(win, tx1, y1, tx2, y2, active and P.sel or P.panel, edge)
         end
 
-        if not active and i < #vtabs and _active_tab ~= vtabs[i + 1].key then
-            WindowLine(win, tx2 + 1, tab_top + 6, tx2 + 1, tab_bot - 6,
-                Theme.THREE_D_SOFTSHADOW, miniwin.pen_solid, 1)
-        end
-
+        local font  = active and FONT_B or FONT_ID
         local label = tab_label(tab)
-        local tw    = WindowTextWidth(win, FONT_ID, label)
-        local tx    = tx1 + math.max(0, math.floor((tx2 - tx1 - tw) / 2))
-        local tab_h = tab_bot - tab_top
-        local ty    = tab_top + 2 + math.max(0, math.floor(((tab_h - 2) - lh) / 2))
-        local fg    = active and Theme.THREE_D_SURFACE_DETAIL or Theme.BODY_TEXT
-        WindowText(win, FONT_ID, label, tx, ty, tx2, 0, fg, false)
+        local tw    = WindowTextWidth(win, font, label)
+        local tx    = tx1 + math.max(4, math.floor((tx2 - tx1 - tw) / 2))
+        local ty    = y1 + math.max(0, math.floor((y2 - y1 - lh) / 2))
+        local fg    = active and P.text or P.muted
+        if flashing then
+            local flash = ColourNameToRGB(snd_get_setting("color_tab_flash", "#FFA500"))
+            fg = (brightness(tonumber(flash) or 0xFFFFFF) > 110) and rgb(0, 0, 0) or rgb(255, 255, 255)
+        end
+        WindowText(win, font, label, tx, ty, tx2 - 3, 0, fg, false)
 
         WindowAddHotspot(win, tab.hs,
-            tx1, tab_top + 2, tx2, tab_bot - 1,
+            tx1, y1, tx2, y2,
             "", "", "", "", "snd_tab_click",
             tab.tooltip .. "\nLeft-click: switch  Right-click: options",
             miniwin.cursor_hand, 0)
     end
 
-    WindowLine(win, 0, tab_bot, _width, tab_bot, Theme.THREE_D_SOFTSHADOW, miniwin.pen_solid, 1)
+    WindowLine(win, 2, tab_bot, _width - 2, tab_bot, P.edge, miniwin.pen_solid, 1)
 end
 
 -- ─── DRAW: INFO BAR ──────────────────────────────────────────────────────────
@@ -544,59 +742,64 @@ end
 
 local function draw_info_bar(info_top, info_bot)
     clear_info_hotspots()
-    WindowRectOp(win, 2, 0, info_top, _width, info_bot, info_bg_col())
-    WindowLine(win, 0, info_top, _width, info_top, accent2_col(), miniwin.pen_solid, 1)
+    local P = xg_palette()
+    WindowRectOp(win, 2, 2, info_top, _width - 2, info_bot, setting_col("color_info_bg", P.panel))
 
     local col_tnl       = ColourNameToRGB(snd_get_setting("color_info_tnl",          "#C0C0C0"))
     local col_nx        = ColourNameToRGB(snd_get_setting("color_info_nx",            "#00DD44"))
-    local col_today_lbl = ColourNameToRGB(snd_get_setting("color_info_today_label",   "#506070"))
+    local col_today_lbl = setting_col("color_info_today_label", P.muted)
     local col_today_val = ColourNameToRGB(snd_get_setting("color_info_today_val",     "#87CEFA"))
 
     local lh     = font_line_h()
     local info_h = info_bot - info_top
     local ty     = info_top + math.max(0, math.floor((info_h - lh) / 2))
-    local x      = PAD_LEFT
-
-    if noexp_onoff == "on" then
-        x = x + WindowText(win, FONT_ID, "NX:ON ", x, ty, 0, 0, col_nx, false) + 4
-    end
+    local x      = PAD_LEFT + 2
 
     local tnl = tonumber(gmcp("char.status.tnl")) or 0
-    x = x + WindowText(win, FONT_ID, "TNL:" .. fmt_n(tnl), x, ty, 0, 0, col_tnl, false) + 6
+    x = x + WindowText(win, FONT_ID, "TNL: " .. fmt_n(tnl), x, ty, 0, 0, col_tnl, false) + 6
 
     local cutoff = tonumber(anex_tnl_cutoff) or 0
-    if cutoff > 0 or (type(anex_automatic_onoff) == "string" and anex_automatic_onoff == "on") then
-        local btn_col = 0x00B4E0
-        local cut_col = cutoff > 0 and col_today_val or 0x444444
+    do
+        -- [-] value [+] [Off], rising left to right.
+        local function button(id, label, w, text_col, callback, tip)
+            xg_round_box(win, x, info_top + 4, x + w, info_bot - 4, P.sel, P.edge)
+            local tw = WindowTextWidth(win, FONT_ID, label)
+            WindowText(win, FONT_ID, label, x + math.floor((w - tw) / 2), ty, 0, 0, text_col, false)
+            table.insert(_info_hotspot_ids, id)
+            WindowDeleteHotspot(win, id)
+            WindowAddHotspot(win, id, x, info_top + 4, x + w, info_bot - 4,
+                "", "", "", "", callback, tip, miniwin.cursor_hand, 0)
+            x = x + w + 3
+        end
+        local step_w = math.max(WindowTextWidth(win, FONT_ID, "+"),
+                                WindowTextWidth(win, FONT_ID, "-")) + 10
 
-        local up_str = "[+]"
-        local up_w   = WindowTextWidth(win, FONT_ID, up_str)
-        WindowText(win, FONT_ID, up_str, x, ty, 0, 0, btn_col, false)
-        local hs_up  = "snd_tnl_up"
-        table.insert(_info_hotspot_ids, hs_up)
-        WindowDeleteHotspot(win, hs_up)
-        WindowAddHotspot(win, hs_up, x - 1, info_top + 1, x + up_w + 1, info_bot - 1,
-            "", "", "", "", "snd_tnl_up_click",
-            "Increase TNL cutoff by " .. TNL_STEP .. " (current: " .. cutoff .. ")\nxset noexp N to set precisely",
-            miniwin.cursor_hand, 0)
-        x = x + up_w + 2
+        button("snd_tnl_down", "-", step_w, accent_col(), "snd_tnl_down_click",
+            "Decrease TNL cutoff by " .. TNL_STEP .. " (current: " .. cutoff .. ")")
 
+        -- A fixed-width slot, so the buttons stay put while being clicked.
         local cut_str = cutoff > 0 and fmt_n(cutoff) or "off"
         local cut_w   = WindowTextWidth(win, FONT_ID, cut_str)
-        WindowText(win, FONT_ID, cut_str, x, ty, 0, 0, cut_col, false)
-        x = x + cut_w + 2
+        local slot_w  = math.max(cut_w, WindowTextWidth(win, FONT_ID, "9,999"))
+        WindowText(win, FONT_ID, cut_str, x + math.floor((slot_w - cut_w) / 2), ty, 0, 0,
+            cutoff > 0 and col_today_val or P.dim, false)
+        x = x + slot_w + 3
 
-        local dn_str = "[-]"
-        local dn_w   = WindowTextWidth(win, FONT_ID, dn_str)
-        WindowText(win, FONT_ID, dn_str, x, ty, 0, 0, btn_col, false)
-        local hs_dn  = "snd_tnl_down"
-        table.insert(_info_hotspot_ids, hs_dn)
-        WindowDeleteHotspot(win, hs_dn)
-        WindowAddHotspot(win, hs_dn, x - 1, info_top + 1, x + dn_w + 1, info_bot - 1,
-            "", "", "", "", "snd_tnl_down_click",
-            "Decrease TNL cutoff by " .. TNL_STEP .. " (current: " .. cutoff .. ")\nxset noexp 0 to disable",
-            miniwin.cursor_hand, 0)
-        x = x + dn_w + 2
+        button("snd_tnl_up", "+", step_w, accent_col(), "snd_tnl_up_click",
+            "Increase TNL cutoff by " .. TNL_STEP .. " (current: " .. cutoff .. ")\nxset noexp N to set precisely")
+        button("snd_tnl_off", "Off", WindowTextWidth(win, FONT_ID, "Off") + 10,
+            cutoff > 0 and P.text or P.dim, "snd_tnl_off_click",
+            "Turn the TNL cutoff off")
+    end
+
+    -- A flag, not a button: it only says the game's noexp is on.
+    if noexp_onoff == "on" then
+        x = x + 3
+        local flag_w = WindowTextWidth(win, FONT_ID, "NoExp") + 8
+        xg_round_box(win, x, info_top + 4, x + flag_w, info_bot - 4,
+            setting_col("color_info_bg", P.panel), col_nx)
+        WindowText(win, FONT_ID, "NoExp", x + 4, ty, 0, 0, col_nx, false)
+        x = x + flag_w
     end
 
     local cp_tot = type(today_cp_total)     == "number" and today_cp_total     or nil
@@ -609,7 +812,16 @@ local function draw_info_bar(info_top, info_bot)
             x, ty, 0, 0, col_today_val, false)
     end
 
-    WindowLine(win, 0, info_bot, _width, info_bot, Theme.THREE_D_SOFTSHADOW, miniwin.pen_solid, 1)
+    WindowLine(win, 2, info_bot, _width - 2, info_bot, P.edge, miniwin.pen_solid, 1)
+end
+
+-- A room destination in 'max' characters. The room name is what gets cut: the
+-- area is what says where you are going.
+function xg_room_dest(room, area, max)
+    local tail = " (" .. tostring(area) .. ")"
+    -- No space even for that: cut the whole thing to fit.
+    if max - #tail < 4 then return ellipsify(tostring(room) .. tail, max) end
+    return ellipsify(tostring(room), max - #tail) .. tail
 end
 
 -- ─── DRAW: TARGET ROW ────────────────────────────────────────────────────────
@@ -722,6 +934,13 @@ local function fit_window_to_columns()
     SetVariable("snd_win_width", tostring(_width))
 end
 
+-- The mob name's share of the room it splits with the destination.
+local MOB_PCT_MIN, MOB_PCT_MAX = 25, 75
+function xg_mob_col_share()
+    local pct = tonumber(snd_get_setting("col_mob_pct", "54")) or 54
+    return math.max(MOB_PCT_MIN, math.min(MOB_PCT_MAX, pct)) / 100
+end
+
 -- Pixel x positions for the table layout.
 --
 -- Returns a table rather than a fixed tuple: with columns coming and going,
@@ -749,7 +968,7 @@ local function list_col_pos(row_x, row_right)
         -- row exists to name a mob.
         kw_w = math.min(kw_w, math.floor(rest * 0.40))
     end
-    local mob_w = math.floor((rest - kw_w) * 0.54)
+    local mob_w = math.floor((rest - kw_w) * xg_mob_col_share())
 
     local pos = { tx = tx, rx = rx, idx = tx }
     local x = tx + idx_w
@@ -767,23 +986,31 @@ end
 local function draw_list_header(y, lh, row_right)
     local c   = list_col_pos(PAD_LEFT, row_right)
     local ty  = y + ROW_PAD
-    local col = 0x3A5878
-    WindowText(win, FONT_ID, "#",   c.tx,  ty, 0, 0, col, false)
-    if c.hops then WindowText(win, FONT_ID, "Hops", c.hops, ty, 0, 0, col, false) end
-    if c.diff then WindowText(win, FONT_ID, "Diff", c.diff, ty, 0, 0, col, false) end
-    WindowText(win, FONT_ID, "Mob", c.mob, ty, 0, 0, col, false)
-    if c.kw then WindowText(win, FONT_ID, "Kw", c.kw, ty, 0, 0, col, false) end
-    WindowText(win, FONT_ID,
+    local P   = xg_palette()
+    local col = P.muted
+    WindowText(win, FONT_S, "#",   c.tx,  ty, 0, 0, col, false)
+    if c.hops then WindowText(win, FONT_S, "Hops", c.hops, ty, 0, 0, col, false) end
+    if c.diff then WindowText(win, FONT_S, "Diff", c.diff, ty, 0, 0, col, false) end
+    WindowText(win, FONT_S, "Mob", c.mob, ty, 0, 0, col, false)
+    if c.kw then WindowText(win, FONT_S, "Kw", c.kw, ty, 0, 0, col, false) end
+    WindowText(win, FONT_S,
         list_column_shown("type") and "Type  Dest" or "Dest",
         c.dest, ty, 0, 0, col, false)
-    WindowLine(win, PAD_LEFT, y + lh - 1, _width - PAD_RIGHT, y + lh - 1,
-               0x1A2A3A, miniwin.pen_solid, 1)
+    WindowLine(win, PAD_LEFT, y + lh - 1, row_right or (_width - PAD_RIGHT), y + lh - 1,
+               P.edge, miniwin.pen_solid, 1)
 end
 
 local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
-    if (index % 2) == 0 then
-        local alt = ColourNameToRGB(snd_get_setting("color_alternating_row", "#0C0C1A"))
-        if alt ~= 0 then WindowRectOp(win, 2, 0, row_y, _width, row_y + row_h, alt) end
+    local P    = xg_palette()
+    local band_right = row_right or (_width - PAD_RIGHT)
+    if type(target_matches_current_target) == "function" and
+       target_matches_current_target(entry, index) then
+        -- The current target stands out as a whole row, tinted in its colour.
+        WindowRectOp(win, 2, row_x, row_y, band_right, row_y + row_h,
+            mix(P.bg, ColourNameToRGB(snd_get_setting("color_targeted", "#FF4000")), 0.20))
+    elseif (index % 2) == 0 then
+        local alt = setting_col("color_alternating_row", P.stripe)
+        if alt ~= 0 then WindowRectOp(win, 2, row_x, row_y, band_right, row_y + row_h, alt) end
     end
 
     local ec = edge_color(entry, index)
@@ -795,16 +1022,16 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
     local clr = entry_color(entry, index)
 
     -- ── Index column ──────────────────────────────────────────────────────────
-    WindowText(win, FONT_ID, string.format("%2d) ", index), c.tx, ty, 0, 0, 0x506070, false)
+    WindowText(win, FONT_ID, string.format("%2d) ", index), c.tx, ty, 0, 0, P.muted, false)
 
     -- ── Hops column ───────────────────────────────────────────────────────────
     -- Hop count from the previous stop (or from current room for the first entry).
     -- Populated by optimize_target_order; nil when pathing did not run.
     local hops = entry.path_hops
     if c.hops and hops and hops < 99999 then
-        WindowText(win, FONT_ID, tostring(hops), c.hops, ty, 0, 0, 0x4488AA, false)
+        WindowText(win, FONT_ID, tostring(hops), c.hops, ty, 0, 0, P.idle, false)
     elseif c.hops and hops then
-        WindowText(win, FONT_ID, "?", c.hops, ty, 0, 0, 0x555555, false)
+        WindowText(win, FONT_ID, "?", c.hops, ty, 0, 0, P.dim, false)
     end
 
     -- ── Diff column ───────────────────────────────────────────────────────────
@@ -832,18 +1059,34 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
 
     local cx = c.mob
     if entry.unlikely then
-        cx = cx + WindowText(win, FONT_ID, "(U) ", cx, ty, 0, 0, 0x506070, false)
+        cx = cx + WindowText(win, FONT_ID, "(U) ", cx, ty, 0, 0, P.muted, false)
     end
     if is_dead and not player_killed then
-        cx = cx + WindowText(win, FONT_ID, "[D] ", cx, ty, 0, 0, 0xCC8800, false)
+        cx = cx + WindowText(win, FONT_ID, entry.repop and "[repop] " or "[D] ",
+                             cx, ty, 0, 0, P.warn, false)
     end
     if express then
         -- Same asterisk as the printed list, and the same gold as the "Mob "
         -- destination type it corresponds to.
-        cx = cx + WindowText(win, FONT_ID, "*", cx, ty, 0, 0, 0xFFD700, false)
+        cx = cx + WindowText(win, FONT_ID, "*", cx, ty, 0, 0, EXPRESS_GOLD, false)
     end
 
-    local qty_sfx    = (qty > 1) and (" x" .. qty) or ""
+    -- Tag marks. The unique one stands out: it is the mob to go for first.
+    local marks = type(target_tag_marks) == "function" and target_tag_marks(entry) or {}
+    -- A mark is left off before the name is squeezed: the tooltip lists them all.
+    local name_room = WindowTextWidth(win, FONT_ID, string.sub(entry.mob or "?", 1, 8)) + 4
+    for _, m in ipairs(marks) do
+        local unique = m.flag == "unique_mob"
+        if not unique and cx + WindowTextWidth(win, FONT_ID, m.code .. " ") + name_room
+                          > c.after_mob then
+            break
+        end
+        cx = cx + WindowText(win, unique and FONT_B or FONT_ID, m.code .. " ", cx, ty, 0, 0,
+            unique and ColourNameToRGB(snd_get_setting("color_unique_tag", "#FF66FF"))
+                    or P.muted, false)
+    end
+
+    local qty_sfx    = qty_suffix(entry, qty, player_killed)
     local sfx_w      = WindowTextWidth(win, FONT_ID, qty_sfx)
     local mob_avail  = c.after_mob - cx - sfx_w - 4
     local mob_max_ch = math.max(4, math.floor(mob_avail / char_w))
@@ -854,7 +1097,7 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
     local mob_x1 = cx
 
     if qty_sfx ~= "" then
-        WindowText(win, FONT_ID, qty_sfx, cx, ty, 0, 0, 0x708090, false)
+        WindowText(win, FONT_ID, qty_sfx, cx, ty, 0, 0, P.muted, false)
     end
 
     if player_killed then
@@ -874,24 +1117,25 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
             -- Distinct from a keyword that is merely odd: there is none, and
             -- commands needing one will refuse rather than misfire.
             WindowText(win, FONT_ID, ellipsify("(none)", kw_max_ch),
-                       c.kw, ty, 0, 0, 0x804040, false)
+                       c.kw, ty, 0, 0, P.bad, false)
         else
             WindowText(win, FONT_ID, ellipsify(kw_str, kw_max_ch),
-                       c.kw, ty, 0, 0, 0x9088C0, false)
+                       c.kw, ty, 0, 0, rgb(185, 165, 225), false)
         end
     end
 
     -- ── Dest column ───────────────────────────────────────────────────────────
-    local dest_str, dest_clr
+    local dest_str, dest_clr, room_row
     if entry.link_type == "area" then
         dest_str = tostring(entry.arid or "?")
-        dest_clr = 0x708090
+        dest_clr = P.muted
     elseif entry.link_type == "room" then
         dest_str = (entry.roomName or "?") .. " (" .. (entry.arid or "?") .. ")"
-        dest_clr = 0x66BB88
+        room_row = true
+        dest_clr = rgb(125, 195, 140)
     else
         dest_str = entry.location or "unknown"
-        dest_clr = 0x806060
+        dest_clr = P.bad
     end
 
     -- Destination type prefix: "Mob " (gold) = go routes to mob's kill room,
@@ -899,19 +1143,51 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
     local ax = c.dest
     if entry.link_type ~= "unknown" and list_column_shown("type") then
         local dt_str = express and "Mob " or "Area"
-        local dt_clr = express and 0xFFD700 or 0x808080
+        local dt_clr = express and EXPRESS_GOLD or P.muted
         ax = ax + WindowText(win, FONT_ID, dt_str, ax, ty, 0, 0, dt_clr, false)
         ax = ax + WindowText(win, FONT_ID, "  ", ax, ty, 0, 0, 0, false)
     end
 
+    -- A row with other areas starts its destination with [+] (or [-] once
+    -- open). It takes room from that row's own name only: no other row moves.
+    local alt_label
+    if entry.alts and #entry.alts > 0 then
+        local open = target_alts_open and target_alts_open[(entry.mob or ""):lower()]
+        alt_label = open and "[-]" or "[+]"
+    end
+    local alt_x = ax
+    if alt_label then
+        ax = ax + WindowTextWidth(win, FONT_ID, alt_label .. " ")
+    end
     local dest_avail  = rx - ax - 4
     local dest_max_ch = math.max(4, math.floor(dest_avail / char_w))
-    ax = ax + WindowText(win, FONT_ID, ellipsify(dest_str, dest_max_ch),
+    local dest_shown = room_row
+        and xg_room_dest(entry.roomName or "?", entry.arid or "?", dest_max_ch)
+        or ellipsify(dest_str, dest_max_ch)
+    ax = ax + WindowText(win, FONT_ID, dest_shown,
                          ax, ty, 0, 0, dest_clr, false)
 
     if entry.rlink_note then
         WindowText(win, FONT_ID, " {" .. entry.rlink_note .. "}",
-                   ax, ty, 0, 0, 0x5858CC, false)
+                   ax, ty, 0, 0, rgb(204, 100, 100), false)
+    end
+
+    -- ── Other areas this mob could be in ─────────────────────────────────────
+    -- [+] opens the list under the row, [-] closes it (xset mobarea).
+    if alt_label then
+        local open  = target_alts_open and target_alts_open[(entry.mob or ""):lower()]
+        local label = alt_label
+        local lw    = WindowTextWidth(win, FONT_ID, label)
+        local lx    = alt_x
+        WindowText(win, FONT_ID, label, lx, ty, 0, 0, P.accent or P.warn, false)
+        local hs = "snd_alt_toggle_" .. index
+        table.insert(_row_hotspot_ids, hs)
+        WindowDeleteHotspot(win, hs)
+        WindowAddHotspot(win, hs, lx - 1, row_y + 1, lx + lw + 2, row_y + row_h,
+            "", "", "", "", "snd_alt_toggle_click",
+            (open and "Hide" or "Show") .. " the " .. #entry.alts ..
+                " other area" .. (#entry.alts == 1 and "" or "s") .. " this mob could be in",
+            miniwin.cursor_hand, 0)
     end
 
     -- ── Hotspot ───────────────────────────────────────────────────────────────
@@ -919,13 +1195,73 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
         local hs_id = "snd_row_" .. index
         table.insert(_row_hotspot_ids, hs_id)
         WindowDeleteHotspot(win, hs_id)
+        local tip = "Click: xcp " .. index
+        for _, m in ipairs(marks) do tip = tip .. "\n" .. m.code .. "  " .. m.text end
         WindowAddHotspot(win, hs_id,
             row_x - 1, row_y + 1,
             rx, row_y + row_h,
             "", "", "", "", "snd_row_click",
-            "Click: xcp " .. index, miniwin.cursor_hand, 0)
+            tip, miniwin.cursor_hand, 0)
         WindowScrollwheelHandler(win, hs_id, "snd_list_scroll")
     end
+end
+
+-- One of the other areas a mob could be in, under its row when that is open.
+local function draw_alt_row(entry, k, alt, index, row_x, row_y, row_h, row_right)
+    local P = xg_palette()
+    local c = list_col_pos(row_x, row_right)
+    local ty = row_y + ROW_PAD
+    local ec = P.muted
+    WindowRectOp(win, 2, row_x + EDGE_W + 6, row_y + 1, row_x + EDGE_W + 8, row_y + row_h - 1, ec)
+    local char_w = math.max(1, WindowTextWidth(win, FONT_ID, "W"))
+    local text = string.format("%s  %s  - %s", tostring(alt.arid or "?"),
+                               tostring(alt.roomName or ""), tostring(alt.ev_text or ""))
+    local avail = c.rx - c.mob - 14
+    WindowText(win, FONT_ID, "-> ", c.mob, ty, 0, 0, P.muted, false)
+    WindowText(win, FONT_ID, ellipsify(text, math.max(8, math.floor(avail / char_w))),
+               c.mob + WindowTextWidth(win, FONT_ID, "-> "), ty, 0, 0, P.idle, false)
+    local hs = "snd_alt_" .. index .. "_" .. k
+    table.insert(_row_hotspot_ids, hs)
+    WindowDeleteHotspot(win, hs)
+    WindowAddHotspot(win, hs, row_x - 1, row_y + 1, c.rx, row_y + row_h,
+        "", "", "", "", "snd_alt_click",
+        "Click: go to " .. tostring(alt.arid) .. "    Right-click: not this area (never)",
+        miniwin.cursor_hand, 0)
+    WindowScrollwheelHandler(win, hs, "snd_list_scroll")
+end
+
+function snd_alt_toggle_click(flags, hotspot_id)
+    local idx = tonumber(tostring(hotspot_id):match("^snd_alt_toggle_(%d+)$"))
+    if idx then Execute("xset mobarea toggle " .. idx) end
+end
+
+function snd_alt_click(flags, hotspot_id)
+    local idx, k = tostring(hotspot_id):match("^snd_alt_(%d+)_(%d+)$")
+    if not idx then return end
+    if bit.band(flags, miniwin.hotspot_got_rh_mouse) ~= 0 then
+        local result = WindowMenu(win, WindowInfo(win, 14), WindowInfo(win, 15),
+                                  "Not this area (never)")
+        if result == "Not this area (never)" then
+            Execute("xset mobarea strike " .. idx .. " " .. k)
+        end
+    else
+        Execute("xset mobarea use " .. idx .. " " .. k)
+    end
+end
+
+-- The rows on screen: each target, then its other areas when that list is open.
+local function display_rows(list)
+    local rows = {}
+    for i, e in ipairs(list) do
+        rows[#rows + 1] = { entry = e, index = i }
+        if e.alts and #e.alts > 0 and target_alts_open
+        and target_alts_open[(e.mob or ""):lower()] then
+            for k, a in ipairs(e.alts) do
+                rows[#rows + 1] = { entry = e, index = i, alt = a, k = k }
+            end
+        end
+    end
+    return rows
 end
 
 -- ─── SCROLLBAR ───────────────────────────────────────────────────────────────
@@ -950,27 +1286,42 @@ local function update_scrollbar(total_rows, visible_rows, offset, sb_x, sb_top, 
     _scrollbar:draw(true)
 end
 
+local function remove_scrollbar()
+    if _scrollbar then
+        _scrollbar.keepscrolling = ""   -- a held arrow would go on redrawing it
+        _scrollbar:unInit()
+        _scrollbar = nil
+    end
+end
+
+local function clear_row_hotspots()
+    for _, id in ipairs(_row_hotspot_ids) do WindowDeleteHotspot(win, id) end
+    _row_hotspot_ids = {}
+end
+
 -- ─── DRAW: CP / GQ LIST ──────────────────────────────────────────────────────
 
 draw_list = function(list, list_top, list_bot)
-    for _, id in ipairs(_row_hotspot_ids) do WindowDeleteHotspot(win, id) end
-    _row_hotspot_ids = {}
+    clear_row_hotspots()
+    _list_max_off = 0
+    local P = xg_palette()
 
     local sub_y = list_top
     if _active_tab == "cp" then
-        local lv = tonumber(type(cp_info_level) ~= "nil" and cp_info_level or 0)
+        local lv = shown_cp_level()
         if lv and lv > 0 then
             local lh2 = font_line_h()
-            WindowText(win, FONT_ID, "Campaign taken at level " .. lv,
-                PAD_LEFT + EDGE_W + 3, sub_y, 0, 0, 0x446688, false)
+            WindowText(win, FONT_S, "Campaign taken at level " .. lv,
+                PAD_LEFT + EDGE_W + 3, sub_y, _width - PAD_RIGHT, 0, P.idle, false)
             sub_y = sub_y + lh2
             WindowLine(win, PAD_LEFT, sub_y, _width - PAD_RIGHT, sub_y,
-                0x1A2A3A, miniwin.pen_solid, 1)
+                P.edge, miniwin.pen_solid, 1)
             sub_y = sub_y + 2
         end
     end
 
     if not list or #list == 0 then
+        remove_scrollbar()
         if _last_reward and _last_reward.activity == _active_tab then
             draw_reward_summary(_last_reward, sub_y, list_bot)
             return
@@ -979,18 +1330,22 @@ draw_list = function(list, list_top, list_bot)
         local tw   = WindowTextWidth(win, FONT_ID, hint)
         local cx   = math.max(PAD_LEFT, math.floor((_width - tw) / 2))
         local cy   = sub_y + math.floor((list_bot - sub_y - font_line_h()) / 2)
-        WindowText(win, FONT_ID, hint, cx, cy, 0, 0, Theme.BODY_TEXT, false)
+        WindowText(win, FONT_ID, hint, cx, cy, _width - PAD_RIGHT, 0, P.muted, false)
         return
     end
 
     local lh   = font_line_h() + ROW_PAD * 2
     local mode = snd_get_setting("list_display_mode", "expand")
+    local rows = display_rows(list)
 
-    if mode == "expand" then
+    -- An expanded list that cannot fit (the window stops at the screen) scrolls.
+    if mode == "expand" and sub_y + lh * (#rows + 1) <= list_bot then
+        remove_scrollbar()
         draw_list_header(sub_y, lh, nil)
         local y = sub_y + lh
-        for i, entry in ipairs(list) do
-            draw_target_row(entry, i, PAD_LEFT, y, lh)
+        for _, r in ipairs(rows) do
+            if r.alt then draw_alt_row(r.entry, r.k, r.alt, r.index, PAD_LEFT, y, lh)
+            else draw_target_row(r.entry, r.index, PAD_LEFT, y, lh) end
             y = y + lh
         end
     else
@@ -1000,18 +1355,22 @@ draw_list = function(list, list_top, list_bot)
 
         local avail   = list_bot - rows_top
         local visible = math.max(1, math.floor(avail / lh))
-        local max_off = math.max(0, #list - visible)
+        local max_off = math.max(0, #rows - visible)
         local offset  = math.min(_scroll_offset[_active_tab] or 0, max_off)
         _scroll_offset[_active_tab] = offset
+        _list_max_off = max_off
 
         local y = rows_top
-        for i = offset + 1, math.min(#list, offset + visible) do
-            draw_target_row(list[i], i, PAD_LEFT, y, lh, row_right)
+        for i = offset + 1, math.min(#rows, offset + visible) do
+            local r = rows[i]
+            if r.alt then draw_alt_row(r.entry, r.k, r.alt, r.index, PAD_LEFT, y, lh, row_right)
+            else draw_target_row(r.entry, r.index, PAD_LEFT, y, lh, row_right) end
             y = y + lh
         end
 
-        -- Register bg after rows so row hotspots win on overlap (first = higher priority).
-        local hs_bg = "snd_list_bg"
+        -- Where hotspots overlap, MUSHclient picks the name that sorts first,
+        -- so this one has to sort after every "snd_row_N".
+        local hs_bg = "snd_zz_list_bg"
         table.insert(_row_hotspot_ids, hs_bg)
         WindowDeleteHotspot(win, hs_bg)
         WindowAddHotspot(win, hs_bg,
@@ -1020,140 +1379,540 @@ draw_list = function(list, list_top, list_bot)
         WindowScrollwheelHandler(win, hs_bg, "snd_list_scroll")
 
         local sb_x = _width - PAD_RIGHT - SCROLLBAR_W
-        update_scrollbar(#list, visible, offset, sb_x, rows_top, list_bot)
+        update_scrollbar(#rows, visible, offset, sb_x, rows_top, list_bot)
     end
+end
+
+-- ─── QUEST STATISTICS TILES ──────────────────────────────────────────────────
+--
+-- The last quest and the running totals, as flat rounded tiles under the quest
+-- card or message. Only Reset is clickable, so only it has an outline.
+
+local TILE_GAP = 4
+local RULE_H   = 6   -- the rule above each section, and the room around it
+
+-- Which sections are rolled up is remembered for each tab.
+local function section_setting(kind, section)
+    return "panel_hide_" .. kind .. "_" .. section
+end
+local function section_hidden(kind, section)
+    return snd_get_setting(section_setting(kind, section), "off") == "on"
+end
+
+-- Whole numbers with thousands separators.
+local function grouped(n)
+    local str = string.format("%.0f", tonumber(n) or 0)
+    local out, count = str:reverse():gsub("(%d%d%d)", "%1,")
+    return (out:reverse():gsub("^,", ""))
+end
+
+-- How long ago, in the largest unit only.
+local function ago_text(secs)
+    if secs < 60    then return math.floor(secs) .. "s ago" end
+    if secs < 3600  then return math.floor(secs / 60) .. "m ago" end
+    if secs < 86400 then return math.floor(secs / 3600) .. "h ago" end
+    return math.floor(secs / 86400) .. "d ago"
+end
+
+local function short_secs(secs)
+    secs = math.floor((secs or 0) + 0.5)
+    if secs < 60    then return secs .. "s" end
+    if secs < 3600  then return string.format("%dm %ds", math.floor(secs / 60), secs % 60) end
+    if secs < 86400 then
+        return string.format("%dh %dm", math.floor(secs / 3600), math.floor(secs % 3600 / 60))
+    end
+    return string.format("%dd %dh", math.floor(secs / 86400), math.floor(secs % 86400 / 3600))
+end
+
+local function short_gold(n)
+    if n >= 1000000 then return string.format("%.2fm", n / 1000000) end
+    if n >= 100000  then return string.format("%dk", math.floor(n / 1000)) end
+    return grouped(n)
+end
+
+local function short_date(ts)
+    local year = os.date("%Y", ts) ~= os.date("%Y") and ", %Y" or ""
+    return os.date("%b %d" .. year, ts)
+end
+
+local function last_quest_note(last)
+    return (last.duration > 0 and ("took " .. short_secs(last.duration) .. ", ") or "")
+        .. ago_text(math.max(0, os.time() - last.end_time))
+end
+
+-- The panel as a list of blocks, top to bottom. A block is drawn whole or not
+-- at all.
+-- Which figures the main window shows: each tile belongs to one of these, and
+-- each has a switch in the settings window.
+local TILE_KIND = {
+    ["Done"] = "results", ["Won"] = "results", ["Failed"] = "results", ["Not won"] = "results",
+    ["Success"] = "results", ["Win rate"] = "results",
+    ["All remorts"] = "results", ["This superhero"] = "results",
+    ["QP"] = "qp", ["Total QP"] = "qp", ["Average QP"] = "qp", ["Lucky QP"] = "qp",
+    ["Bonus QP"] = "qp", ["Daily bonus QP"] = "qp",
+    ["Gold"] = "rewards", ["Trains"] = "rewards", ["Pracs"] = "rewards", ["Trivia"] = "rewards",
+    ["Total time"] = "times", ["Average time"] = "times", ["Best time"] = "times",
+}
+local function shows(what)
+    return snd_get_setting("panel_show_" .. what, "on") ~= "off"
+end
+
+-- 'view' draws into another window and shows everything: { win, width, spots,
+-- reset = callback name }. Without it this is the main window.
+local function panel_blocks(data, kind, view)
+    local main_win, main_width, main_spots = win, _width, _row_hotspot_ids
+    local win              = view and view.win or main_win
+    local _width           = view and view.width or main_width
+    local _row_hotspot_ids = view and view.spots or main_spots
+    local P      = xg_palette()
+    -- Measured on the window drawn into: the main one may not exist.
+    local lh     = view and (WindowFontInfo(win, FONT_ID, 1) - WindowFontInfo(win, FONT_ID, 4))
+                   or font_line_h()
+    local gold_c = EXPRESS_GOLD
+    local qp_c   = rgb(255, 204, 68)
+    local left, right = PAD_LEFT, _width - PAD_RIGHT
+    local blocks = {}
+
+    local function text(font, str, x1, x2, y, col)
+        WindowText(win, font, str, x1, y, x2, 0, col, false)
+    end
+
+    -- A section name under a rule; clicking it rolls the section up or down.
+    -- Returns true while the section is open.
+    local function heading(section, title, note, reset)
+        if not view and not shows(section) then return false end
+        local hidden = not view and section_hidden(kind, section)
+        local reset_id = view and "snd_hp_reset" or "snd_quest_reset"
+        blocks[#blocks + 1] = { h = RULE_H + lh + 6, section = true, draw = function(y)
+            WindowLine(win, left, y + 1, right, y + 1, P.edge, miniwin.pen_solid, 1)
+            y = y + RULE_H
+            local ty, edge, click_right = y + 3, right, right
+            if reset then
+                local w = WindowTextWidth(win, FONT_S, "Reset") + 12
+                local x1 = right - w
+                xg_round_box(win, x1, y + 1, right, y + lh + 5, P.sel, P.edge)
+                text(FONT_S, "Reset", x1 + 6, right, ty, P.text)
+                table.insert(_row_hotspot_ids, reset_id)
+                WindowDeleteHotspot(win, reset_id)
+                WindowAddHotspot(win, reset_id, x1, y + 1, right, y + lh + 5,
+                    "", "", "", "", view and view.reset or "snd_quest_reset_click",
+                    "Count these totals from now. No history is deleted.",
+                    miniwin.cursor_hand, 0)
+                edge = x1 - 6
+                click_right = edge
+            end
+            if not view then
+                local id = "snd_panel_head_" .. section
+                table.insert(_row_hotspot_ids, id)
+                WindowDeleteHotspot(win, id)
+                WindowAddHotspot(win, id, left, y, click_right, y + lh + 6,
+                    "", "", "", "", "snd_panel_head_click",
+                    "Click to " .. (hidden and "show" or "hide") .. " this section",
+                    miniwin.cursor_hand, 0)
+            end
+            -- The name comes first: a note with no room beside it is left out.
+            if note and left + 14 + WindowTextWidth(win, FONT_B, title) + 8
+                        + WindowTextWidth(win, FONT_S, note) <= edge then
+                local nx = math.max(left, edge - WindowTextWidth(win, FONT_S, note) - 2)
+                text(FONT_S, note, nx, edge, ty, P.muted)
+                edge = nx - 6
+            end
+            if not view then text(FONT_S, hidden and "+" or "-", left + 2, edge, ty, P.muted) end
+            text(FONT_B, title, left + (view and 2 or 14), edge, ty, P.text)
+        end }
+        return not hidden
+    end
+
+    -- A row of equal tiles, each { label, value, colour, tooltip }.
+    local function tiles(all, whole)
+        local cells = {}
+        for _, c in ipairs(all) do
+            if view or whole or not TILE_KIND[c[1]] or shows(TILE_KIND[c[1]]) then
+                cells[#cells + 1] = c
+            end
+        end
+        if #cells == 0 then return end
+        blocks[#blocks + 1] = { h = lh * 2 + 4 + TILE_GAP, draw = function(y)
+            local w = (right - left - TILE_GAP * (#cells - 1)) / #cells
+            for i, c in ipairs(cells) do
+                local x1 = math.floor(left + (i - 1) * (w + TILE_GAP))
+                local x2 = math.floor(left + (i - 1) * (w + TILE_GAP) + w)
+                local bottom = y + lh * 2 + 4
+                xg_round_box(win, x1, y, x2, bottom, P.stripe, P.stripe)
+                local function centred(font, str, ty, col)
+                    local tw = WindowTextWidth(win, font, str)
+                    text(font, str, x1 + math.max(2, math.floor((x2 - x1 - tw) / 2)),
+                         x2 - 2, ty, col)
+                end
+                centred(FONT_S, c[1], y + 2, P.muted)
+                centred(FONT_B, c[2], y + 2 + lh, c[3] or P.text)
+                if c[4] then
+                    local id = "snd_quest_tile_" .. c[1]:gsub("%A", "_")
+                    table.insert(_row_hotspot_ids, id)
+                    WindowDeleteHotspot(win, id)
+                    WindowAddHotspot(win, id, x1, y, x2, bottom,
+                        "", "", "", "", "", c[4], miniwin.cursor_arrow or 0, 0)
+                end
+            end
+        end }
+    end
+
+    local function card(first, second)
+        local h = (second and lh * 2 or lh) + 6
+        blocks[#blocks + 1] = { h = h + TILE_GAP, draw = function(y)
+            xg_round_box(win, left, y, right, y + h, P.stripe, P.edge)
+            text(FONT_ID, first, left + 8, right - 6, y + 3, P.text)
+            if second then
+                text(FONT_S, second, left + 8, right - 6, y + 3 + lh, P.muted)
+            end
+        end }
+    end
+
+    local function secs(n) return n and n > 0 and short_secs(n) or "-" end
+    local function counts(t)
+        local finished = t.done + t.failed
+        tiles({ { kind == "gq" and "Won" or "Done", grouped(t.done) },
+                { kind == "gq" and "Not won" or "Failed", grouped(t.failed) },
+                { kind == "gq" and "Win rate" or "Success", finished > 0
+                    and (math.floor(100 * t.done / finished + 0.5) .. "%") or "-", P.good } })
+    end
+    local function currencies(t)
+        tiles({ { "Trains", grouped(t.trains) }, { "Pracs", grouped(t.pracs) },
+                { "Trivia", grouped(t.tp) } })
+    end
+
+    local last = data.last
+    local title = kind == "cp" and "Last campaign"
+        or kind == "gq" and "Last global quest won" or "Last quest"
+    local ago = last and last_quest_note(last) or nil
+    if not view then _drawn_ago = ago end
+    if heading("last", title, ago) then
+        if last then
+            local place = {}
+            if (last.room or "") ~= "" then place[#place + 1] = last.room end
+            if (last.area or "") ~= "" then place[#place + 1] = last.area end
+            if kind ~= "quest" then
+                card("Level " .. (last.level_taken or "?"))
+            elseif (last.target or "") ~= "" then
+                card(last.target, #place > 0 and table.concat(place, " - ") or nil)
+            else
+                card("Target not recorded")
+            end
+            tiles({ { "QP", grouped(last.qp), qp_c }, { "Gold", short_gold(last.gold), gold_c },
+                    { "Trains", grouped(last.trains) }, { "Pracs", grouped(last.pracs) },
+                    { "Trivia", grouped(last.tp) } }, true)
+        else
+            card(kind == "cp" and "No campaign recorded yet."
+                or kind == "gq" and "No global quest won yet." or "No quest recorded yet.")
+        end
+    end
+
+    -- An older history.lua has no figures for today.
+    local day = data.today
+    if not view then _drawn_day = data.day end
+    if day and heading("today", "Today") then
+        counts(day)
+        tiles({ { "QP", grouped(day.qp), qp_c }, { "Gold", short_gold(day.gold), gold_c },
+                { "Average time", day.avg_secs and short_secs(day.avg_secs) or "-" } })
+        currencies(day)
+        if kind == "quest" then
+            tiles({ { "Lucky QP", day.lucky and grouped(day.lucky) or "-" },
+                    { "Bonus QP", day.bonus and grouped(day.bonus) or "-" } })
+        elseif kind == "cp" then
+            -- The game's own counts, as last reported by 'cp check'.
+            local current = today_cp_seen == os.date("%Y-%m-%d")
+            local function game(n) return current and type(n) == "number" and tostring(n) or "-" end
+            local from = "The game's count, from the last 'cp check' that showed it"
+            tiles({ { "Daily bonus QP", grouped(day.day_bonus), qp_c },
+                    { "All remorts", game(today_cp_total), nil, from },
+                    { "This superhero", game(today_cp_superhero), nil, from } })
+        end
+    end
+
+    local t = data.totals
+    if heading("since", data.since and ("Since " .. short_date(data.since)) or "All time",
+               nil, true) then
+        counts(t)
+        tiles({ { "Total QP", grouped(t.qp), qp_c },
+                { "Average QP", t.avg_qp and string.format("%.1f", t.avg_qp) or "-", qp_c } })
+        if kind == "quest" then
+            local tracked = t.detail_since
+                and ("Recorded since " .. short_date(t.detail_since))
+                or  "Recorded from your next completed quest"
+            tiles({ { "Lucky QP", t.lucky and grouped(t.lucky) or "-", nil, tracked },
+                    { "Bonus QP", t.bonus and grouped(t.bonus) or "-", nil, tracked },
+                    { "Gold", short_gold(t.gold), gold_c } })
+        elseif kind == "cp" then
+            tiles({ { "Daily bonus QP", grouped(t.day_bonus), qp_c },
+                    { "Gold", short_gold(t.gold), gold_c } })
+        else
+            tiles({ { "Gold", short_gold(t.gold), gold_c }, { "Best time", secs(t.best_secs) } })
+        end
+        currencies(t)
+        local times = { { "Total time", secs(t.total_secs) },
+                        { "Average time", t.avg_secs and short_secs(t.avg_secs) or "-" } }
+        if kind == "cp" then times[#times + 1] = { "Best time", secs(t.best_secs) } end
+        tiles(times)
+    end
+    return blocks
+end
+
+-- Called from the quest timer, which otherwise only redraws when the quest
+-- countdown changes and would leave 'ago' stale on an idle character.
+function xg_quest_ago_tick()
+    -- First: the history window is current whatever this window is doing.
+    if type(hp_tick) == "function" then hp_tick() end
+    if _collapsed then return end
+    local data = tab_panel()
+    if not data then return end
+    -- A section heading carries the 'ago' text; Today empties at midnight.
+    if (data.last and last_quest_note(data.last) ~= _drawn_ago) or data.day ~= _drawn_day then
+        xg_draw_window()
+    end
+end
+
+local function draw_panel(data, kind, top, bottom)
+    local blocks = panel_blocks(data, kind)
+    -- Room kept for the section names still to come, so that each can always
+    -- be seen and clicked (and Reset reached) in a short window.
+    local later, reserve = {}, 0
+    for i = #blocks, 1, -1 do
+        later[i] = reserve
+        if blocks[i].section then reserve = reserve + blocks[i].h end
+    end
+    local y, full = top, false
+    for i, b in ipairs(blocks) do
+        if b.section then full = false end
+        if not full then
+            -- The trailing gap is not drawn on, so it may run past the bottom.
+            local slack = b.section and 0 or TILE_GAP
+            if y + b.h - slack + (b.section and 0 or later[i]) <= bottom then
+                b.draw(y)
+                y = y + b.h
+            else
+                full = true   -- the rest of this section does not fit
+            end
+        end
+    end
+end
+
+-- For the history window: every section and figure, drawn into 'view'.
+function xg_stat_blocks(data, kind, view)
+    return panel_blocks(data, kind, view)
+end
+
+-- The 'ago' text a Last heading carries, for the history window's own check.
+function xg_ago_text(data)
+    return data and data.last and last_quest_note(data.last) or nil
+end
+
+-- Gives another window the main window's fonts. Returns their ids.
+function xg_apply_fonts_to(other)
+    local f = _fonts_in_use or { "Courier New", 9, false, false }
+    WindowFont(other, FONT_ID, f[1], f[2], f[3], f[4], false, false, 0)
+    WindowFont(other, FONT_B,  f[1], f[2], true, f[4], false, false, 0)
+    WindowFont(other, FONT_S,  f[1], math.max(6, f[2] - 1), false, f[4], false, false, 0)
+    return FONT_ID, FONT_B, FONT_S
+end
+
+-- Height of what sits above the tiles: the quest card, or a message line.
+local function panel_head_h(kind)
+    local qt = type(quest_target) == "table" and quest_target or nil
+    local lh = font_line_h()
+    if kind == "quest" and qt and tostring(qt.qstat) == "2" then return lh * 3 + 9 + 4 end
+    return lh + 6
+end
+
+-- Height the current tab's tiles want, or nil when it shows none.
+local function tiles_tab_height()
+    local data, kind = tab_panel()
+    if not data then return nil end
+    local h = panel_head_h(kind)
+    for _, b in ipairs(panel_blocks(data, kind)) do h = h + b.h end
+    return h
+end
+
+function snd_panel_head_click(flags, hotspot_id)
+    if bit.band(flags or 0, miniwin.hotspot_got_rh_mouse or 0) ~= 0 then return end
+    local section = tostring(hotspot_id):match("^snd_panel_head_(%a+)$")
+    if not section then return end
+    snd_set_setting(section_setting(_active_tab, section),
+        section_hidden(_active_tab, section) and "off" or "on", true)
+    xg_draw_window()
+end
+
+function snd_quest_reset_click(flags, hotspot_id)
+    if utils.msgbox("Start these totals again from now?\n\nNo history is deleted.",
+                    "Search & Destroy", "yesno", "?", 2) ~= "yes" then
+        return
+    end
+    local htype = _active_tab == "cp" and HISTORY_TYPE_CP
+               or _active_tab == "gq" and HISTORY_TYPE_GQ
+    if htype then
+        if type(history_stats_reset) == "function" then history_stats_reset(htype) end
+    elseif type(history_quest_stats_reset) == "function" then
+        history_quest_stats_reset()
+    end
+    xg_draw_window()
 end
 
 -- ─── DRAW: QUEST TAB ─────────────────────────────────────────────────────────
 
 local function draw_quest_tab(list_top, list_bot)
-    for _, id in ipairs(_row_hotspot_ids) do WindowDeleteHotspot(win, id) end
-    _row_hotspot_ids = {}
+    clear_row_hotspots()
+    remove_scrollbar()
+
+    local P     = xg_palette()
+    local x     = PAD_LEFT + EDGE_W + 3
+    local right = _width - PAD_RIGHT
+    local lh    = font_line_h()
+    local function line(font, str, lx, y, col)
+        return WindowText(win, font, str, lx, y, right - 4, 0, col, false)
+    end
 
     local qt = (type(quest_target) == "table") and quest_target or nil
     if not qt then
-        WindowText(win, FONT_ID, "  Quest data unavailable.",
-            PAD_LEFT, list_top, 0, 0, Theme.BODY_TEXT, false)
+        line(FONT_ID, "Quest data unavailable.", x, list_top + 2, P.muted)
         return
     end
 
-    local lh    = font_line_h()
     local qstat = tostring(qt.qstat or "1")
 
-    if qstat == "0" then
-        local col = ColourNameToRGB(snd_get_setting("color_quest_available", "#1E90FF"))
-        WindowText(win, FONT_ID, "  You may quest again.", PAD_LEFT, list_top, 0, 0, col, false)
-        if _last_reward and _last_reward.activity == "quest" then
-            draw_reward_summary(_last_reward, list_top + lh + 4, list_bot)
-        end
-
-    elseif qstat == "2" then
+    if qstat == "2" then
         local targeted = type(is_quest_mob_targeted) == "function" and is_quest_mob_targeted()
-        local fg_mob   = ColourNameToRGB(
-            targeted and snd_get_setting("color_targeted", "#FF4000")
-                      or snd_get_setting("color_normal",   "#E0E0E0"))
-        local y = list_top
+        local marked   = ColourNameToRGB(snd_get_setting("color_targeted", "#FF4000"))
+        local fg_mob   = targeted and marked
+                         or ColourNameToRGB(snd_get_setting("color_normal", "#E0E0E0"))
+        local y        = list_top + 5
+        local card_bot = math.min(list_bot, y + lh * 3 + 9)
 
-        local ec = targeted and ColourNameToRGB(snd_get_setting("color_targeted", "#FF4000"))
-                              or 0x005C00
-        WindowRectOp(win, 2, PAD_LEFT, y + 1, PAD_LEFT + EDGE_W, y + lh - 1, ec)
-        WindowText(win, FONT_ID, "  Q) " .. (qt.mob or "Unknown"),
-            PAD_LEFT + EDGE_W + 3, y, 0, 0, fg_mob, false)
+        xg_round_box(win, PAD_LEFT, list_top, right, card_bot, P.stripe, P.edge)
+        WindowRectOp(win, 2, PAD_LEFT + 4, y, PAD_LEFT + 4 + EDGE_W + 1, card_bot - 5,
+            targeted and marked or P.good)
+        local tx = PAD_LEFT + 14
+        line(FONT_B, "Q) " .. (qt.mob or "Unknown"), tx, y, fg_mob)
 
         local hs_q = "snd_row_q"
         table.insert(_row_hotspot_ids, hs_q)
         WindowDeleteHotspot(win, hs_q)
-        WindowAddHotspot(win, hs_q, PAD_LEFT - 1, y + 1, _width - PAD_RIGHT, y + lh,
+        WindowAddHotspot(win, hs_q, PAD_LEFT, y, right, y + lh,
             "", "", "", "", "snd_row_click", "Click: target quest mob", miniwin.cursor_hand, 0)
 
-        y = y + lh
-        if y < list_bot then
-            WindowText(win, FONT_ID, "     Room:  " .. (qt.room or "Unknown"),
-                PAD_LEFT, y, 0, 0, Theme.BODY_TEXT, false)
+        local rows = {
+            { "Room:  ", qt.room or "Unknown" },
+            { "Area:  ", qt.areaName or qt.arid or "Unknown" },
+        }
+        for _, row in ipairs(rows) do
+            y = y + lh + 2
+            if y + lh <= list_bot then
+                local w = line(FONT_ID, row[1], tx, y, P.muted)
+                line(FONT_ID, row[2], tx + w, y, P.text)
+            end
         end
-        y = y + lh
-        if y < list_bot then
-            WindowText(win, FONT_ID, "     Area:  " .. (qt.areaName or qt.arid or "Unknown"),
-                PAD_LEFT, y, 0, 0, Theme.BODY_TEXT, false)
+        local data = tab_panel()
+        if data then
+            draw_panel(data, "quest", list_top + panel_head_h("quest"), list_bot)
         end
+        return
+    end
 
+    local message, colour = "Quest not ready.", P.muted
+    if qstat == "0" then
+        message = "You may quest again."
+        colour  = ColourNameToRGB(snd_get_setting("color_quest_available", "#1E90FF"))
     elseif qstat == "3" then
-        local col = ColourNameToRGB(snd_get_setting("color_quest_complete", "#7CFC00"))
-        WindowText(win, FONT_ID, "  Quest complete - turn it in!", PAD_LEFT, list_top, 0, 0, col, false)
+        message = "Quest complete - turn it in!"
+        colour  = ColourNameToRGB(snd_get_setting("color_quest_complete", "#7CFC00"))
+    end
+    line(FONT_B, message, x, list_top + 2, colour)
+    local data = tab_panel()
+    if data then
+        draw_panel(data, "quest", list_top + panel_head_h("quest"), list_bot)
+    elseif qstat ~= "3" and _last_reward and _last_reward.activity == "quest" then
+        draw_reward_summary(_last_reward, list_top + lh + 6, list_bot)
+    end
+end
 
-    else
-        WindowText(win, FONT_ID, "  Quest not ready.", PAD_LEFT, list_top, 0, 0, Theme.BODY_TEXT, false)
-        if _last_reward and _last_reward.activity == "quest" then
-            draw_reward_summary(_last_reward, list_top + lh + 4, list_bot)
+-- ─── DRAW: COMMAND BUTTONS ───────────────────────────────────────────────────
+
+local function clear_button_bar()
+    for _, id in ipairs(_button_ids) do WindowDeleteHotspot(win, id) end
+    _button_ids = {}
+end
+
+-- Under the title bar.
+-- 'hist' needs history_popup.lua, which an older plugin file does not load.
+local function command_buttons()
+    local out = {}
+    for _, b in ipairs(COMMAND_BUTTONS) do
+        if b[1] ~= "hist" or type(hp_toggle) == "function" then out[#out + 1] = b end
+    end
+    return out
+end
+
+local function draw_button_bar(top, bottom)
+    local P     = xg_palette()
+    local lh    = font_line_h()
+    local gap   = 3
+    local buttons = command_buttons()
+    local left  = PAD_LEFT
+    -- Each is as wide as its label plus an equal share of what is left over.
+    local room, text_w = _width - PAD_RIGHT - left - gap * (#buttons - 1), 0
+    for _, b in ipairs(buttons) do text_w = text_w + WindowTextWidth(win, FONT_ID, b[1]) end
+    local extra = math.max(0, (room - text_w) / #buttons)
+    -- Too wide even so (a large font): shrink them all to stay in the window.
+    local scale = text_w > room and room / text_w or 1
+    local at    = left
+    local ty    = top + math.max(0, math.floor((bottom - top - lh) / 2))
+    for i, b in ipairs(buttons) do
+        local w  = WindowTextWidth(win, FONT_ID, b[1]) * scale + extra
+        local x1 = math.floor(at)
+        local x2 = math.floor(at + w)
+        at = at + w + gap
+        xg_round_box(win, x1, top, x2, bottom, P.sel, P.edge)
+        local tw = WindowTextWidth(win, FONT_ID, b[1])
+        WindowText(win, FONT_ID, b[1], x1 + math.max(0, math.floor((x2 - x1 - tw) / 2)), ty,
+                   x2, 0, P.text, false)
+        local id = "snd_btn_" .. b[1]
+        _button_ids[#_button_ids + 1] = id
+        WindowDeleteHotspot(win, id)
+        WindowAddHotspot(win, id, x1, top, x2, bottom,
+            "", "", "", "", "snd_command_button_click", b[4], miniwin.cursor_hand, 0)
+    end
+end
+
+function snd_command_button_click(flags, hotspot_id)
+    local right = bit.band(flags or 0, miniwin.hotspot_got_rh_mouse or 0) ~= 0
+    for _, b in ipairs(COMMAND_BUTTONS) do
+        if "snd_btn_" .. b[1] == hotspot_id then
+            if b[1] == "hist" and type(hp_toggle) == "function" then
+                hp_toggle()
+                return
+            end
+            Execute(right and b[3] or b[2])
+            return
         end
     end
 end
 
--- ─── DRAW: STATUS BAR ────────────────────────────────────────────────────────
-
-local function active_history_type()
-    if     _active_tab == "cp"    then return HISTORY_TYPE_CP
-    elseif _active_tab == "gq"    then return HISTORY_TYPE_GQ
-    elseif _active_tab == "quest" then return HISTORY_TYPE_QUEST
+function xset_window_buttons(name, line, wildcards)
+    local state = Trim(tostring(wildcards and wildcards.state or "")):lower()
+    if state == "" then
+        state = snd_get_setting("window_buttons", "on") == "on" and "off" or "on"
     end
-    return nil
-end
-
-local function draw_status_bar(status_y)
-    WindowLine(win, 0, status_y, _width, status_y, Theme.THREE_D_SOFTSHADOW, miniwin.pen_solid, 1)
-    WindowRectOp(win, 2, 0, status_y + 1, _width, _height, status_bg_col())
-
-    local lh       = font_line_h()
-    local status_h = _height - status_y
-    local row_y    = status_y + math.max(1, math.floor(((status_h - 1) - lh) / 2))
-
-    local col_text  = ColourNameToRGB(snd_get_setting("color_status_text",  "#506070"))
-    local col_empty = ColourNameToRGB(snd_get_setting("color_status_empty", "#2A3540"))
-
-    local htype = active_history_type()
-    if not htype then return end
-
-    local left_str = "  No history recorded yet."
-    local left_col = col_empty
-    if type(history_quickstats) == "function" then
-        local stats = history_quickstats(htype)
-        if stats and stats.total > 0 then
-            local label = (_active_tab == "cp") and "CP"
-                       or (_active_tab == "gq") and "GQ"
-                       or "Quest"
-            left_str = string.format("  %s: %d done  avg %s  best %s",
-                label, stats.total,
-                format_duration(stats.avg_secs),
-                format_duration(stats.min_secs))
-            left_col = col_text
-        end
-    end
-    WindowText(win, FONT_ID, left_str, 0, row_y, 0, 0, left_col, false)
-
-    local right_str
-    local elapsed = type(history_elapsed) == "function" and history_elapsed(htype)
-    if elapsed then
-        local act_name = (_active_tab == "cp") and "Campaign"
-                      or (_active_tab == "gq") and "Global Quest"
-                      or "Quest"
-        right_str = "Ongoing " .. act_name .. "  "
-    else
-        local dur = type(history_last_duration) == "function" and history_last_duration(htype)
-        if dur then right_str = "Last: " .. format_duration(dur) .. "  " end
-    end
-    if right_str then
-        local rw = WindowTextWidth(win, FONT_ID, right_str)
-        WindowText(win, FONT_ID, right_str, math.max(0, _width - rw), row_y, 0, 0, col_text, false)
-    end
+    snd_set_setting("window_buttons", state, true)
+    InfoNote("SnD: window buttons are ", state:upper(), ".")
+    xg_draw_window()
+    if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
 end
 
 -- ─── DRAW: PARTIAL REDRAW ────────────────────────────────────────────────────
 -- Called by scroll events.  Redraws only the list area so chrome is untouched.
 
 redraw_list_area = function()
-    if not window_exists() then return end
+    if not window_exists() or _collapsed then return end
     local _, _, _, _, _, list_top, list_bot = geometry()
-    WindowRectOp(win, 2, 0, list_top, _width, list_bot, 0x000000)
+    WindowRectOp(win, 2, 2, list_top, _width - 2, list_bot, xg_palette().bg)
     if     _active_tab == "cp" then draw_list(_cp_list, list_top, list_bot)
     elseif _active_tab == "gq" then draw_list(_gq_list, list_top, list_bot)
     end
@@ -1163,11 +1922,28 @@ end
 -- ─── DRAW: CONTENT DISPATCH ──────────────────────────────────────────────────
 
 local function draw_content()
-    local _, tab_top, tab_bot, info_top, info_bot, list_top, list_bot, status_y = geometry()
+    local body_top, tab_top, tab_bot, info_top, info_bot, list_top, list_bot = geometry()
     draw_tab_bar(tab_top, tab_bot)
     draw_info_bar(info_top, info_bot)
-    draw_status_bar(status_y)
-    if     _active_tab == "cp"    then draw_list(_cp_list, list_top, list_bot)
+    clear_button_bar()
+    if tab_top > body_top then draw_button_bar(body_top + 3, tab_top - 1) end
+    if _collapsed then
+        clear_row_hotspots()
+        remove_scrollbar()
+        return
+    end
+    local data, kind = tab_panel()
+    if data and kind ~= "quest" then
+        clear_row_hotspots()
+        remove_scrollbar()
+        _list_max_off = 0
+        WindowText(win, FONT_ID,
+            kind == "cp" and "No campaign active  -  'cp info' loads one."
+                          or "No global quest active  -  'gq info' loads one.",
+            PAD_LEFT + EDGE_W + 3, list_top + 2, _width - PAD_RIGHT, 0,
+            xg_palette().muted, false)
+        draw_panel(data, kind, list_top + panel_head_h(kind), list_bot)
+    elseif _active_tab == "cp"    then draw_list(_cp_list, list_top, list_bot)
     elseif _active_tab == "gq"    then draw_list(_gq_list, list_top, list_bot)
     elseif _active_tab == "quest" then draw_quest_tab(list_top, list_bot)
     end
@@ -1188,29 +1964,40 @@ local function draw_title_bar_buttons()
     local lh        = font_line_h()
     local btn_y     = math.max(0, math.floor((body_top - lh) / 2))
 
-    local close_str = "[x]"
-    local close_w   = WindowTextWidth(win, FONT_ID, close_str) + 4
-    local close_x   = _width - close_w - 2
-    WindowText(win, FONT_ID, close_str, close_x, btn_y, 0, 0, 0xAAAAAA, false)
-    WindowDeleteHotspot(win, "snd_close_btn")
-    WindowAddHotspot(win, "snd_close_btn",
-        close_x - 1, 0, _width - 1, body_top,
-        "", "", "", "", "xg_hide_window",
-        "Hide window  (right-click title bar or tabs to restore)",
+    -- Window Dock puts its own button at the right end of the title bar.
+    local right = _width - 3
+    if type(WindowHotspotInfo) == "function" then
+        local dock_left = tonumber(WindowHotspotInfo(win, "0mwdock_" .. win, 1))
+        if dock_left and dock_left > 0 then right = dock_left - 3 end
+    end
+
+    local P = xg_palette()
+    local function button(id, str, x2, callback, tip)
+        local x1 = x2 - WindowTextWidth(win, FONT_ID, str) - 6
+        xg_round_box(win, x1, btn_y - 1, x2, btn_y + lh + 1, P.panel, P.edge)
+        WindowText(win, FONT_ID, str, x1 + 3, btn_y, 0, 0, P.text, false)
+        WindowDeleteHotspot(win, id)
+        WindowAddHotspot(win, id, x1, 0, x2, body_top,
+            "", "", "", "", callback, tip, miniwin.cursor_hand, 0)
+        return x1
+    end
+
+    -- A star at the left end of the title bar opens the settings window.
+    local star_w = WindowTextWidth(win, FONT_ID, "*") + 8
+    xg_round_box(win, 3, btn_y - 1, 3 + star_w, btn_y + lh + 1, P.panel, P.edge)
+    WindowText(win, FONT_ID, "*", 3 + 4, btn_y, 0, 0, P.text, false)
+    WindowDeleteHotspot(win, "snd_settings_btn")
+    WindowAddHotspot(win, "snd_settings_btn", 3, 0, 3 + star_w, body_top,
+        "", "", "", "", "snd_settings_click", "Open the settings window",
         miniwin.cursor_hand, 0)
 
+    local close_x = button("snd_close_btn", "[x]", right, "xg_hide_window",
+        "Hide window  (right-click title bar or tabs to restore)")
+
     if _active_tab == "cp" or _active_tab == "gq" then
-        local reset_str = "[R]"
-        local reset_w   = WindowTextWidth(win, FONT_ID, reset_str) + 4
-        local reset_x   = close_x - reset_w - 4
-        WindowText(win, FONT_ID, reset_str, reset_x, btn_y, 0, 0, 0xAAAAAA, false)
-        WindowDeleteHotspot(win, "snd_info_reset_btn")
-        WindowAddHotspot(win, "snd_info_reset_btn",
-            reset_x - 1, 0, reset_x + reset_w + 1, body_top,
-            "", "", "", "", "snd_info_reset_click",
+        button("snd_info_reset_btn", "[R]", close_x - 4, "snd_info_reset_click",
             "Re-fetch " .. (_active_tab == "cp" and "campaign" or "global quest") ..
-                " info from the game",
-            miniwin.cursor_hand, 0)
+                " info from the game")
     else
         WindowDeleteHotspot(win, "snd_info_reset_btn")
     end
@@ -1234,10 +2021,10 @@ function xg_draw_window()
             local _, _, _, _, info_bot, _, _, _, status_h = geometry()
             local chrome_h = info_bot + status_h + PAD_BOTTOM + 4
             local lv       = _active_tab == "cp"
-                and tonumber(type(cp_info_level) ~= "nil" and cp_info_level or 0) or 0
+                and shown_cp_level() or 0
             local sub_h    = (lv and lv > 0) and (font_line_h() + 2) or 0
             local needed   = math.max(_min_expand_h,
-                math.min(chrome_h + sub_h + (1 + #list) * lh,
+                math.min(chrome_h + 2 + sub_h + (1 + #display_rows(list)) * lh,
                          math.floor((_screen_h or 1080) * 0.9)))
             if needed ~= _height then
                 _height = needed
@@ -1246,7 +2033,51 @@ function xg_draw_window()
         end
     end
 
-    WindowRectOp(win, 2, 0, 0, 0, 0, 0x000000)
+    -- Tiles taller than the floor do not stay behind on an empty list.
+    if not _collapsed and _quest_grew and not tab_panel() then
+        _quest_grew = false
+        if _height ~= _min_expand_h then
+            local list = (_active_tab == "cp") and _cp_list
+                      or (_active_tab == "gq") and _gq_list or nil
+            if not (list and #list > 0) then
+                _height = _min_expand_h
+                WindowResize(win, _width, _height, Theme.SECONDARY_BODY)
+            end
+        end
+    end
+
+    -- Never while the grip is held: that would undo the drag.
+    if not _collapsed and not _drag_start_h
+    and snd_get_setting("list_display_mode", "expand") == "expand" then
+        local content = tiles_tab_height()
+        if content then
+            local _, _, _, _, info_bot, _, _, _, status_h = geometry()
+            local needed = math.max(_min_expand_h,
+                math.min(info_bot + status_h + PAD_BOTTOM + 6 + content,
+                         math.floor((_screen_h or 1080) * 0.9)))
+            _quest_grew = needed > _min_expand_h
+            if needed ~= _height then
+                _height = needed
+                WindowResize(win, _width, _height, Theme.SECONDARY_BODY)
+            end
+        end
+    end
+
+    -- Rolled up, the height follows what is above the list, buttons included.
+    if _collapsed then
+        local _, _, _, _, info_bot = geometry()
+        if _height ~= info_bot + PAD_BOTTOM then
+            _height = info_bot + PAD_BOTTOM
+            WindowResize(win, _width, _height, Theme.SECONDARY_BODY)
+        end
+    end
+
+    if not _collapsed and _height < min_height() then
+        _height = min_height()
+        WindowResize(win, _width, _height, Theme.SECONDARY_BODY)
+    end
+
+    WindowRectOp(win, 2, 0, 0, 0, 0, xg_palette().bg)
     draw_content()
 
     Theme.DressWindow(win, FONT_ID, "Search & Destroy")
@@ -1258,6 +2089,8 @@ function xg_draw_window()
     draw_title_bar_buttons()
 
     Repaint()
+    -- The history window shows the same figures.
+    if type(hp_draw_if_open) == "function" then hp_draw_if_open() end
 end
 
 -- ─── HOTSPOT CALLBACKS ───────────────────────────────────────────────────────
@@ -1277,6 +2110,10 @@ end
 -- The [R] title-bar button: re-fetch info for whichever tab is active.
 -- xg_draw_window() only shows the button at all on the cp/gq tabs, so
 -- reaching here with anything else would mean a stale hotspot; do nothing.
+function snd_settings_click(flags, hotspot_id)
+    if type(sp_toggle) == "function" then sp_toggle() else Execute("snd settings") end
+end
+
 function snd_info_reset_click(flags, hotspot_id)
     if _active_tab == "cp" and type(do_cp_info) == "function" then
         do_cp_info()
@@ -1304,18 +2141,56 @@ function snd_row_click(flags, hotspot_id)
     end
 end
 
-function snd_tnl_up_click(flags, hotspot_id)
-    anex_tnl_cutoff = (tonumber(anex_tnl_cutoff) or 0) + TNL_STEP
+local function set_tnl_cutoff(value)
+    anex_tnl_cutoff = math.max(0, value)
     snd_set_setting("anex_tnl_cutoff", tostring(anex_tnl_cutoff), false)
-    if type(anex_check_tnl_silent) == "function" then anex_check_tnl_silent() end
+    -- As 'xset noexp': kills are only watched while there is a cutoff.
+    EnableTrigger("trg_anex_mobdeath_xp1", anex_tnl_cutoff > 0)
+    -- Not in manual mode (the game's noexp is the player's), not at 200+, and
+    -- not before the game has sent TNL, which the check compares against.
+    if anex_automatic_onoff ~= "off"
+    and tonumber(gmcp("char.status.tnl"))
+    and (tonumber(gmcp("char.status.level")) or 0) < 200
+    and type(anex_check_tnl_silent) == "function" then
+        anex_check_tnl_silent()
+    end
     xg_draw_window()
 end
 
+-- Tells the player what a click on the cutoff buttons will actually do.
+local function announce_tnl_cutoff()
+    local n = anex_tnl_cutoff
+    local msg
+    if n <= 0 then
+        msg = "Automatic noexp is now off."
+    elseif anex_automatic_onoff == "off" then
+        msg = "TNL cutoff saved as " .. n .. ". Automatic noexp is paused in " ..
+              "manual mode; type 'noexp' to resume it."
+    elseif (tonumber(gmcp("char.status.level")) or 0) >= 200 then
+        msg = "TNL cutoff saved as " .. n .. ". Automatic noexp does not " ..
+              "apply at level 200 and above."
+    else
+        msg = "Automatic noexp turns on when your TNL drops below " .. n .. "."
+        if can_get_new_cp == "no" then
+            msg = msg .. " It stays off until you can take a campaign this level."
+        end
+    end
+    InfoNote("SnD: " .. msg)
+end
+
+function snd_tnl_up_click(flags, hotspot_id)
+    set_tnl_cutoff((tonumber(anex_tnl_cutoff) or 0) + TNL_STEP)
+    announce_tnl_cutoff()
+end
+
 function snd_tnl_down_click(flags, hotspot_id)
-    anex_tnl_cutoff = math.max(0, (tonumber(anex_tnl_cutoff) or 0) - TNL_STEP)
-    snd_set_setting("anex_tnl_cutoff", tostring(anex_tnl_cutoff), false)
-    if type(anex_check_tnl_silent) == "function" then anex_check_tnl_silent() end
-    xg_draw_window()
+    set_tnl_cutoff((tonumber(anex_tnl_cutoff) or 0) - TNL_STEP)
+    announce_tnl_cutoff()
+end
+
+function snd_tnl_off_click(flags, hotspot_id)
+    set_tnl_cutoff(0)
+    announce_tnl_cutoff()
 end
 
 -- ─── COLLAPSE / EXPAND ────────────────────────────────────────────────────────
@@ -1364,8 +2239,10 @@ end
 function snd_win_resize_down()
     -- A manual drag takes the window out of collapsed state: the height
     -- about to result from it is the user's, not xg_expand_window's saved one.
+    _grip_restore   = _collapsed and { pre = _pre_collapse_h, h = _height } or nil
     _collapsed      = false
     _pre_collapse_h = nil
+    _drag_start_h = _height
     _resize_sx = WindowInfo(win, 17)
     _resize_sy = WindowInfo(win, 18)
 end
@@ -1375,14 +2252,25 @@ function snd_win_resize_move()
     local cx = WindowInfo(win, 17)
     local cy = WindowInfo(win, 18)
     _width    = math.max(MIN_W, _width  + cx - _resize_sx)
-    _height   = math.max(MIN_H, _height + cy - _resize_sy)
+    _height   = math.max(min_height(), _height + cy - _resize_sy)
     _resize_sx, _resize_sy = cx, cy
     WindowResize(win, _width, _height, Theme.SECONDARY_BODY)
     xg_draw_window()
 end
 
 function snd_win_resize_up()
-    _min_expand_h = _height   -- user explicitly set this height; honor as expand-mode floor
+    local dragged = _height ~= _drag_start_h
+    _drag_start_h = nil
+    local was = _grip_restore
+    _grip_restore = nil
+    if was and _height == was.h then   -- a click, not a drag: stay rolled up
+        _collapsed, _pre_collapse_h = true, was.pre
+        xg_draw_window()
+        return
+    end
+    if dragged then
+        _min_expand_h = _height   -- user explicitly set this height; honor as expand-mode floor
+    end
     xg_draw_window()
     SaveState()
 end
@@ -1421,8 +2309,11 @@ function snd_row_right_click_menu(idx)
     local has_noscan  = mob_has_tag(entry.mob, entry.arid, "noscan")
     local has_levelok = mob_has_tag(entry.mob, entry.arid, "levelok")
     local has_express = mob_has_tag(entry.mob, entry.arid, "express")
+    local has_unique  = mob_has_tag(entry.mob, entry.arid, "unique_mob")
 
     local items = {
+        { action = "unique_mob",
+          label  = (has_unique and "Unmark Unique" or "Mark Unique") },
         { action = "nohunt",
           label  = (has_nohunt  and "Allow Hunt" or "Nohunt") },
         { action = "nowhere",
@@ -1444,6 +2335,11 @@ function snd_row_right_click_menu(idx)
         items[#items + 1] = { action = "area_difficulty", label = "Set Area Difficulty..." }
     end
 
+    if idx and entry.arid and entry.arid ~= "-1" and entry.link_type ~= "unknown" then
+        items[#items + 1] = { action = "sep" }
+        items[#items + 1] = { action = "strike_area", label = "Not this area (never)" }
+    end
+
     if idx and current_activity == "cp" then
         items[#items + 1] = { action = "sep" }
         items[#items + 1] = { action = "reroll", label = "Reroll This Target (Premonition)" }
@@ -1460,7 +2356,15 @@ function snd_row_right_click_menu(idx)
     if not result or result == "" then return end
     local action = label_map[result]
 
-    if     action == "nohunt"  then mob_toggle_tag(entry.mob, entry.arid, "nohunt")
+    if     action == "unique_mob" then
+        -- Only a mark: the list is neither rebuilt nor re-routed.
+        local on = mob_toggle_tag(entry.mob, entry.arid, "unique_mob")
+        -- The quest card shows no marks, so say what happened.
+        if on ~= nil and not idx then
+            InfoNote("SnD: '", entry.mob, "' unique tag: ", on and "ON" or "OFF")
+        end
+        return
+    elseif action == "nohunt"  then mob_toggle_tag(entry.mob, entry.arid, "nohunt")
     elseif action == "nowhere" then mob_toggle_tag(entry.mob, entry.arid, "nowhere")
     elseif action == "noscan"  then mob_toggle_tag(entry.mob, entry.arid, "noscan")
     elseif action == "levelok" then mob_toggle_tag(entry.mob, entry.arid, "levelok")
@@ -1495,8 +2399,12 @@ function snd_row_right_click_menu(idx)
         end
     elseif action == "reroll" then
         send_cp_reroll(idx, entry)
+    elseif action == "strike_area" then
+        Execute("xset mobarea strike " .. idx)   -- rebuilds the list itself
+        return
     end
 
+    if type(snd_route_dirty) == "function" then snd_route_dirty() end
     if type(build_main_target_list) == "function"
     and type(current_activity) == "string"
     and (current_activity == "cp" or current_activity == "gq") then
@@ -1524,6 +2432,9 @@ function snd_tab_right_click_menu(key)
         label = (snd_get_setting("tab_mode", "multi") == "single")
             and "Show All Tabs" or "Show Single Tab Only" }
     items[#items + 1] = { action = "sep" }
+    if type(hp_open) == "function" then
+        items[#items + 1] = { action = "open_history",  label = "History..."    }
+    end
     items[#items + 1] = { action = "open_settings", label = "Settings..."   }
     items[#items + 1] = { action = "sep" }
     items[#items + 1] = { action = "font_pick",     label = "Change Font..." }
@@ -1552,6 +2463,7 @@ function snd_tab_right_click_menu(key)
         local cur = snd_get_setting("tab_mode", "multi")
         snd_set_setting("tab_mode", cur == "single" and "multi" or "single", true)
         xg_draw_window()
+    elseif action == "open_history"  then if type(hp_open) == "function" then hp_open() end
     elseif action == "open_settings" then sp_open()
     elseif action == "font_pick"     then snd_pick_font()
     elseif action == "font_reset"    then snd_reset_font()
@@ -1586,6 +2498,9 @@ local function snd_right_click_menu()
         { action = "bring_front",    label = "Bring To Front"                                          },
         { action = "send_back",      label = "Send To Back"                                            },
     }
+    if type(hp_open) == "function" then
+        table.insert(items, 1, { action = "open_history", label = "History..." })
+    end
 
     local parts     = {}
     local label_map = {}
@@ -1603,7 +2518,8 @@ local function snd_right_click_menu()
     if not result or result == "" then return end
 
     local action = label_map[result]
-    if     action == "open_settings"  then sp_open()
+    if     action == "open_history"  then if type(hp_open) == "function" then hp_open() end
+    elseif action == "open_settings" then sp_open()
     elseif action == "font_pick"      then snd_pick_font()
     elseif action == "font_reset"     then snd_reset_font()
     elseif action == "list_mode"      then
@@ -1691,6 +2607,21 @@ function xset_cols(name, line, wildcards)
     local w  = (type(wildcards) == "table" and wildcards) or {}
     local t1 = tostring(w.col   or w[1] or ""):lower()
     local t2 = tostring(w.state or w[2] or ""):lower()
+
+    -- 'xset cols mob 60': widen the mob name at the destination's expense.
+    if t1 == "mob" or t2 == "mob" then
+        local pct = tonumber(t1 == "mob" and t2 or t1)
+        if not pct then
+            InfoNote("SnD: the mob name gets ", math.floor(xg_mob_col_share() * 100 + 0.5),
+                     "% of the space it shares with the destination. 'xset cols mob <25-75>' changes it.")
+            return
+        end
+        pct = math.max(MOB_PCT_MIN, math.min(MOB_PCT_MAX, math.floor(pct)))
+        snd_set_setting("col_mob_pct", tostring(pct), true)
+        InfoNote("SnD: mob column set to ", pct, "%.")
+        if type(xg_draw_window) == "function" then xg_draw_window() end
+        return
+    end
 
     local col, state, width
     local function classify(tok)
@@ -1845,14 +2776,7 @@ function snd_list_scroll(flags, hotspot_id)
     local tab = _active_tab
     if tab ~= "cp" and tab ~= "gq" then return end
 
-    local lh      = font_line_h()
-    local _, _, _, _, _, list_top, list_bot = geometry()
-    local visible = math.max(1, math.floor((list_bot - list_top) / lh))
-
-    local total = (tab == "cp") and #_cp_list or #_gq_list
-    if total == 0 then return end
-
-    local max_off = math.max(0, total - visible)
+    local max_off = _list_max_off
     local off     = math.min(_scroll_offset[tab] or 0, max_off)
 
     if bit.band(flags, 0x100) ~= 0 then
@@ -1870,6 +2794,7 @@ end
 
 function OnPluginThemeChange()
     xg_create_window()
+    if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
     return true
 end
 
@@ -1880,21 +2805,75 @@ function xg_save_window_state()
     -- its own WindowInfo() calls and falls back to the last known position, so
     -- a destroyed window keeps its saved coordinates rather than losing them.
     movewindow.save_state(win)
+    -- A window nudged into view keeps the player's own position on file.
+    if _rescued and windowinfo and windowinfo.window_left == _rescued.x
+    and windowinfo.window_top == _rescued.y then
+        SetVariable("mw_" .. win .. "_windowx", _home.x)
+        SetVariable("mw_" .. win .. "_windowy", _home.y)
+    end
     SetVariable("snd_win_width",  tostring(_width))
     SetVariable("snd_win_height", tostring(_height))
     SetVariable("snd_win_min_h",  tostring(_min_expand_h))
     SetVariable("snd_win_collapsed",      _collapsed and "1" or "")
     SetVariable("snd_win_pre_collapse_h", _pre_collapse_h and tostring(_pre_collapse_h) or "")
     if type(sp_save_state) == "function" then sp_save_state() end
+    if type(hp_save_state) == "function" then hp_save_state() end
+end
+
+-- Miniwindow positions are measured from MUSHclient's output area, so that
+-- (GetInfo 281 and 280), not the monitor, decides what is in view. Run shortly
+-- after the window is created and whenever the output area is resized. A window
+-- out of view is nudged to the nearest visible spot, and goes back when there
+-- is room again.
+function xg_check_window_position(quiet)
+    if not windowinfo or not WindowInfo(win, 1) then return end
+    local out_w, out_h = tonumber(GetInfo(281)), tonumber(GetInfo(280))
+    if not out_w or not out_h or out_w < 100 or out_h < 100 then return end
+
+    local x = tonumber(windowinfo.window_left) or DEFAULT_X
+    local y = tonumber(windowinfo.window_top)  or DEFAULT_Y
+    -- Anywhere but where we put it means the player has moved it since.
+    if not _rescued or x ~= _rescued.x or y ~= _rescued.y then
+        _home, _rescued = { x = x, y = y }, nil
+    end
+
+    local EDGE = 20            -- the margin dragging allows (movewindow)
+    local width = _width or MIN_W
+    local new_x = math.max(EDGE - width, math.min(_home.x, out_w - EDGE))
+    local new_y = math.max(0, math.min(_home.y, out_h - EDGE))
+    if new_x == _home.x and new_y == _home.y then
+        _rescued = nil
+    else
+        _rescued = { x = new_x, y = new_y }
+        if not quiet and not _rescue_told and type(InfoNote) == "function" then
+            _rescue_told = true
+            InfoNote("SnD: the window's position (", tostring(_home.x), ",", tostring(_home.y),
+                     ") is outside the ", tostring(out_w), "x", tostring(out_h),
+                     " output area, so it is shown at the edge. Drag it to keep a new place.")
+        end
+    end
+
+    if new_x ~= x or new_y ~= y then
+        windowinfo.window_left, windowinfo.window_top = new_x, new_y
+        WindowPosition(win, new_x, new_y, windowinfo.window_mode, windowinfo.window_flags)
+    end
 end
 
 function xg_destroy_window()
     if WindowInfo(win, 1) then WindowDelete(win) end
+    -- movewindow keeps this table, and later saves write from it. Give it back
+    -- the player's position if the window was only nudged into view.
+    if _rescued and windowinfo and windowinfo.window_left == _rescued.x
+    and windowinfo.window_top == _rescued.y then
+        windowinfo.window_left, windowinfo.window_top = _home.x, _home.y
+    end
+    _rescued = nil
     -- Clear the movewindow handle too.  Leaving it set is what made the cheap
     -- `if not windowinfo` guards pass against a window that no longer exists;
     -- xg_create_window reinstalls it, and nothing reads it in between.
     windowinfo = nil
     if type(sp_destroy) == "function" then sp_destroy() end
+    if type(hp_destroy) == "function" then hp_destroy() end
 end
 
 -- ─── CREATE / INIT ───────────────────────────────────────────────────────────
@@ -1908,13 +2887,23 @@ function xg_create_window()
     _screen_w = tonumber(GetInfo(281)) or 1920
     _screen_h = tonumber(GetInfo(280)) or 1080
     local dpi_h = (type(GetDeviceCaps) == "function") and GetDeviceCaps(88) or nil
-    _scale    = compute_scale(_screen_w, dpi_h)
+    -- Font scale follows the monitor (GetSystemMetrics 0 and 1: its width and
+    -- height in pixels), not the size of MUSHclient's output area.
+    local mon_w, mon_h
+    if type(GetSystemMetrics) == "function" then
+        mon_w, mon_h = GetSystemMetrics(0), GetSystemMetrics(1)
+    end
+    if not (tonumber(mon_w) and mon_w > 0 and tonumber(mon_h) and mon_h > 0) then
+        mon_w, mon_h = _screen_w, nil
+    end
+    _scale    = compute_scale(mon_w, dpi_h, mon_h)
 
     local saved_w   = tonumber(GetVariable("snd_win_width"))
     local saved_h   = tonumber(GetVariable("snd_win_height"))
     local saved_min = tonumber(GetVariable("snd_win_min_h"))
-    _width        = saved_w or math.max(MIN_W, math.floor(_screen_w * 0.28))
-    _height       = saved_h or DEFAULT_H
+    -- A damaged state file must not leave a window nobody can grab.
+    _width        = math.max(MIN_W, saved_w or math.floor(_screen_w * 0.28))
+    _height       = math.max(MIN_H, saved_h or DEFAULT_H)
     _min_expand_h = saved_min or DEFAULT_H
     -- _height above may itself be the collapsed height (that is what was
     -- saved) -- restoring _collapsed alongside it is what makes 'xset win
@@ -1929,6 +2918,8 @@ function xg_create_window()
     local font_bold   = snd_get_setting("window_font_bold",   "off") == "on"
     local font_italic = snd_get_setting("window_font_italic", "off") == "on"
 
+    adopt_legacy_window_position()
+
     windowinfo = movewindow.install(
         win,
         miniwin.pos_top_right,
@@ -1939,40 +2930,10 @@ function xg_create_window()
         { x = DEFAULT_X, y = DEFAULT_Y }
     )
 
-    -- Drag the window back on-screen if its saved position is no longer on it.
-    --
-    -- movewindow restores an absolute position saved from a previous session,
-    -- and nothing checked it against the current desktop. A resolution change
-    -- while the client is running -- a monitor sleeping and waking, a laptop
-    -- undocking, a remote session resizing -- can leave those coordinates
-    -- outside the visible area, and the window is then invisible while very
-    -- much existing. The help has always named this ("if the window disappears
-    -- off-screen"), and offered 'xset winreset' as the cure, but nothing made
-    -- the cure reliable: recreating the window restores the same saved
-    -- coordinates.
-    --
-    -- A sliver is enough to count as visible, since a deliberately
-    -- part-offscreen window is a legitimate choice; only a window with nothing
-    -- left to grab is moved.
-    if windowinfo then
-        local EDGE = 40                       -- must remain grabbable
-        local left = tonumber(windowinfo.window_left) or 0
-        local top  = tonumber(windowinfo.window_top)  or 0
-        local off  = left > (_screen_w - EDGE)
-                  or top  > (_screen_h - EDGE)
-                  or left < (EDGE - _width)
-                  or top  < 0
-        if off then
-            windowinfo.window_left = DEFAULT_X
-            windowinfo.window_top  = DEFAULT_Y
-            if type(InfoNote) == "function" then
-                InfoNote("SnD: the window was off-screen (saved position ",
-                         tostring(left), ",", tostring(top),
-                         " on a ", tostring(_screen_w), "x", tostring(_screen_h),
-                         " desktop) -- moved it back.")
-            end
-        end
-    end
+    -- The saved position is used as it is. Whether it is in view is checked
+    -- later (see xg_check_window_position): the output area may not have its
+    -- final size yet.
+    _home, _rescued, _rescue_told = nil, nil, nil
 
     WindowCreate(
         win,
@@ -1985,7 +2946,7 @@ function xg_create_window()
         0x000000
     )
 
-    WindowFont(win, FONT_ID, font_name, font_size, font_bold, font_italic, false, false, 0)
+    apply_fonts(font_name, font_size, font_bold, font_italic)
 
     if _scrollbar then
         _scrollbar:unInit()
@@ -1994,4 +2955,9 @@ function xg_create_window()
 
     WindowShow(win, snd_get_setting("xgui_window_onoff", "on") == "on")
     xg_draw_window()
+    -- Now (quietly) so 'xset winreset' acts at once, and again after the
+    -- output area has had time to reach its size.
+    xg_check_window_position(true)
+    DoAfterSpecial(5, 'if xg_check_window_position then xg_check_window_position() end',
+                   sendto and sendto.script or 12)
 end

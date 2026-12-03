@@ -215,6 +215,7 @@ local function create_mob_tags_table(db)
             levelok       INTEGER NOT NULL DEFAULT 0,
             difficulty    INTEGER NOT NULL DEFAULT 0,
             priority_room INTEGER,
+            unique_mob    INTEGER NOT NULL DEFAULT 0,
             UNIQUE(mob, zone)
         )
     ]]), "create mob_tags")
@@ -382,9 +383,14 @@ local function migration_step1_characters(db)
 end
 
 -- Step 2: Create all tables (idempotent — uses IF NOT EXISTS).
--- Also adds any columns that were introduced after the initial v7 stamp so that
--- databases created by older alpha builds are brought forward without a full
--- drop-and-recreate.
+-- Also adds columns missing from older (pre-v7) databases.
+--
+-- This only runs while user_version < SCHEMA_VERSION: migrate_database()
+-- returns early otherwise. A NEW column or table therefore needs a
+-- SCHEMA_VERSION bump, or existing v7 databases never get it. Before bumping,
+-- make every migration step safe to run again: steps 8 and 9 would restore
+-- deleted maze rooms and overwrite changed start rooms if the old plugin
+-- variables are still present.
 -- NOTE: create_indexes() is intentionally NOT called here. The history index
 -- references history.char_id, which may not exist yet on a v6 beta upgrade
 -- (step 6 adds it). Indexes are created as the final step instead.
@@ -406,6 +412,11 @@ local function migration_step2_create_tables(db)
     create_mob_keywords_table(db)
     create_mob_tags_table(db)
     -- Add columns to mob_tags when upgrading from older schema versions.
+    if not column_exists(db, "mob_tags", "unique_mob") then
+        dbcheck(db, db:exec(
+            "ALTER TABLE mob_tags ADD COLUMN unique_mob INTEGER NOT NULL DEFAULT 0"
+        ), "add mob_tags.unique_mob column")
+    end
     if not column_exists(db, "mob_tags", "express") then
         dbcheck(db, db:exec(
             "ALTER TABLE mob_tags ADD COLUMN express INTEGER NOT NULL DEFAULT 0"
@@ -725,6 +736,26 @@ end
 
 -- ─── MIGRATION ENTRY POINT ────────────────────────────────────────────────────
 
+-- Columns added since the last schema version. Raising SCHEMA_VERSION would
+-- rerun every step, which can restore deleted maze rooms and replace start
+-- rooms, so these are checked on each load instead.
+local function add_late_columns(db)
+    -- Outer Space (sohtwo): its start room is 30784 and level 201 players are
+    -- sent there. Only the stock values are replaced; a range or room the
+    -- player set is left alone.
+    dbcheck(db, db:exec(
+        "UPDATE areas SET start_room = 30784 WHERE key = 'sohtwo' AND start_room = 30752"
+    ), "sohtwo start room")
+    dbcheck(db, db:exec(
+        "UPDATE areas SET maxlvl = 201 WHERE key = 'sohtwo' AND maxlvl = 175"
+    ), "sohtwo level range")
+    if not column_exists(db, "mob_tags", "unique_mob") then
+        dbcheck(db, db:exec(
+            "ALTER TABLE mob_tags ADD COLUMN unique_mob INTEGER NOT NULL DEFAULT 0"
+        ), "add mob_tags.unique_mob column")
+    end
+end
+
 -- Run all migration steps in sequence.  Idempotent: safe to call multiple times.
 -- Handles all three starting states (see DESIGN.md §6):
 --   - Fresh (no DB)           : PRAGMA user_version = 0, no tables
@@ -740,7 +771,19 @@ function migrate_database()
     end
 
     if version >= SCHEMA_VERSION then
+        local added, why = pcall(add_late_columns, db)
         db_close(db)
+        if not added then ErrorNote("SnD: could not update the database: " .. tostring(why)) end
+        -- Once: put back built-in keywords an earlier migration lost. Ones the
+        -- player has are kept, and a keyword deleted later stays deleted.
+        if added and type(restore_default_keywords) == "function"
+        and type(snd_get_setting) == "function" and snd_get_setting("kw_defaults_rev", "") ~= "1" then
+            local n = restore_default_keywords()
+            if n then
+                snd_set_setting("kw_defaults_rev", "1", true)
+                if n > 0 then InfoNote("SnD: ", n, " built-in keyword(s) were missing and have been restored.") end
+            end
+        end
         return true  -- Already at target version; nothing to do.
     end
 
@@ -837,6 +880,10 @@ function init_plugin_after_load()
     -- 3. Fetch area data if the areas table is empty (fresh install).
     --    fetch_areas_if_empty() is defined in areas.lua (async; returns immediately).
     fetch_areas_if_empty()
+
+    -- 3b. Apply the one-time seed. Waits if areas.json is still on its way;
+    --     areas_json_received() calls it again.
+    if type(snd_ensure_seed_data) == "function" then snd_ensure_seed_data() end
 
     -- 4. Build the in-memory area name cross-reference.
     --    build_area_name_xref() is defined in areas.lua.

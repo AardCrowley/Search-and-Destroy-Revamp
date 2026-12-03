@@ -2,6 +2,15 @@
 -- Mob sightings, kills, tags (nowhere/nohunt/express), and room lookups.
 -- Depends on: constants.lua, util.lua, db.lua, areas.lua
 
+-- Sightings, kills and mob settings all reference areas(key).
+local function area_is_known(db, zone)
+    local known = false
+    for _ in db:nrows("SELECT 1 FROM areas WHERE key=" .. fixsql(zone)) do
+        known = true
+    end
+    return known
+end
+
 -- ─── MOB SIGHTINGS ────────────────────────────────────────────────────────────
 
 -- Record a list of mob names seen in the current room.
@@ -23,12 +32,15 @@ function write_mob_list_to_db(mob_list)
     end
 
     local db = db_open()
+    local skipped = false
     local ok, err = pcall(function()
+        -- Routine while a new area is still being indexed, so not an error.
+        if not area_is_known(db, zone) then skipped = true; return end
         execute_in_transaction(db, function(db)
             for _, mob in ipairs(mob_list) do
                 local mob_lc = mob:lower()
                 DebugNote(string.format("SnD: write_mob_list_to_db storing mob=|%s|", mob_lc))
-                db:exec(
+                dbcheck(db, db:exec(
                     "INSERT OR IGNORE INTO mob_sightings " ..
                     "(mob, room_name, roomid, zone, seen_count, last_seen) VALUES (" ..
                     fixsql(mob_lc) .. ", " ..
@@ -37,13 +49,13 @@ function write_mob_list_to_db(mob_list)
                     fixsql(zone) .. ", " ..
                     "0, " ..
                     tostring(os.time()) .. ")"
-                )
-                db:exec(
+                ), "sighting insert")
+                dbcheck(db, db:exec(
                     "UPDATE mob_sightings " ..
                     "SET seen_count = seen_count + 1, last_seen = " .. tostring(os.time()) ..
                     " WHERE mob = " .. fixsql(mob_lc) ..
                     " AND roomid = " .. rmid
-                )
+                ), "sighting update")
             end
         end)
     end)
@@ -52,6 +64,8 @@ function write_mob_list_to_db(mob_list)
 
     if not ok then
         ErrorNote("SnD: write_mob_list_to_db failed: " .. tostring(err))
+    elseif skipped then
+        DebugNote("SnD: sightings not stored, unknown area: " .. tostring(zone))
     else
         DebugNote("SnD: wrote " .. #mob_list .. " mob sighting(s) to DB")
     end
@@ -71,10 +85,12 @@ function record_target_killed(target)
     end
 
     local db = db_open()
+    local skipped = false
     local ok, err = pcall(function()
+        if not area_is_known(db, zone) then skipped = true; return end
         execute_in_transaction(db, function(db)
             local mob_lc = target.mob:lower()
-            db:exec(
+            dbcheck(db, db:exec(
                 "INSERT OR IGNORE INTO mob_kills " ..
                 "(mob, roomid, zone, kill_count, last_killed) VALUES (" ..
                 fixsql(mob_lc) .. ", " ..
@@ -82,13 +98,13 @@ function record_target_killed(target)
                 fixsql(zone) .. ", " ..
                 "0, " ..
                 tostring(os.time()) .. ")"
-            )
-            db:exec(
+            ), "kill insert")
+            dbcheck(db, db:exec(
                 "UPDATE mob_kills " ..
                 "SET kill_count = kill_count + 1, last_killed = " .. tostring(os.time()) ..
                 " WHERE mob = " .. fixsql(mob_lc) ..
                 " AND roomid = " .. rmid
-            )
+            ), "kill update")
         end)
     end)
 
@@ -96,6 +112,8 @@ function record_target_killed(target)
 
     if not ok then
         ErrorNote("SnD: record_target_killed failed: " .. tostring(err))
+    elseif skipped then
+        DebugNote("SnD: kill not stored, unknown area: " .. tostring(zone))
     else
         DebugNote("SnD: recorded kill for " .. target.mob .. " in room " .. rmid)
     end
@@ -194,7 +212,9 @@ function mob_duplicates_set(mob_name, arid, count, levels)
     db_close(db)
     if not ok then
         ErrorNote("SnD: mob_duplicates_set failed: " .. tostring(err))
+        return false
     end
+    return true
 end
 
 -- Guess the level of mob_name (in arid) given a CON_DETAILS entry.
@@ -226,19 +246,39 @@ end
 
 -- Ensure a mob_tags row exists for (mob, zone) with all defaults.
 -- Uses INSERT OR IGNORE so it is safe to call unconditionally.
+-- Returns false, having told the player, when no row could be made: OR IGNORE
+-- does not ignore a foreign key failure, so for an unknown area nothing is
+-- inserted and every later UPDATE would "succeed" on no rows.
 local function ensure_mob_tag_row(db, mob, zone)
-    db:exec(
+    local code = db:exec(
         "INSERT OR IGNORE INTO mob_tags (mob, zone) VALUES (" ..
         fixsql(mob) .. ", " .. fixsql(zone) .. ")"
     )
+    if code == sqlite3.OK then return true end
+    if not area_is_known(db, zone) then
+        ErrorNote("SnD: nothing saved -- the area '" .. tostring(zone) ..
+                  "' is not in S&D's area list yet.")
+    else
+        ErrorNote("SnD: nothing saved: " .. tostring(db:errmsg()))
+    end
+    return false
 end
 
 -- ─── PUBLIC API ───────────────────────────────────────────────────────────────
 
 -- Returns true if the given mob in zone has the specified boolean flag set.
--- flag must be "nowhere", "nohunt", "noscan", or "express".
+-- flag must be one of BOOL_FLAGS. 'unique_mob' (UNIQUE is an SQL word) means
+-- no other mob has a similar name: a priority to spot, nothing more.
+local BOOL_FLAGS = { nowhere = true, nohunt = true, noscan = true, express = true,
+                     levelok = true, unique_mob = true }
+
+-- Brings the marks on the list being shown up to date.
+local function tags_changed()
+    if type(refresh_target_tag_marks) == "function" then refresh_target_tag_marks() end
+end
+
 function mob_has_tag(mob, zone, flag)
-    if flag ~= "nowhere" and flag ~= "nohunt" and flag ~= "noscan" and flag ~= "express" and flag ~= "levelok" then return false end
+    if not BOOL_FLAGS[flag] then return false end
     local db = db_open()
     local result = false
     for row in db:nrows(
@@ -252,15 +292,19 @@ function mob_has_tag(mob, zone, flag)
 end
 
 -- Toggle a boolean mob flag ("nowhere", "nohunt", "noscan", or "express") for mob in zone.
--- Returns the new flag value: true = now on, false = now off.
+-- Returns the new flag value: true = now on, false = now off,
+-- nil = nothing was saved (the player has been told).
 function mob_toggle_tag(mob, zone, flag)
-    if flag ~= "nowhere" and flag ~= "nohunt" and flag ~= "noscan" and flag ~= "express" and flag ~= "levelok" then
+    if not BOOL_FLAGS[flag] then
         ErrorNote("SnD: mob_toggle_tag: unknown flag '" .. tostring(flag) .. "'")
-        return false
+        return nil
     end
 
     local db = db_open()
-    ensure_mob_tag_row(db, mob, zone)
+    if not ensure_mob_tag_row(db, mob, zone) then
+        db_close(db)
+        return nil
+    end
 
     local current = 0
     for row in db:nrows(
@@ -277,19 +321,26 @@ function mob_toggle_tag(mob, zone, flag)
     ), "mob_toggle_tag: " .. flag)
 
     db_close(db)
-    if not ok then ErrorNote("SnD: mob_toggle_tag failed: " .. tostring(err)) end
+    if not ok then
+        ErrorNote("SnD: mob_toggle_tag failed: " .. tostring(err))
+        return nil
+    end
+    tags_changed()
     return new_val == 1
 end
 
 -- Set multiple boolean mob flags in one DB write.
 -- flags = { nowhere=bool, nohunt=bool, noscan=bool } (any subset).
 function mob_set_tags(mob, zone, flags)
-    local valid = { nowhere = true, nohunt = true, noscan = true, express = true, levelok = true }
     local db    = db_open()
-    ensure_mob_tag_row(db, mob, zone)
+    if not ensure_mob_tag_row(db, mob, zone) then
+        db_close(db)
+        return false
+    end
+    local saved = true
     local parts = {}
     for flag, val in pairs(flags) do
-        if valid[flag] then
+        if BOOL_FLAGS[flag] then
             parts[#parts + 1] = flag .. "=" .. (val and 1 or 0)
         end
     end
@@ -298,24 +349,33 @@ function mob_set_tags(mob, zone, flags)
             "UPDATE mob_tags SET " .. table.concat(parts, ", ") ..
             " WHERE mob=" .. fixsql(mob) .. " AND zone=" .. fixsql(zone)
         ), "mob_set_tags")
-        if not ok then ErrorNote("SnD: mob_set_tags failed: " .. tostring(err)) end
+        if not ok then
+            saved = false
+            ErrorNote("SnD: mob_set_tags failed: " .. tostring(err))
+        end
     end
     db_close(db)
+    if saved then tags_changed() end
+    return saved
 end
 
 -- Set or clear the priority room for a mob in a zone.
 -- Pass roomid=nil to clear (the next sightings/kills rank is used instead).
 function mob_set_priority_room(mob, zone, roomid)
     local db = db_open()
-    ensure_mob_tag_row(db, mob, zone)
+    if not ensure_mob_tag_row(db, mob, zone) then
+        db_close(db)
+        return false
+    end
 
     local rid_sql = roomid and tostring(math.floor(tonumber(roomid))) or "NULL"
     if not dbguard(db, db:exec(
         "UPDATE mob_tags SET priority_room=" .. rid_sql ..
         " WHERE mob=" .. fixsql(mob) .. " AND zone=" .. fixsql(zone)
-    ), "mob_set_priority_room") then return end
+    ), "mob_set_priority_room") then return false end
 
     db_close(db)
+    return true
 end
 
 -- Returns the priority room ID for a mob in a zone, or nil if none is set.
@@ -370,7 +430,10 @@ function mob_set_difficulty(mob, zone, value)
     end
 
     local db = db_open()
-    ensure_mob_tag_row(db, mob, zone)
+    if not ensure_mob_tag_row(db, mob, zone) then
+        db_close(db)
+        return false
+    end
     if not dbguard(db, db:exec(
         "UPDATE mob_tags SET difficulty=" .. n ..
         " WHERE mob=" .. fixsql(mob) .. " AND zone=" .. fixsql(zone)
@@ -402,8 +465,10 @@ function mob_clear_tags(mob, zone)
     if not dbguard(db, db:exec(
         "DELETE FROM mob_tags WHERE mob=" .. fixsql(mob) ..
         " AND zone=" .. fixsql(zone)
-    ), "mob_clear_tags") then return end
+    ), "mob_clear_tags") then return false end
     db_close(db)
+    tags_changed()
+    return true
 end
 
 -- Return all mob_tags rows for a zone that have at least one flag or priority set.
@@ -412,9 +477,9 @@ function mob_list_tags(zone)
     local rows = {}
     local db = db_open()
     for row in db:nrows(
-        "SELECT mob, nowhere, nohunt, noscan, express, levelok, difficulty, priority_room FROM mob_tags " ..
+        "SELECT mob, nowhere, nohunt, noscan, express, levelok, unique_mob, difficulty, priority_room FROM mob_tags " ..
         "WHERE zone=" .. fixsql(zone) ..
-        " AND (nowhere=1 OR nohunt=1 OR noscan=1 OR express=1 OR levelok=1" ..
+        " AND (nowhere=1 OR nohunt=1 OR noscan=1 OR express=1 OR levelok=1 OR unique_mob=1" ..
         "      OR difficulty > 0 OR priority_room IS NOT NULL) " ..
         "ORDER BY mob"
     ) do
@@ -425,6 +490,7 @@ function mob_list_tags(zone)
             noscan        = row.noscan == 1,
             express       = row.express == 1,
             levelok       = row.levelok == 1,
+            unique_mob    = row.unique_mob == 1,
             difficulty    = tonumber(row.difficulty) or 0,
             priority_room = row.priority_room,
         }

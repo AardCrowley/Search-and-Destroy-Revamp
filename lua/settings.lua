@@ -39,7 +39,7 @@ function snd_get_setting(name, default_value)
 
     -- Wrap in pcall: the settings table may not exist if migration has not yet
     -- completed (or failed), in which case we fall through to default_value.
-    pcall(function()
+    local read_ok = pcall(function()
         -- Try per-character setting first.
         if char_id then
             for row in db:nrows(
@@ -71,7 +71,9 @@ function snd_get_setting(name, default_value)
     end
 
     -- Not in DB: cache the absence so subsequent calls skip the DB entirely.
-    _settings_cache[name] = false
+    -- Only after a read that worked, or one bad read would pin the default
+    -- for the rest of the session.
+    if read_ok then _settings_cache[name] = false end
     return default_value
 end
 
@@ -92,7 +94,7 @@ function snd_set_setting(name, value, is_global)
     local char_id_sql = char_id and tostring(char_id) or "NULL"
 
     -- pcall so that a missing settings table (migration incomplete) doesn't crash.
-    pcall(function()
+    local function write()
         if is_global then
             -- SQLite UNIQUE treats NULLs as distinct, so INSERT OR REPLACE does NOT
             -- replace an existing (NULL, name) row — it silently inserts a duplicate.
@@ -110,11 +112,32 @@ function snd_set_setting(name, value, is_global)
                 char_id_sql .. ", " .. fixsql(name) .. ", " .. fixsql(tostring(value)) .. ")"
             ), "snd_set_setting: " .. tostring(name))
         end
-    end)
+    end
+    -- One transaction, so a failed INSERT cannot leave the DELETE behind.
+    local ok, err = pcall(execute_in_transaction, db, write)
 
     db_close(db)
 
+    -- Before migration there is no table yet, which is expected.
+    if not ok and not tostring(err):find("no such table", 1, true) then
+        ErrorNote("SnD: could not save the setting '" .. tostring(name) ..
+                  "': " .. tostring(err))
+    end
+
     -- Invalidate the cache so the next read reflects the new value.
+    _settings_cache[name] = nil
+end
+
+-- A setting about the install itself, shared by every character. Per-character
+-- rows left by an earlier version are removed, since they would take
+-- precedence over the shared one on read.
+function snd_set_install_setting(name, value)
+    snd_set_setting(name, value, true)
+    local db = db_open()
+    pcall(function()
+        db:exec("DELETE FROM settings WHERE char_id IS NOT NULL AND name=" .. fixsql(name))
+    end)
+    db_close(db)
     _settings_cache[name] = nil
 end
 

@@ -84,7 +84,9 @@ local function db_get_keyword(zone, mob_name)
             "WHERE char_id IS NULL " ..
             " AND zone = "     .. fixsql(zone) ..
             " AND mob_name = " .. fixsql(mob_name) ..
-            " LIMIT 1"
+            -- Older saves added a row each time instead of replacing it
+            -- (see db_save_keyword), so the newest is the one that counts.
+            " ORDER BY rowid DESC LIMIT 1"
         ) do kw = row.keyword end
     end
 
@@ -96,12 +98,23 @@ local function db_save_keyword(zone, mob_name, keyword, is_global)
     local cid_sql = is_global and "NULL" or tostring(get_current_char_id() or "NULL")
     local db = db_open()
     local ok, err = pcall(function()
-        dbcheck(db, db:exec(
-            "INSERT OR REPLACE INTO mob_keywords (char_id, zone, mob_name, keyword) " ..
-            "VALUES (" ..
-            cid_sql .. ", " .. fixsql(zone) .. ", " ..
-            fixsql(mob_name) .. ", " .. fixsql(keyword) .. ")"
-        ), "db_save_keyword")
+        execute_in_transaction(db, function(db)
+            -- SQLite treats NULLs as distinct under UNIQUE, so OR REPLACE
+            -- never replaces a global (char_id NULL) row. Clear it by hand.
+            if cid_sql == "NULL" then
+                dbcheck(db, db:exec(
+                    "DELETE FROM mob_keywords WHERE char_id IS NULL" ..
+                    " AND zone = "     .. fixsql(zone) ..
+                    " AND mob_name = " .. fixsql(mob_name)
+                ), "db_save_keyword: clear")
+            end
+            dbcheck(db, db:exec(
+                "INSERT OR REPLACE INTO mob_keywords (char_id, zone, mob_name, keyword) " ..
+                "VALUES (" ..
+                cid_sql .. ", " .. fixsql(zone) .. ", " ..
+                fixsql(mob_name) .. ", " .. fixsql(keyword) .. ")"
+            ), "db_save_keyword")
+        end)
     end)
     db_close(db)
     if not ok then
@@ -125,7 +138,8 @@ end
 -- Truncate a word to at most max_len characters.
 local function _gmkw_trunc(word, max_len)
     if #word <= max_len then return word end
-    return string.sub(word, 1, max_len)
+    -- Cutting can leave 'master-': drop what now ends the word.
+    return (string.sub(word, 1, max_len):gsub("[-']+$", ""))
 end
 
 -- ─── PUBLIC: gmkw / gmkw_algorithm ─────────────────────────────────────────────
@@ -145,9 +159,9 @@ end
 --   d. Apply area filter if present.
 --   e. Re-tokenise the filtered string (area filter may have changed the word set).
 --   f. For 1-2 remaining words: use all of them.
---      For 3+ remaining words: score each (proper nouns first, then by length);
---      pick the top-2 highest-scoring, preserving original order.
---   g. Truncate each chosen word to at most 7 characters.
+--      For 3+ remaining words: the last, plus the best of the others (proper
+--      nouns first, then by length).
+--   g. Truncate each chosen word to at most 7 characters, unless hyphenated.
 --
 -- This is deterministic: the same input always produces the same output.
 -- The DB exception system handles mobs where the algorithm produces wrong results.
@@ -159,7 +173,8 @@ end
 -- pass can ask "what would the algorithm produce for this name today" without
 -- getting a stored row handed back instead -- which is exactly what gmkw()
 -- is for the rest of the plugin, and exactly what a repair pass must not get.
-function gmkw_algorithm(s, zone)
+-- old_hyphens: reproduce the earlier bug, for fix_hyphenated_keywords only.
+function gmkw_algorithm(s, zone, old_hyphens)
     if not s or s == "" then return "" end
     zone = zone or ""
 
@@ -183,6 +198,7 @@ function gmkw_algorithm(s, zone)
         w = string.gsub(w, "[,%.!%?;:%%]+$",   "")  -- trailing punctuation
         w = string.gsub(w, "^[%(%)%[%]\"\']+", "")  -- leading brackets/quotes
         w = string.gsub(w, "'s$",              "")  -- possessives
+        if old_hyphens then w = string.gsub(w, "%-", " ") end
         -- Hyphens are kept intact: Aardwolf treats them as significant
         -- characters in keywords (e.g. "yama-uba", "will-o-wisp") the same
         -- way it treats apostrophes, so splitting on '-' can produce a
@@ -233,26 +249,33 @@ function gmkw_algorithm(s, zone)
     local chosen
     if #final <= 2 then
         chosen = final
-    else
+    elseif old_hyphens then
+        -- As the old code chose: the top two by score, later words winning ties.
         local i1, i2 = 1, 2
         local s1 = _gmkw_score(final[1].word, final[1].proper)
         local sc2 = _gmkw_score(final[2].word, final[2].proper)
-        -- Ensure i1 holds the highest scorer; >= so later words win ties.
         if sc2 >= s1 then i1, i2, s1, sc2 = 2, 1, sc2, s1 end
-
         for k = 3, #final do
             local sc = _gmkw_score(final[k].word, final[k].proper)
-            if sc >= s1 then        -- >= so later words win ties for top slot
+            if sc >= s1 then
                 i2, sc2 = i1, s1
                 i1, s1  = k, sc
-            elseif sc >= sc2 then   -- >= so later words win ties for second slot
+            elseif sc >= sc2 then
                 i2, sc2 = k, sc
             end
         end
-
-        -- Re-sort the two chosen indices to preserve original token order.
-        local lo, hi = math.min(i1, i2), math.max(i1, i2)
-        chosen = {final[lo], final[hi]}
+        chosen = {final[math.min(i1, i2)], final[math.max(i1, i2)]}
+    else
+        -- The last word is what the mob is ('toad', 'owl'), so it always
+        -- stays. The best of the others goes before it.
+        local best, best_score = 1, _gmkw_score(final[1].word, final[1].proper)
+        for k = 2, #final - 1 do
+            local sc = _gmkw_score(final[k].word, final[k].proper)
+            if sc >= best_score then    -- >= so later words win ties
+                best, best_score = k, sc
+            end
+        end
+        chosen = {final[best], final[#final]}
     end
 
     -- 8. Truncate to at most 7 characters per word.
@@ -261,7 +284,9 @@ function gmkw_algorithm(s, zone)
     --    cases where a prefix is ambiguous or the game uses a nonsense keyword.
     local parts = {}
     for _, t in ipairs(chosen) do
-        parts[#parts + 1] = _gmkw_trunc(t.word, 7)
+        -- A hyphenated word cut part way ('apple-c') is no word at all.
+        parts[#parts + 1] = (not old_hyphens and t.word:find("-", 1, true))
+            and t.word or _gmkw_trunc(t.word, 7)
     end
 
     return table.concat(parts, " ")
@@ -322,7 +347,18 @@ function fix_hyphenated_keywords()
         if _has_hyphen_or_apostrophe(row.mob_name) then
             examined = examined + 1
             local fresh = gmkw_algorithm(row.mob_name, row.zone)
+            -- Only a keyword the old bug itself would have made. Rebuilt by
+            -- running the old step (hyphen to space inside each word), since
+            -- anything else was chosen by someone. Only the elemental area
+            -- filter also dropped apostrophes.
+            local old = gmkw_algorithm(row.mob_name, row.zone, true)
+            local fossils = { [old] = true }
+            if row.zone == "elemental" then
+                fossils[(old:gsub("'", ""))]   = true
+                fossils[(fresh:gsub("'", ""))] = true
+            end
             if fresh ~= row.keyword
+            and fossils[row.keyword]
             and fresh ~= ""
             and _has_hyphen_or_apostrophe(fresh)
             and not _has_hyphen_or_apostrophe(row.keyword) then
@@ -466,6 +502,212 @@ function set_current_mob_keyword(keyword)
     end
 end
 
+-- ─── BUILT-IN KEYWORDS ──────────────────────────────────────────────────────
+-- The same list the first install seeds (lua/seed_data.lua, which removes
+-- itself), kept here so it can be put back.
+SND_KEYWORD_DEFAULTS = {
+    ["aardington"] = { ["a very large portrait"]              = "large port" },
+    ["alehouse"]   = {
+        ["a dancing male patron"]                             = "dancing male",
+        ["a dancing female patron"]                           = "dancing female",
+    },
+    ["anthrox"]    = {
+        ["the little white rabbit"]                           = "rabb",
+        ["the bee"]                                           = "worker bee",
+        ["an escaped creature"]                               = "prisoner creature",
+        ['a "business" man']                                  = "business man",
+    },
+    ["ddoom"]      = {
+        ["a dangerous scorpion"]                              = "scorp",
+        ["Lwji, the Sunrise great warrior"]                   = "lwji",
+        ["Taji, the Sunset leader"]                           = "taji lead",
+        ["Taji's personal advisor"]                           = "pers advi",
+        ["Tjac, the Sunrise leader"]                          = "tjac lead",
+        ["Tjac's personal advisor"]                           = "sunr advis",
+        ["Yki, the great Sunset warrior"]                     = "yki",
+    },
+    ["deneria"]    = { ["High Priest of Miad'Bir"]            = "high miad" },
+    ["desert"]     = { ["a village citizen"]                  = "citi" },
+    ["fields"]     = { ["a mutated goat"]                     = "goat" },
+    ["fortress"]   = {
+        ["a grizzled goblin dressed in skins"]                = "grizz gobl",
+        ["Blood Silk, Collector of souls, Queen of the spiders"] = "silk queen",
+    },
+    ["hell"]       = {
+        ["a scrumptious chicken pot pie"]                     = "chicken pot pie",
+        ["a yummy vegetable pot pie"]                         = "vegetable pot pie",
+        ["a yummy beef pot pie"]                              = "beef pot pie",
+    },
+    ["illoria"]    = { ["the King and Queen's Guard"]         = "pers guard" },
+    ["landofoz"]   = { ["one of Dorothy's uncles"]            = "doroth uncle" },
+    ["laym"]       = { ["an elite guard of the church"]       = "elit guar" },
+    ["livingmine"] = {
+        ["a member of the 'Cal tribe"]                        = "memb cal",
+        ["a member of the 'Sorr tribe"]                       = "memb sorr",
+        ["a member of the 'Tai tribe"]                        = "memb tai",
+        ["Dak'tai's shaman"]                                  = "dakt shama",
+        ["the 'Tai chieftain"]                                = "tai chief",
+    },
+    ["longnight"]  = { ["Mr. Roberge"]                        = "car rober" },
+    ["losttime"]   = {
+        ["T-Rex"]                                             = "T-rex",
+        ["Great White Shark"]                                 = "white shark",
+    },
+    ["manor"]      = {
+        ["Aremata-Popua"]                                     = "aremata-pop",
+        ["Aremata-Rorua"]                                     = "aremata-ror",
+    },
+    ["masq"]       = {
+        ["a gentleman on the way to the ball"]                = "gentl",
+        ["a very attractive woman"]                           = "attr woman",
+    },
+    ["necro"]      = { ["the head necromancer's assistant"]   = "old mage assist" },
+    ["northstar"]  = {
+        ["a Blood Ring elite warrior"]                        = "elit warr",
+        ["Daryoon, a priest of nature"]                       = "dary pries",
+        ["Tristam, the Prince of the Orcs"]                   = "trist orc",
+    },
+    ["sanctity"]   = { ["a half-converted human"]             = "human" },
+    ["siege"]      = {
+        ["a kobold eating lunch"]                             = "kobold eating",
+        ["a large mole"]                                      = "mole",
+        ["a very large firefly"]                              = "larg firef",
+        ["the fattest kobold ever"]                           = "fat kobold",
+        ["an oddly tall and clean kobold"]                    = "tall kobold",
+    },
+    ["snuckles"]   = {
+        ["the snuckle"]                                       = "male snuckle",
+        ["Sarah, the grieving snuckle"]                       = "sarah griev",
+    },
+    ["sohtwo"]     = {
+        ["An evil form of Sagen"]     = "notcarlsagen",
+        ["Angelic Demonspawn"]        = "angelic",
+        ["Bubbly Obyron"]             = "fuzzybunny",
+        ["Chatbot Kelaire"]           = "chatbot",
+        ["Dejected Broud"]            = "dejected",
+        ["Disagreeable Rumour"]       = "obstinate",
+        ["Disoriented Dadrake"]       = "letsturnlefthere",
+        ["Evil Aaeron"]               = "shinythings",
+        ["Evil Althalus"]             = "homeskillet",
+        ["Evil Belmont"]              = "bridgetroll",
+        ["Evil Domain"]               = "66",
+        ["Evil Euphonix"]             = "ragbrai",
+        ["Evil Ghaan"]                = "longghaan",
+        ["Evil Halo"]                 = "jackandcoke",
+        ["Evil Ikyu"]                 = "ickypoo",
+        ["Evil Justme"]               = "helperisme",
+        ["Evil Kharpern"]             = "kittyimm",
+        ["Evil KlauWaard"]            = "tricksy",
+        ["Evil Kt"]                   = "ktkat",
+        ["Evil Lasher"]               = "thearchitect",
+        ["Evil Madcatz"]              = "mathizard",
+        ["Evil Maerchyng"]            = "maerchyng",
+        ["Evil Morrigu"]              = "morrigu",
+        ["Evil OrcWarrior"]           = "sheepshagger",
+        ["Evil Pane"]                 = "painintheneck",
+        ["Evil Plaideleon"]           = "crazycanadian",
+        ["Evil Rekhart"]              = "hartsawreck",
+        ["Evil Sarlock"]              = "l33td00d",
+        ["Evil Tela"]                 = "telllllllla",
+        ["Evil Timeghost"]            = "floppyimm",
+        ["Evil Tymme"]                = "hourglass",
+        ["Evil Vladia"]               = "sexyvamp",
+        ["Evil Whitdjinn"]            = "thundercat",
+        ["Evil Windjammer"]           = "justsomeimm",
+        ["Evil Wolfe"]                = "likeobybutbritish",
+        ["Evil Xyzzy"]                = "weirdcode",
+        ["Good Aerianne"]             = "pointyears",
+        ["Good Cadaver"]              = "newbiehater",
+        ["Good Delight"]              = "turkishdelight",
+        ["Good Dirtworm"]             = "wormy",
+        ["Good Eclaboussure"]         = "dropbearimm",
+        ["Good Filt"]                 = "plainolefilt",
+        ["Good Glimmer"]              = "betterhalfofclaire",
+        ["Good Kinson"]               = "upgradeboy",
+        ["Good Lumina"]               = "thievesrus",
+        ["Good Oladon"]               = "spellingbee",
+        ["Good Rhuli"]                = "rulistheworld",
+        ["Good Sausage"]              = "fatbreakfast",
+        ["Good Sirene"]               = "warriorprincess",
+        ["Good Takihisis"]            = "dragonlady",
+        ["Good Terrill"]              = "askcitron",
+        ["Good Tripitaka"]            = "laketripitaka",
+        ["Good Tyanon"]               = "tieoneon",
+        ["Good Valkur"]               = "demonlord",
+        ["Good Vilgan"]               = "unabridged",
+        ["Good Xantcha"]              = "pokerimm",
+        ["Good Zane"]                 = "inzanity",
+        ["Goodie Goodie Jaenelle"]    = "goodie",
+        ["Impatient Styliann"]        = "willyouhurryup",
+        ["Kinda-Sorta Good Whisper"]  = "kinda",
+        ["Master Shen"]               = "master",
+        ["Mathematical Mordist"]      = "complex",
+        ["Nascaard Rezit"]            = "nascaard",
+        ["Pandemonium Penthesilea"]   = "pandemonium",
+        ["Record Holding Guinness"]   = "cantwriteatall",
+        ["Singing Paramore"]          = "failedmusician",
+        ["Sith Lord Neeper"]          = "sith",
+        ["Smurfy Laren"]              = "lovethemsmurfs",
+        ["Sober Citron"]              = "sober",
+        ["Socialite Arthon"]          = "airhead",
+        ["Straight Dreamfyre"]        = "straight",
+        ["The cool version of Xeno"]  = "onex",
+        ["The Pancake Flat"]          = "pancake",
+        ["Tjopping Quadrapus"]        = "tjopping",
+        ["Unhelpful Claire"]          = "cookies",
+        ["Unremarkable Korridel"]     = "unremarkable",
+        ["Unrestrained Elvandar"]     = "omgsheneverstopstalking",
+        ["Warsnail Anaristos"]        = "warsnail",
+        ["Cuddlebear Koala"]          = "cuddlebear",
+        ["(Helper) Fenix"]            = "helper",
+    },
+    ["stone"]      = { ["a Citadel of Stone Cityguard"]       = "cit guar" },
+    ["talsa"]      = { ["a dwarven mercenary"]                = "dwar merc" },
+    ["wooble"]     = { ["the Sea Snake Master-at-Arms"]       = "snake mast" },
+    ["yarr"]       = {
+        ["a pirate sorting the treasure"]                     = "pirat sort",
+        ["a pirate stealing some treasure"]                   = "pirat steal",
+    },
+    ["zoo"]        = { ["a black-footed pine marten"]         = "pine marte" },
+}
+
+-- Adds the built-in keywords that are missing. Never changes one you have.
+-- Returns how many were added, or nil.
+function restore_default_keywords()
+    local db = db_open()
+    local added = 0
+    local ok, err = pcall(function()
+        execute_in_transaction(db, function(db)
+            for zone, mobs in pairs(SND_KEYWORD_DEFAULTS) do
+                for mob_name, kw in pairs(mobs) do
+                    dbcheck(db, db:exec(
+                        "INSERT INTO mob_keywords (char_id, zone, mob_name, keyword) " ..
+                        "SELECT NULL, " .. fixsql(zone) .. ", " .. fixsql(mob_name) ..
+                        ", " .. fixsql(kw) .. " WHERE NOT EXISTS (" ..
+                        "SELECT 1 FROM mob_keywords WHERE char_id IS NULL AND zone=" ..
+                        fixsql(zone) .. " AND mob_name=" .. fixsql(mob_name) ..
+                        ") AND EXISTS (SELECT 1 FROM areas WHERE key=" .. fixsql(zone) .. ")"
+                    ), "restore keywords")
+                    added = added + db:changes()
+                end
+            end
+        end)
+    end)
+    db_close(db)
+    if not ok then
+        ErrorNote("SnD: could not restore keywords: " .. tostring(err))
+        return nil
+    end
+    return added
+end
+
+function xset_kw_restore()
+    local added = restore_default_keywords()
+    if added then
+        InfoNote("SnD: ", added, " built-in keyword(s) restored. Ones you already had are unchanged.")
+    end
+end
+
 -- ─── LISTING ─────────────────────────────────────────────────────────────────
 
 -- Every keyword override that applies to this character: the global ones the
@@ -491,12 +733,14 @@ function keyword_list(area_filter)
             "SELECT zone, mob_name, keyword, char_id FROM mob_keywords " ..
             "WHERE (char_id IS NULL" ..
             (cid and (" OR char_id = " .. cid) or "") .. ")" .. where ..
-            " ORDER BY zone, mob_name"
+            -- By rowid last, so that of any duplicates the newest is kept.
+            " ORDER BY zone, mob_name, rowid"
         ) do
-            local key = tostring(row.zone) .. "\0" .. tostring(row.mob_name)
+            -- mob_name is NOCASE in the table, so the key has to be too.
+            local key = tostring(row.zone) .. "\0" .. tostring(row.mob_name):lower()
             if row.char_id == nil then
+                if not globals[key] then n_global = n_global + 1 end
                 globals[key] = row
-                n_global = n_global + 1
             else
                 mine[key] = row
                 n_char = n_char + 1

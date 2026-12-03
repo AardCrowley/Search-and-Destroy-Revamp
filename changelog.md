@@ -1,3 +1,174 @@
+# v6.0.7
+
+## New
+
+- **`mstep` says what it learned and where it is going.** Each `mstep` move now
+  reports the two rooms it linked and how many of the room's exits are linked
+  (`Fog A (10) -n-> Fog B (11). 1 of 3 exits of Fog A linked.`). S&D stores how
+  many exits each maze room has; once a room leads to that many different rooms
+  all its exits are linked, and `mstep` walks through it to the nearest room
+  that still has exits to learn. When every room it can reach is fully linked it
+  says so as soon as the move that links the last exit arrives, and `mstep`
+  then stops until the area repops.
+  An area can repop while you are elsewhere, so if a move along a remembered
+  direction lands in a different room than before, S&D takes that as a repop:
+  it forgets all the directions, keeps the room-to-room connections, and says so.
+- **Check after each kill is optional.** `xset killcheck on|off` (also
+  "Check After Each Kill" in the settings window) decides whether S&D sends
+  `campaign check` / `gquest check` after every kill. On by default, as before.
+  Off sends nothing; type `cp check` / `gq check` or click `ref` when you want
+  one.
+- **Maze guidance.** In an Aardwolf maze a room always leads to the same
+  rooms; only which direction goes where changes when the area repops. S&D now
+  learns that as you walk: each single step out of a maze room is saved as a
+  connection, and its direction is remembered until the area repops. When the
+  mapper has no path to a target but the learned connections show a way
+  through a maze, S&D runs you to the maze, tells you the next room at each
+  step, and carries on to the target once you are out. `mstep` moves you one
+  room (the known direction, or one not yet tried) -- S&D never walks a maze by
+  itself. `mstop` ends the guidance, `xset maze guide on|off` switches it,
+  `xset maze links` shows what has been learned, `xset maze forget` drops an
+  area's connections, and `xset maze export` / `xset maze import` save them to
+  a text file and add them from one, so connections can be shared. A move that cannot be told apart from another
+  (typed ahead, fleeing, recalling, a speedwalk...) teaches nothing.
+
+- **A statistics window and statistics tiles.** The quest tab, and the campaign
+  and global quest tabs while nothing is under way, now show **Last**, **Today**
+  and **Since** sections as tiles, each under a rule and rolled up or down by
+  clicking its name. *Since* can be reset without deleting any history. The
+  bottom status bar is gone. `snd stats win` or `snd history win` (also the
+  **hist** button and the right-click menu) opens a window with the same tiles
+  for each tab, in full, even during a campaign or global quest. Without `win`
+  those commands print text as before. A **Main Window Statistics** group in
+  settings chooses which sections and which kinds of figure the main window
+  shows. Lucky and bonus QP and the quest target are now recorded for the quest
+  statistics.
+
+- **A settings star.** A `*` at the left end of the window's title bar opens the
+  settings window, instead of right-clicking for the menu.
+
+- **Command buttons.** The old button row is back under the title bar: `xcp`,
+  `go`, `kk`, `nx`, `qs`, `qw`, `ht`, `ref` and `hist`, each with a
+  left-click and a right-click action (hover for what they do). `xset buttons
+  off` or **Command Buttons** in settings hides them.
+
+- **Global quest options.** `xset gqnearest` sends `xcp` to the closest room a
+  mob has been recorded in. `xset gqdead` lets `xcp` go after a mob the game
+  lists as dead: it runs `where` once, flags the mob `[repop]` if it is not
+  there, and asks again when the area repops while you stand in it. A mob a
+  `gq check` shows dead is also tagged `[repop]`: out of its area, the next
+  tick lists it alive again; in it, the game's area repop message does. Areas
+  that take longer are marked with `xset area edit <key> longrepop on`.
+
+- **Tag markers and a unique tag.** `xset mob unique <mob>` (or the row menu)
+  marks a mob that no other is named like. The window and the printed list
+  show `UQ` beside it, and `NS`, `NW` and `NH` for noscan, nowhere and nohunt;
+  hover a row to read them. It is a cue only and does not change the route.
+
+- **Info bar.** A `NoExp` flag shows while the game's noexp is on, and the TNL
+  cutoff buttons (`-`, value, `+`, `Off`) are always shown, so the cutoff can be
+  changed at any point in a remort.
+
+- **Smaller additions.** `xset cpalias <word>` gives `cp check` your own short
+  command. `xset qwnotes on` prints a room's mapper note in full after `qw`.
+  `xset cols mob <25-75>` sets the mob name's share of the row. Every on/off
+  and cycling setting has a **help** link to its `xhelp` topic. Rows in the
+  window show the area beside a long room name. `xset kw restore` puts back
+  missing built-in keywords.
+
+- **Smarter area lookup for campaign and global quest mobs.** A target that fits
+  several areas is now one row, not one per area. S&D takes every area with a
+  room of exactly that name (or area of that name), looks for the mob itself in
+  them whatever the room, and ranks them: seen in a room of that name, then
+  kills, then sightings, then a keyword, then whether your level fits. With no
+  record anywhere every area stays possible. The best area is the row; the others
+  sit behind a **[+]** marker (click it to open the list) and in the printed list
+  as `also:` links. Click one to go there, or right-click it, or the row, and
+  choose **Not this area (never)** to strike it off that mob for good.
+  `xset mobarea strike|restore|list|use` does the same by command.
+
+## Changes
+
+- Dead room targets keep their room, so `xcp <number>` and clicking a row go
+  there whatever the last check said, and a successful `where` marks a gray mob
+  alive again.
+- Keyword guesses for long names always keep the last word (the noun), and a
+  hyphenated word is never cut part way.
+- Kills and re-checks no longer renumber the list: the order is kept unless a
+  new target appears or the routing settings change.
+- A finished quest returns the window to the campaign or global quest tab it
+  took over from.
+- The quest tab's tiles, the info bar and the settings window are restyled;
+  the Quest Cooldown color, which did nothing, is gone.
+
+## Bug Fixes
+
+- **Fixed: an extended global quest ending was not recognized**, leaving its
+  mobs listed afterwards, and a campaign ending re-printed the old global quest
+  list at every check.
+- **Fixed: the search after killing one of several of the same mob never ran if
+  you were still fighting a second later.** It now runs once you stand up.
+- **Fixed: `snd migrate confirm` could wipe the built-in keywords.** The Pwar
+  import now replaces keywords mob by mob and keeps the rest; `xset kw restore`
+  repairs an install that already lost them.
+- **Fixed: `snd migrate confirm` committed its deletes before reading its
+  sources**, so a mapper database under another name or a bad Pwar file wiped
+  mob data. It is now all-or-nothing, backs the database up first and keeps
+  kill counts.
+- **Fixed: the first-install seed never applied and the areas file never
+  downloaded**, so a new install had no keywords or area ranges.
+- **Fixed: a replaced global keyword was added again, so the oldest kept
+  winning.**
+- **Fixed: switching character left the previous one's settings and history
+  timings in memory.**
+- **Fixed: a downloaded plugin file replaced the old one unchecked.** It is now
+  installed only if complete, with the old file kept as a backup.
+- **Fixed: success reported after a write that failed** (mob flags, express,
+  maze, area delete, settings).
+- **Fixed: quick-where acting on stale state** -- an unanswered `where`
+  restarting minutes later, a hidden `stop` that could drop your own commands,
+  and names over 30 characters not matching.
+- **Fixed: gquest loading, kill matching and `xcp` during a list refresh.**
+  Kills are matched to the mob last damaged (global quest kills give no XP
+  line), an unmatched kill no longer guesses, and an `xcp` typed while the list
+  updates runs on the new list.
+- **Fixed: list rebuilds corrupting target state** -- old kill marks laid over a
+  fresh check, the shared campaign/area type, and the current target losing its
+  place when the list was re-sorted.
+- **Fixed: the campaign tab kept showing a level after its 168 hours ran out.**
+- **Fixed: Outer Space mobs showing as unknown or in the wrong half of the School
+  of Horror.** A campaign or global quest target that lives in Outer Space
+  (`sohtwo`) is now sent to `sohtwo`, not listed under both `soh` and `sohtwo`
+  with no route. The area's start room is 30784 and its level cap 201 (a range or
+  room you set yourself is kept).
+- **Fixed: lost built-in keywords come back once on upgrade.** An earlier migration
+  could drop the built-in keywords (Outer Space mobs among them). They are now
+  restored once, keeping every keyword you have, and a keyword you delete later
+  stays deleted. `xset kw restore` also no longer fails as a whole when one area
+  is missing from the database.
+- **Fixed: `mstep` stuck on "waiting for the last move to arrive".** `mstep`
+  no longer watches the commands you type or other plugins send. It knows the
+  room and the exit it chose, so it sends the move and learns where it led
+  whatever else is sent around it (only a fight or stun spoils that). The only
+  wait left is for its own move to arrive, for at most five seconds.
+- **Fixed: `cp reroll <n>` refusing with "Can't confirm slot".** The premonition
+  list pads slots 1-9 with a space, so only slots 10 and up were recorded. A
+  reroll also changes a slot, and the new list is now taken over, so the next
+  reroll translates against the campaign as it stands.
+- **Fixed: the window opening where MUSHclient could not show it.** A saved position
+  outside the output area (a smaller screen or window, or a damaged setting)
+  left the window unreachable, and MUSHclient could report it as out of bounds.
+  The window is now shown at the nearest edge without losing the position you
+  saved, and S&D says so once. A damaged saved size can no longer make a window
+  too small to grab, and the settings and statistics windows always open on
+  screen.
+- **Fixed: layout faults in the window** -- swapped red and blue in built-in
+  colors, a background hotspot taking row clicks, a rolled-up window painted
+  over, auto-expand overflowing, the wheel not reaching the last rows, and
+  the color picker preselecting the wrong color.
+- **Fixed: loading took seconds on a long history** (a quadratic query run on
+  every load).
+
 # v6.0.6
 
 ## Bug Fixes

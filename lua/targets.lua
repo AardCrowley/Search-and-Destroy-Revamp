@@ -61,6 +61,17 @@ last_cp_check       = 0
 -- "You have completed N campaign(s) today" lines.
 today_cp_total      = nil   -- all remorts combined
 today_cp_superhero  = nil   -- at this superhero tier only
+today_cp_seen       = nil   -- local date those were reported
+
+-- Records one of the game's counts. A count from an earlier day is dropped.
+function note_cp_today(name, value)
+    local day = os.date("%Y-%m-%d")
+    if today_cp_seen ~= day then
+        today_cp_total, today_cp_superhero, today_cp_seen = nil, nil, day
+    end
+    if name == "today_cp_total" then today_cp_total = value
+    else today_cp_superhero = value end
+end
 
 -- ─── COLOR HELPERS ────────────────────────────────────────────────────────────
 
@@ -222,6 +233,65 @@ local function attach_room_link_notes(list)
     end
 end
 
+-- ─── TAG MARKS ───────────────────────────────────────────────────────────────
+-- The short marks shown beside a tagged mob, in this order.
+local TAG_MARKS = {
+    { flag = "unique_mob", code = "UQ", text = "unique: no other mob has a similar name" },
+    { flag = "noscan",     code = "NS", text = "noscan: does not show in scan" },
+    { flag = "nowhere",    code = "NW", text = "nowhere: 'where' cannot find it" },
+    { flag = "nohunt",     code = "NH", text = "nohunt: cannot be hunted" },
+}
+
+-- Puts each entry's tags on it, with one query for the whole list, so drawing
+-- never has to open the database.
+function attach_tag_marks(list)
+    local arids, seen = {}, {}
+    for _, e in ipairs(list or {}) do
+        e.tags = nil
+        if e.arid and e.arid ~= "-1" and not seen[e.arid] then
+            seen[e.arid] = true
+            arids[#arids + 1] = fixsql(e.arid)
+        end
+    end
+    if #arids == 0 then return end
+    local tagged = {}
+    pcall(function()
+        local db = db_open()
+        for row in db:nrows(
+            "SELECT zone, mob, unique_mob, noscan, nowhere, nohunt FROM mob_tags" ..
+            " WHERE zone IN (" .. table.concat(arids, ",") .. ")" ..
+            " AND (unique_mob=1 OR noscan=1 OR nowhere=1 OR nohunt=1)"
+        ) do
+            tagged[tostring(row.zone) .. "\0" .. tostring(row.mob):lower()] = {
+                unique_mob = row.unique_mob == 1, noscan = row.noscan == 1,
+                nowhere = row.nowhere == 1, nohunt = row.nohunt == 1 }
+        end
+        db_close(db)
+    end)
+    for _, e in ipairs(list) do
+        e.tags = tagged[tostring(e.arid) .. "\0" .. tostring(e.mob):lower()]
+    end
+end
+
+-- The marks an entry carries: a list of TAG_MARKS rows.
+function target_tag_marks(entry)
+    local out = {}
+    if entry and entry.tags then
+        for _, m in ipairs(TAG_MARKS) do
+            if entry.tags[m.flag] then out[#out + 1] = m end
+        end
+    end
+    return out
+end
+
+-- After a tag changes: new marks on the same rows, in the same order.
+function refresh_target_tag_marks()
+    attach_tag_marks(main_target_list)
+    -- The window keeps a list per tab, and only one of them is this one.
+    if type(xg_attach_tag_marks) == "function" then xg_attach_tag_marks() end
+    if type(xg_draw_window) == "function" then xg_draw_window() end
+end
+
 -- Attach area difficulty ratings to target entries.
 -- Queries the areas table once for every distinct area key in the list, and
 -- stores the result in entry.difficulty for display in the miniwindow's
@@ -379,17 +449,71 @@ end
 -- every mob killed since the last real check.
 --
 -- Matched by (mob, arid), the same identity find_killed_target_by_last_mob
--- already uses to record a kill in the first place.
+-- already uses to record a kill in the first place. Each old row is handed to
+-- at most one new row, the one for the same room first: a mob can have several
+-- rows, and a kill on one of them must neither be lost nor spread to the rest.
+--
+-- Only for LOCAL rebuilds. A rebuild from a fresh check must not use this: the
+-- server's list is the correction for whatever was marked wrongly here.
+-- A row with other areas behind it is one target whichever area is showing: the
+-- area can change with a rebuild or a choice, so identity is the mob plus the
+-- whole set of areas.
+local function has_area(e, arid)
+    if e.arid == arid then return true end
+    for _, a in ipairs(e.alts or {}) do
+        if a.arid == arid then return true end
+    end
+    return false
+end
+
+local function area_set_key(e)
+    if not (e.alts and #e.alts > 0) then return tostring(e.arid) end
+    local ids = { tostring(e.arid) }
+    for _, a in ipairs(e.alts) do ids[#ids + 1] = tostring(a.arid) end
+    table.sort(ids)
+    return "*" .. table.concat(ids, ",")
+end
+
 local function carry_forward_kills(old_list, new_list)
     if not old_list or #old_list == 0 then return end
     local prior = {}
     for _, e in ipairs(old_list) do
-        local key = tostring(e.mob) .. "\0" .. tostring(e.arid)
-        prior[key] = { is_dead = e.is_dead, player_killed = e.player_killed, qty = e.qty }
+        local key = tostring(e.mob) .. "\0" .. area_set_key(e)
+        prior[key] = prior[key] or {}
+        table.insert(prior[key], e)
     end
+
+    local used, match = {}, {}
+    local function pair_up(same_room_only)
+        for _, e in ipairs(new_list) do
+            if not match[e] then
+                local key = tostring(e.mob) .. "\0" .. area_set_key(e)
+                for _, p in ipairs(prior[key] or {}) do
+                    if not used[p]
+                    and (not same_room_only or p.roomName == e.roomName) then
+                        used[p], match[e] = true, p
+                        break
+                    end
+                end
+            end
+        end
+    end
+    pair_up(true)
+    pair_up(false)
     for _, e in ipairs(new_list) do
-        local key = tostring(e.mob) .. "\0" .. tostring(e.arid)
-        local p = prior[key]
+        if not match[e] then
+            for _, p in ipairs(old_list) do
+                if not used[p] and p.mob == e.mob
+                and (has_area(p, e.arid) or has_area(e, p.arid)) then
+                    used[p], match[e] = true, p
+                    break
+                end
+            end
+        end
+    end
+
+    for _, e in ipairs(new_list) do
+        local p = match[e]
         if p then
             if p.is_dead == "yes" then
                 e.is_dead = "yes"
@@ -407,10 +531,199 @@ local function carry_forward_kills(old_list, new_list)
     end
 end
 
-function build_main_target_list(cp_or_gq, area_or_room)
+-- ─── GQUEST REPOPS ───────────────────────────────────────────────────────────
+-- A dead gquest mob in an area you are not in is normally back on the next
+-- tick. Areas that take longer
+-- are listed with 'xset area edit <key> longrepop on'.
+
+local LONG_REPOP_SETTING = "gq_longrepop_areas"
+
+local function long_repop_areas()
+    local set = {}
+    for key in tostring(snd_get_setting(LONG_REPOP_SETTING, "") or ""):gmatch("[^,]+") do
+        set[key] = true
+    end
+    return set
+end
+
+function gq_area_is_long_repop(arid)
+    return long_repop_areas()[tostring(arid):lower()] == true
+end
+
+function xset_area_edit_longrepop(name, line, wildcards)
+    local key = tostring(wildcards.key or ""):lower()
+    local on  = ({ on = true, ["1"] = true })[tostring(wildcards.val or ""):lower()] == true
+    local set = long_repop_areas()
+    set[key] = on or nil
+    local keys = {}
+    for k in pairs(set) do keys[#keys + 1] = k end
+    table.sort(keys)
+    -- About the area, not the character.
+    snd_set_install_setting(LONG_REPOP_SETTING, table.concat(keys, ","))
+    InfoNote("SnD: area '", key, "' longrepop ", on and "ON -- a tick does not revive its dead gquest mobs; an area repop or a check does."
+             or "OFF -- when you are elsewhere, the next tick revives its dead gquest mobs.")
+    InfoNote("SnD: long repop areas: ", #keys > 0 and table.concat(keys, ", ") or "none")
+end
+
+-- Dead gquest mobs that can come back, by name: { areas = {[arid]=true},
+-- long = true|nil }. Kept apart from the shared list: that may be showing the
+-- campaign when the game says something has repopped.
+local _repop_mobs = {}
+
+local function remember_repop(mob, arid, long)
+    local m = _repop_mobs[mob] or { areas = {} }
+    m.areas[tostring(arid):lower()] = true
+    m.long = long or m.long
+    _repop_mobs[mob] = m
+end
+
+local function mark_repops(list)
+    local long = long_repop_areas()
+    local before = _repop_mobs
+    _repop_mobs = {}
+    for _, e in ipairs(list) do
+        local dead = e.is_dead == "yes" and not e.player_killed
+        local slow = long[tostring(e.arid):lower()] == true
+        e.repop = (dead and not slow) or nil
+        if dead then
+            remember_repop(e.mob, e.arid, slow)
+            -- It may have died in any area it could be in.
+            for _, a in ipairs(e.alts or {}) do remember_repop(e.mob, a.arid, slow) end
+            _repop_mobs[e.mob].at = before[e.mob] and before[e.mob].at
+        end
+    end
+end
+
+-- Which activity main_target_list was last built for: "cp" | "gq" | nil.
+local _list_activity = nil
+
+-- Set when a kill could not be matched, so the check that follows drops a
+-- target the server no longer lists as alive.
+local _unmatched_kill = {}
+
+-- Kills so far per activity. A check sent before the latest one cannot know
+-- about it, so its reply must not undo local marks or run a held xcp.
+local _kills = { cp = 0, gq = 0 }
+local _reply_stale = false
+
+local function capture_for(activity, handler)
+    local sent_after = _kills[activity]
+    return function(...)
+        _reply_stale = sent_after ~= _kills[activity]
+        local ok, err = pcall(handler, ...)
+        _reply_stale = false
+        if not ok then error(err, 0) end
+    end
+end
+
+-- Position in `list` of the row for this mob: the same room before any other
+-- room, and a live row before a dead one. nil when the mob is not listed.
+local function find_list_position(list, mob, arid, room_name)
+    local best, best_score
+    for i, e in ipairs(list) do
+        if e.mob == mob and has_area(e, arid) then
+            local score = (e.roomName == room_name and 2 or 0)
+                        + (e.is_dead ~= "yes" and 1 or 0)
+            if not best_score or score > best_score then
+                best, best_score = i, score
+            end
+        end
+    end
+    return best
+end
+
+-- current_target.index and _saved_nav.target_id are positions in the shared
+-- list, so a rebuild or re-sort has to move them. Only for their own activity:
+-- a campaign target must never take a position from the gquest list.
+-- The field is written directly so no target_changed broadcast goes out.
+-- Both are found by what the target IS, not from the previous list, which may
+-- have been emptied or belonged to the other activity. No match gives nil: a
+-- saved route must never be resumed for a same-named mob somewhere else.
+local function remap_list_positions(cp_or_gq)
+    local t = current_target
+    local saved = _saved_nav
+    if saved and saved.activity == cp_or_gq and saved.arid then
+        saved.target_id = find_list_position(main_target_list,
+            saved.mob_key, saved.arid, saved.room_name)
+    end
+    if t and t.activity == cp_or_gq then
+        t.index = find_list_position(main_target_list, t.name, t.area, t.room_name)
+    end
+end
+
+-- Which activity last set the shared area_room_type: "cp" | "gq" | nil.
+local _area_type_owner = nil
+
+-- Whether this activity's targets are named by area or by room, taken from its
+-- own info list. area_room_type is shared, so with a campaign and a gquest of
+-- different types it only describes whichever info was read last.
+local function activity_room_type(cp_or_gq, fallback)
+    local info
+    if cp_or_gq == "cp" then info = cp_info_list
+    elseif cp_or_gq == "gq" then info = gq_info_list end
+    if info and #info > 0 then
+        local own = area_room_type_check(info)
+        if own ~= "none" then return own end
+    elseif fallback == area_room_type
+    and _area_type_owner and _area_type_owner ~= cp_or_gq then
+        -- Typically after a reload: only the other activity's info has been
+        -- read. "none" makes the caller fetch this one's.
+        return "none"
+    end
+    return fallback
+end
+
+local _routed_with = nil   -- the routing settings the shown order came from
+
+local function route_settings()
+    return tostring(snd_get_setting("pathing_enabled", "on")) .. "/" ..
+           tostring(snd_get_setting("pathing_express_group", "off"))
+end
+
+-- Something the route depends on changed (a rating, an express flag).
+function snd_route_dirty()
+    _routed_with = nil
+end
+
+-- The room number is a best guess that a kill can change, so it only counts
+-- when the player pinned it.
+local function row_key(e)
+    return table.concat({ tostring(e.mob), area_set_key(e),
+                          tostring(e.pinned_room and e.roomid or ""),
+                          tostring(e.roomName or e.location) }, "\1")
+end
+
+-- When a rebuild brings nothing new, puts the rows back in the order they were
+-- shown in, so a kill or a re-check does not renumber the list. Returns false
+-- when the list needs routing.
+local function keep_previous_order(old)
+    local places = {}
+    for i, e in ipairs(old or {}) do
+        local k = row_key(e)
+        places[k] = places[k] or {}
+        table.insert(places[k], { at = i, hops = e.path_hops })
+    end
+    local used = {}
+    for _, e in ipairs(main_target_list) do
+        local k = row_key(e)
+        local p = places[k] and places[k][(used[k] or 0) + 1]
+        if not p then return false end
+        used[k] = (used[k] or 0) + 1
+        e._was, e.path_hops = p.at, p.hops
+    end
+    table.sort(main_target_list, function(a, b) return a._was < b._was end)
+    for _, e in ipairs(main_target_list) do e._was = nil end
+    return true
+end
+
+-- from_check: the rebuild comes straight from a fresh 'cp check' / 'gq check'.
+function build_main_target_list(cp_or_gq, area_or_room, from_check)
     -- Captured before anything below can reassign main_target_list, so any
     -- kill recorded on it since the last real check survives this rebuild.
     local _prev_main_target_list = main_target_list
+    local _prev_activity = _list_activity
+
+    area_or_room = activity_room_type(cp_or_gq, area_or_room)
 
     -- Room targets are filtered against the campaign level, so a room list
     -- built without one is either unfiltered or -- before the level was
@@ -448,13 +761,13 @@ function build_main_target_list(cp_or_gq, area_or_room)
             else
                 InfoNote("SnD: '", what, "' did not say whether this campaign is ",
                          "by area or by room. If you are not on one, that is why.")
-                return
+                return false   -- nothing built
             end
         else
             _type_recovery_tried = true
             InfoNote("SnD: no target list yet -- running '", what, "' first.")
             fetch()
-            return
+            return false   -- nothing built
         end
     end
 
@@ -464,9 +777,14 @@ function build_main_target_list(cp_or_gq, area_or_room)
         main_target_list, room_targets_ignored = build_room_targets(cp_or_gq)
     else
         ErrorNote("SnD: build_main_target_list: unknown area_or_room value: " .. tostring(area_or_room))
-        return
+        return false   -- nothing built
     end
-    carry_forward_kills(_prev_main_target_list, main_target_list)
+    _list_activity = cp_or_gq
+    local same_activity = _prev_activity == nil or _prev_activity == cp_or_gq
+    if not from_check and same_activity then
+        carry_forward_kills(_prev_main_target_list, main_target_list)
+    end
+    if cp_or_gq == "gq" then mark_repops(main_target_list) end
 
     -- A list was built, so whatever the recovery was for is over.
     _type_recovery_tried = false
@@ -480,10 +798,28 @@ function build_main_target_list(cp_or_gq, area_or_room)
 
     -- Attach each target's area difficulty rating for the window's Diff column.
     attach_difficulty(main_target_list)
+    attach_tag_marks(main_target_list)
 
     -- Optimize visit order using TSP pathing (pathing.lua).
-    if type(optimize_target_order) == "function" then
+    local routing = route_settings()
+    if type(optimize_target_order) == "function"
+    and not (_prev_activity == cp_or_gq and _routed_with == routing
+             and keep_previous_order(_prev_main_target_list)) then
         optimize_target_order()
+        _routed_with = routing
+    end
+
+    -- After the sort: positions are final from here.
+    remap_list_positions(cp_or_gq)
+
+    if from_check and _unmatched_kill[cp_or_gq] then
+        _unmatched_kill[cp_or_gq] = nil
+        local t = current_target
+        if t and t.activity == cp_or_gq then
+            local row = t.index and main_target_list[t.index]
+            local waited = type(gq_repop_waiting_for) == "function" and gq_repop_waiting_for(t.name)
+            if not waited and (not row or row.is_dead == "yes") then clear_target() end
+        end
     end
 
     if type(xg_update_target_list) == "function" then
@@ -491,6 +827,7 @@ function build_main_target_list(cp_or_gq, area_or_room)
     end
     if type(xg_draw_window) == "function" then xg_draw_window() end
     print_target_links(main_target_list)
+    return true
 end
 
 -- If the player is on both a campaign and a gquest, current_activity only
@@ -522,6 +859,371 @@ function reconcile_activity_with_focused_tab()
              "your ", (tab == "gq") and "GQ" or "CP",
              " view since that's the tab you have open.")
     build_main_target_list(tab, area_or_room)
+end
+
+-- ─── WHICH AREA: CANDIDATES, RANKING, STRIKES ────────────────────────────────
+--
+-- A campaign or global quest target names a room or an area, and the same name
+-- often fits several areas. Lookup works in three steps:
+--   1. the candidate areas are every area with a room of exactly that name
+--      (or, for an area target, every area of that name);
+--   2. the mob's own name is looked up in those areas, whatever room it was in:
+--      the areas with any sign of it (sighted, killed, a keyword) are the
+--      potential ones, and with no sign anywhere all of them are;
+--   3. the best potential area is the target's row; the others wait in its
+--      `alts` list. Any area can be struck off a mob for good.
+
+local STRIKE_SQL = "CREATE TABLE IF NOT EXISTS mob_area_strikes (" ..
+    "mob TEXT NOT NULL COLLATE NOCASE, zone TEXT NOT NULL, PRIMARY KEY (mob, zone))"
+
+local _strikes = nil   -- cache: [lower(mob) .. "|" .. zone] = true
+
+local function strike_key(mob, zone) return tostring(mob):lower() .. "|" .. tostring(zone) end
+
+local function load_strikes()
+    if _strikes then return _strikes end
+    local set = {}
+    local ok = pcall(function()
+        local db = db_open()
+        local good, err = pcall(function()
+            db:exec(STRIKE_SQL)
+            for r in db:nrows("SELECT mob, zone FROM mob_area_strikes") do
+                set[strike_key(r.mob, r.zone)] = true
+            end
+        end)
+        db_close(db)
+        if not good then error(err, 0) end
+    end)
+    if ok then _strikes = set end
+    return set
+end
+
+local function strike_write(sql, what)
+    local ok, err = pcall(function()
+        local db = db_open()
+        local good, e2 = pcall(function()
+            local rc = db:exec(STRIKE_SQL)
+            if rc ~= 0 then error(db:errmsg(), 0) end
+            rc = db:exec(sql)
+            if rc ~= 0 then error(db:errmsg(), 0) end
+        end)
+        db_close(db)
+        if not good then error(e2, 0) end
+    end)
+    _strikes = nil
+    if not ok then ErrorNote("SnD: could not " .. what .. ": " .. tostring(err)) end
+    return ok
+end
+
+function mobarea_is_struck(mob, zone)
+    return load_strikes()[strike_key(mob, zone)] == true
+end
+
+function mobarea_strike(mob, zone)
+    return strike_write("INSERT OR IGNORE INTO mob_area_strikes (mob, zone) VALUES (" ..
+        fixsql(tostring(mob):lower()) .. "," .. fixsql(zone) .. ")", "save that area strike")
+end
+
+-- One area back, or (no zone) all of the mob's.
+function mobarea_unstrike(mob, zone)
+    local sql = "DELETE FROM mob_area_strikes WHERE mob=" .. fixsql(tostring(mob):lower()) ..
+                ((zone and zone ~= "") and (" AND zone=" .. fixsql(zone)) or "")
+    return strike_write(sql, "remove that area strike")
+end
+
+-- Everything struck, or one mob's: { {mob=, zone=}, ... } in order.
+function mobarea_strikes(mob)
+    local out = {}
+    local ok = pcall(function()
+        local db = db_open()
+        local good, err = pcall(function()
+            db:exec(STRIKE_SQL)
+            local q = "SELECT mob, zone FROM mob_area_strikes" ..
+                      (mob and (" WHERE mob=" .. fixsql(tostring(mob):lower())) or "") ..
+                      " ORDER BY mob, zone"
+            for r in db:nrows(q) do out[#out + 1] = { mob = r.mob, zone = r.zone } end
+        end)
+        db_close(db)
+        if not good then error(err, 0) end
+    end)
+    return out
+end
+
+-- What is known of the mob in each of the areas, for ranking. 'loc' is the room
+-- name a room target gave (nil for an area target).
+local function gather_evidence(snddb, mob, loc, arids)
+    local ev = {}
+    local list = {}
+    for _, a in ipairs(arids) do
+        ev[a] = { exact = 0, seen = 0, kills = 0, kw = false, rooms = {} }
+        list[#list + 1] = fixsql(a)
+    end
+    if #list == 0 then return ev end
+    local name, zones = fixsql(tostring(mob):lower()), table.concat(list, ",")
+    local function room(a, id)
+        id = tonumber(id)
+        ev[a].rooms[id or 0] = ev[a].rooms[id or 0] or { sight = 0, kills = 0 }
+        return ev[a].rooms[id or 0]
+    end
+    pcall(function()
+        for r in snddb:nrows("SELECT zone, roomid, room_name, seen_count FROM mob_sightings " ..
+                             "WHERE mob=" .. name .. " AND zone IN (" .. zones .. ")") do
+            local e = ev[r.zone]
+            if e then
+                local n = math.max(1, tonumber(r.seen_count) or 1)
+                e.seen = e.seen + n
+                room(r.zone, r.roomid).sight = room(r.zone, r.roomid).sight + n
+                if loc and tostring(r.room_name):lower() == tostring(loc):lower() then
+                    e.exact = e.exact + 1
+                end
+            end
+        end
+    end)
+    pcall(function()
+        for r in snddb:nrows("SELECT zone, roomid, kill_count FROM mob_kills " ..
+                             "WHERE mob=" .. name .. " AND zone IN (" .. zones .. ")") do
+            local e = ev[r.zone]
+            if e then
+                local n = tonumber(r.kill_count) or 0
+                e.kills = e.kills + n
+                room(r.zone, r.roomid).kills = room(r.zone, r.roomid).kills + n
+            end
+        end
+    end)
+    pcall(function()
+        for r in snddb:nrows("SELECT DISTINCT zone FROM mob_keywords WHERE mob_name=" ..
+                             fixsql(mob) .. " COLLATE NOCASE AND zone IN (" .. zones .. ")") do
+            if ev[r.zone] then ev[r.zone].kw = true end
+        end
+    end)
+    return ev
+end
+
+local function evidence_text(e)
+    local parts = {}
+    if e.exact > 0 then parts[#parts + 1] = "seen in this room" end
+    if e.kills > 0 then parts[#parts + 1] = "killed " .. e.kills end
+    if e.seen > 0 and e.exact == 0 then parts[#parts + 1] = "seen " .. e.seen end
+    if e.kw then parts[#parts + 1] = "keyword" end
+    return #parts > 0 and table.concat(parts, ", ") or "no record"
+end
+
+-- The candidate entries for one mob (several rooms per area are allowed) become
+-- one entry with the rest of the areas in `.alts`. Returns nil when every area
+-- was struck off. 'level' (may be nil) only orders areas that are otherwise
+-- equal: one the level fits comes first.
+local function group_candidates(snddb, mob, loc, cands, level)
+    local live, struck = {}, load_strikes()
+    for _, c in ipairs(cands) do
+        if not struck[strike_key(mob, c.arid)] then live[#live + 1] = c end
+    end
+    if #live == 0 then return nil end
+
+    local arids, seen_area = {}, {}
+    for _, c in ipairs(live) do
+        if not seen_area[c.arid] then seen_area[c.arid] = true; arids[#arids + 1] = c.arid end
+    end
+    local ev = gather_evidence(snddb, mob, loc, arids)
+
+    -- One entry per area: the room the mob was killed or seen in, else the first.
+    local per = {}
+    for _, c in ipairs(live) do
+        local cur = per[c.arid]
+        local function score(x)
+            local r = ev[c.arid].rooms[tonumber(x.roomid) or 0] or { sight = 0, kills = 0 }
+            return r.kills * 1000 + r.sight
+        end
+        if not cur or score(c) > score(cur) then per[c.arid] = c end
+    end
+
+    local pool, with_signs = {}, {}
+    for _, a in ipairs(arids) do
+        local c, e = per[a], ev[a]
+        c.ev_text = evidence_text(e)
+        if loc then   -- a room target: what it already reports about itself
+            local r = e.rooms[tonumber(c.roomid) or 0]
+            c.found     = e.exact > 0 or nil
+            c.area_seen = e.seen > 0 and e.seen or nil
+            c.results   = e.exact > 0 and e.exact or (e.seen > 0 and 1 or 0)
+            c.kills     = -1
+            if e.exact > 0 then c.kills = 1 end
+            if r and r.kills > 0 then c.kills = r.kills + 1 end
+        end
+        c._ev = e
+        pool[#pool + 1] = c
+        if e.exact > 0 or e.seen > 0 or e.kills > 0 or e.kw then with_signs[#with_signs + 1] = c end
+    end
+    if #with_signs > 0 then pool = with_signs end
+
+    local function fits(c)
+        return level and c.minlvl and c.maxlvl and level >= c.minlvl and level <= c.maxlvl
+    end
+    table.sort(pool, function(x, y)
+        local ex, ey = x._ev, y._ev
+        if (ex.exact > 0) ~= (ey.exact > 0) then return ex.exact > 0 end
+        if ex.kills ~= ey.kills then return ex.kills > ey.kills end
+        if ex.seen ~= ey.seen then return ex.seen > ey.seen end
+        if ex.kw ~= ey.kw then return ex.kw end
+        if (fits(x) and 1 or 0) ~= (fits(y) and 1 or 0) then return fits(x) end
+        return tostring(x.arid) < tostring(y.arid)
+    end)
+
+    -- An area the player chose with 'use' stays first until the activity ends.
+    local chosen = target_area_choice[tostring(mob):lower()]
+    if chosen then
+        for i, c in ipairs(pool) do
+            if c.arid == chosen then table.remove(pool, i); table.insert(pool, 1, c) break end
+        end
+    end
+
+    local main = pool[1]
+    main.alts = {}
+    for i = 2, #pool do main.alts[#main.alts + 1] = pool[i] end
+    main.duplicates = #pool
+    main.index = 1
+    for _, c in ipairs(pool) do c._ev = nil end
+    return main
+end
+
+-- Rows whose list of other areas is open in the window, by mob name.
+target_alts_open = target_alts_open or {}
+-- The area chosen for a mob with 'xset mobarea use', until its activity ends.
+target_area_choice = target_area_choice or {}
+
+-- The fields that say where a target is; swapped when another area is chosen.
+local AREA_FIELDS = { "arid", "roomid", "roomName", "results", "kills", "area_seen",
+                      "found", "minlvl", "maxlvl", "ev_text", "link_type", "location",
+                      "room_when_alive" }
+
+-- Make alternative k of row n the row; the old row takes its place in the list.
+function target_use_alt(n, k)
+    local e = main_target_list and main_target_list[tonumber(n)]
+    local a = e and e.alts and e.alts[tonumber(k)]
+    if not a then return false end
+    for _, f in ipairs(AREA_FIELDS) do e[f], a[f] = a[f], e[f] end
+    if e.link_type == "unknown" then e.link_type = "room" end
+    target_area_choice[tostring(e.mob):lower()] = e.arid
+    if type(gmkw) == "function" then e.kw = gmkw(e.mob, e.arid) end
+    e.rlink_note, e.pinned_room, e.path_hops = nil, nil, nil
+    local one = { e }
+    for _, f in ipairs{ attach_priority_rooms, attach_difficulty, attach_tag_marks,
+                        attach_room_link_notes } do
+        pcall(f, one)
+    end
+    if type(snd_route_dirty) == "function" then snd_route_dirty() end
+    return true
+end
+
+local function rebuild_after_strike()
+    if (current_activity == "cp" or current_activity == "gq")
+    and type(build_main_target_list) == "function" then
+        build_main_target_list(current_activity, nil)
+    elseif type(xg_draw_window) == "function" then
+        xg_draw_window()
+    end
+end
+
+local function strike_row(n, k)
+    local e = main_target_list and main_target_list[n]
+    if not e or not e.mob then InfoNote("SnD: no target ", tostring(n), ".") return end
+    if k and k > 0 then
+        local a = e.alts and e.alts[k]
+        if not a then InfoNote("SnD: target ", n, " has no area ", k, " in its list.") return end
+        if mobarea_strike(e.mob, a.arid) then
+            table.remove(e.alts, k)
+            e.duplicates = 1 + #e.alts
+            InfoNote("SnD: ", a.arid, " struck off ", e.mob, " for good. 'xset mobarea restore ",
+                     a.arid, " ", e.mob, "' brings it back.")
+            if type(xg_draw_window) == "function" then xg_draw_window() end
+        end
+        return
+    end
+    if not e.arid or e.arid == "-1" then InfoNote("SnD: target ", n, " has no area to strike.") return end
+    local arid = e.arid
+    if mobarea_strike(e.mob, arid) then
+        InfoNote("SnD: ", arid, " struck off ", e.mob, " for good. 'xset mobarea restore ",
+                 arid, " ", e.mob, "' brings it back.")
+        rebuild_after_strike()
+    end
+end
+
+-- 'xset mobarea ...' (wildcards.args)
+function xset_mobarea(name, line, wildcards)
+    local args = Trim(tostring(type(wildcards) == "table" and wildcards.args or ""))
+    local verb, rest = args:match("^(%S+)%s*(.-)$")
+    verb = (verb or ""):lower()
+    -- Rows are numbered in the list on screen, which may be the other activity's.
+    if (verb == "strike" or verb == "use" or verb == "toggle") and rest:match("^%d")
+    and type(reconcile_activity_with_focused_tab) == "function" then
+        reconcile_activity_with_focused_tab()
+    end
+
+    if verb == "strike" then
+        local n, k = rest:match("^(%d+)%s*(%d*)$")
+        if n then strike_row(tonumber(n), tonumber(k)) return end
+        local zone, mob = rest:match("^(%S+)%s+(.+)$")
+        if not zone then
+            InfoNote("Usage: xset mobarea strike <row> [<area number>]  |  <area> <mob name>")
+            return
+        end
+        if mobarea_strike(mob, zone) then
+            InfoNote("SnD: ", zone, " struck off ", mob, " for good.")
+            rebuild_after_strike()
+        end
+    elseif verb == "restore" then
+        local zone, mob = rest:match("^(%S+)%s+(.+)$")
+        if not zone then InfoNote("Usage: xset mobarea restore <area>|all <mob name>") return end
+        if mobarea_unstrike(mob, zone ~= "all" and zone or nil) then
+            InfoNote("SnD: ", zone == "all" and "every area" or zone, " restored for ", mob, ".")
+            rebuild_after_strike()
+        end
+    elseif verb == "list" or verb == "" then
+        local rows = mobarea_strikes(rest ~= "" and rest or nil)
+        if #rows == 0 then InfoNote("SnD: no areas are struck off any mob.") return end
+        InfoNote("SnD: areas struck off:")
+        for _, r in ipairs(rows) do InfoNote(string.format("  %-14s %s", r.zone, r.mob)) end
+    elseif verb == "use" then
+        local n, k = rest:match("^(%d+)%s+(%d+)$")
+        if not n then InfoNote("Usage: xset mobarea use <row> <area number>") return end
+        if not target_use_alt(tonumber(n), tonumber(k)) then
+            InfoNote("SnD: target ", n, " has no area ", k, " in its list.")
+            return
+        end
+        if type(xg_draw_window) == "function" then xg_draw_window() end
+        Execute("xcp " .. n)
+    elseif verb == "toggle" then
+        local e = main_target_list and main_target_list[tonumber(rest)]
+        if e and e.mob then
+            local key = e.mob:lower()
+            target_alts_open[key] = not target_alts_open[key] or nil
+            if type(xg_draw_window) == "function" then xg_draw_window() end
+        end
+    else
+        InfoNote("Usage: xset mobarea strike|restore|list|use  (xhelp mobarea)")
+    end
+end
+
+-- The School of Horror's second half ("Outer Space", area sohtwo) shares its
+-- name with the first, so the game's area name alone fits both. Its mobs are
+-- recognizable: the built-in keyword list and the player's own keywords name
+-- them under sohtwo, and a sighting in the room "Outer Space" is the same.
+local function is_sohtwo_mob(snddb, mob)
+    local name = tostring(mob):lower()
+    if type(SND_KEYWORD_DEFAULTS) == "table" then
+        for known in pairs(SND_KEYWORD_DEFAULTS.sohtwo or {}) do
+            if known:lower() == name then return true end
+        end
+    end
+    local yes = false
+    pcall(function()
+        for _ in snddb:nrows("SELECT 1 FROM mob_keywords WHERE zone='sohtwo' AND mob_name=" ..
+                             fixsql(mob) .. " COLLATE NOCASE LIMIT 1") do yes = true end
+        if not yes then
+            for _ in snddb:nrows("SELECT 1 FROM mob_sightings WHERE zone='sohtwo' AND mob=" ..
+                                 fixsql(name) .. " AND room_name='Outer Space' LIMIT 1") do yes = true end
+        end
+    end)
+    return yes
 end
 
 -- Build a target list using area-level lookups (area CP or dead mobs).
@@ -567,93 +1269,47 @@ function build_area_targets(cp_gq)
             end
         end
 
-        -- nowhere-tagged mobs remain in the list; the tag only skips the 'where'
-        -- command during hunting.  They are valid targets reached via area routing.
+        -- A mob that lives in Outer Space is in sohtwo, not in soh, whatever
+        -- the shared area name suggests: no guessing from sightings, no 'unknown'.
         if #possibilities > 1 then
-            -- Disambiguate: check which areas have sightings data.
-            local seen_zones = {}
-            for row in snddb:nrows(
-                "SELECT DISTINCT zone FROM mob_sightings " ..
-                "WHERE mob=" .. fixsql(v.mob:lower()) ..
-                " AND zone IN (" .. table.concat(areas_sql, ",") .. ")"
-            ) do
-                seen_zones[row.zone] = true
+            local has_soh, two
+            for _, p in ipairs(possibilities) do
+                if p.arid == "soh" then has_soh = true elseif p.arid == "sohtwo" then two = p end
             end
-
-            local found, not_found = {}, {}
-            for _, mob in ipairs(possibilities) do
-                mob.duplicates = #possibilities
-                if seen_zones[mob.arid] then
-                    found[#found+1] = mob
-                else
-                    mob.unlikely = true
-                    not_found[#not_found+1] = mob
-                end
+            if has_soh and two and is_sohtwo_mob(snddb, v.mob) then
+                possibilities = { two }
+                areas_sql     = { fixsql("sohtwo") }
             end
+        end
 
-            -- When multiple areas all have sightings (e.g. two areas share the
-            -- same display name like "The School of Horror" = soh + sohtwo),
-            -- disambiguate further by kill count so the mob only appears once.
-            if #found > 1 then
-                local best_zone, best_kills = nil, -1
+        -- One row per mob (see group_candidates): the area that fits best, the
+        -- others in its list. Each carries its best kill room.
+        if #possibilities > 0 then
+            for _, entry in ipairs(possibilities) do
                 for row in snddb:nrows(
-                    "SELECT zone, SUM(kill_count) AS total FROM mob_kills " ..
+                    "SELECT roomid, kill_count FROM mob_kills " ..
                     "WHERE mob=" .. fixsql(v.mob:lower()) ..
-                    " AND zone IN (" .. table.concat(areas_sql, ",") .. ")" ..
-                    " GROUP BY zone"
+                    " AND zone=" .. fixsql(entry.arid) ..
+                    " ORDER BY kill_count DESC LIMIT 1"
                 ) do
-                    if (row.total or 0) > best_kills then
-                        best_kills = row.total
-                        best_zone  = row.zone
-                    end
+                    entry.roomid  = row.roomid
+                    entry.kills   = row.kill_count
                 end
-                if best_zone then
-                    local primary, rest = {}, {}
-                    for _, m in ipairs(found) do
-                        if m.arid == best_zone then primary[#primary+1] = m
-                        else m.unlikely = true; rest[#rest+1] = m end
-                    end
-                    if #primary > 0 then
-                        found = primary
-                        for _, m in ipairs(rest) do not_found[#not_found+1] = m end
-                    end
-                else
-                    -- No kill data yet; keep only the first match, mark rest unlikely.
-                    for i = 2, #found do
-                        found[i].unlikely = true
-                        not_found[#not_found+1] = found[i]
-                    end
-                    found = { found[1] }
+                for row in snddb:nrows(
+                    "SELECT COUNT(*) AS n FROM mob_kills " ..
+                    "WHERE mob=" .. fixsql(v.mob:lower()) ..
+                    " AND zone=" .. fixsql(entry.arid)
+                ) do
+                    entry.results = row.n
                 end
             end
-
-            for i, mob in ipairs(found)     do mob.index = i;            t[#t+1]        = mob end
-            for i, mob in ipairs(not_found) do mob.index = i+#found;     unlikely[#unlikely+1] = mob end
-
-        elseif #possibilities == 1 then
-            local entry = possibilities[1]
-            -- Attach best kill room.
-            for row in snddb:nrows(
-                "SELECT roomid, kill_count FROM mob_kills " ..
-                "WHERE mob=" .. fixsql(v.mob:lower()) ..
-                " AND zone=" .. fixsql(entry.arid) ..
-                " ORDER BY kill_count DESC LIMIT 1"
-            ) do
-                entry.roomid  = row.roomid
-                entry.kills   = row.kill_count
+            local main = group_candidates(snddb, v.mob, nil, possibilities, nil)
+            if main then
+                t[#t+1] = main
+            else
+                t[#t+1] = {mob=v.mob, location=v.loc, arid="-1", qty=v.qty,
+                           is_dead=dead, link_type="unknown", struck_all=true}
             end
-            -- Count distinct kill rooms.
-            local results = 0
-            for row in snddb:nrows(
-                "SELECT COUNT(*) AS n FROM mob_kills " ..
-                "WHERE mob=" .. fixsql(v.mob:lower()) ..
-                " AND zone=" .. fixsql(entry.arid)
-            ) do
-                results = row.n
-            end
-            entry.results = results
-            t[#t+1] = entry
-
         else
             -- Unknown location.
             t[#t+1] = {
@@ -719,7 +1375,9 @@ function build_room_targets(cp_gq)
     local mapdb = sqlite3.open(mapper_db_file)
     local snddb = db_open()
 
+    -- table.sort is not stable: rows of one area keep the game's order.
     local area_sorter = function(a, b)
+        if a.arid == b.arid then return a._seq < b._seq end
         if a.arid == "-1" then return false
         elseif b.arid == "-1" then return true
         else return a.arid < b.arid end
@@ -727,7 +1385,8 @@ function build_room_targets(cp_gq)
 
     for _, v in ipairs(list) do
         local dead        = v.is_dead
-        local link_type   = (dead == "yes") and "area" or "room"
+        -- A dead mob keeps its room: 'xcp N' goes there whatever the check said.
+        local link_type   = "room"
         local possibilities = {}
         local areas_sql   = {}
 
@@ -773,6 +1432,7 @@ function build_room_targets(cp_gq)
                     results=0, kills=-1,
                     minlvl=lvl_min, maxlvl=lvl_max,
                     link_type=link_type,
+                    room_when_alive = dead == "yes" or nil,
                 }
                 areas_sql[#areas_sql+1] = fixsql(row.arid)
             else
@@ -787,148 +1447,18 @@ function build_room_targets(cp_gq)
             end
         end
 
-        -- nowhere-tagged mobs remain in the list; the tag only skips 'where'.
+        -- One row per mob. The areas that fit it are ranked (group_candidates);
+        -- the best is the row and the rest wait in its list.
         if #possibilities > 0 then
-            -- Check sightings: exact room match first, then area-wide.
-            --
-            -- The area-wide half used to be missing. Only the exact
-            -- (mob, room_name) query below existed, so when a mob had never
-            -- been seen in a room of that exact name, every candidate area was
-            -- ranked identically -- discarding the fact that we may well have
-            -- seen the mob elsewhere in one of them. An area you have met the
-            -- mob in is a far better guess than one you have never seen it in,
-            -- and that information was already sitting in mob_sightings.
-            local mob_found = false
-
-            for row in snddb:nrows(
-                "SELECT ms.zone, ms.roomid, mk.kill_count " ..
-                "FROM mob_sightings ms " ..
-                "LEFT JOIN mob_kills mk ON mk.mob=ms.mob AND mk.roomid=ms.roomid " ..
-                "WHERE ms.mob=" .. fixsql(v.mob:lower()) ..
-                " AND ms.room_name=" .. fixsql(v.loc) ..
-                " AND ms.zone IN (" .. table.concat(areas_sql, ",") .. ") " ..
-                "ORDER BY COALESCE(mk.kill_count,0) DESC"
-            ) do
-                for _, p in ipairs(possibilities) do
-                    if p.arid == row.zone then
-                        mob_found   = true
-                        p.found     = true
-                        p.results   = p.results + 1
-                        if p.kills < 1 then p.kills = 1 end
-                        if p.roomid == row.roomid then
-                            local kc = tonumber(row.kill_count) or 0
-                            if p.kills < kc + 1 then p.kills = kc + 1 end
-                        end
-                    end
-                end
-            end
-
-            -- Area-wide fallback: has this mob been seen anywhere in each
-            -- candidate area, regardless of room name? Only consulted when no
-            -- exact room sighting was found, since an exact match is strictly
-            -- better evidence and should not be diluted by it.
-            local area_seen = {}
-            if not mob_found then
-                for row in snddb:nrows(
-                    "SELECT ms.zone AS zone, SUM(ms.seen_count) AS seen " ..
-                    "FROM mob_sightings ms " ..
-                    "WHERE ms.mob=" .. fixsql(v.mob:lower()) ..
-                    " AND ms.zone IN (" .. table.concat(areas_sql, ",") .. ") " ..
-                    "GROUP BY ms.zone"
-                ) do
-                    area_seen[row.zone] = tonumber(row.seen) or 1
-                end
-                for _, p in ipairs(possibilities) do
-                    local n = area_seen[p.arid]
-                    if n then
-                        p.area_seen = n
-                        p.results   = p.results + 1
-                    end
-                end
-            end
-
-            -- Deduplicate by (arid, roomName).
-            local seen_keys = {}
-            local deduped   = {}
-            for _, p in ipairs(possibilities) do
-                local key = p.arid .. "|" .. p.roomName
-                if not seen_keys[key] then
-                    seen_keys[key] = p
-                    deduped[#deduped+1] = p
-                elseif p.kills > seen_keys[key].kills then
-                    seen_keys[key].kills   = p.kills
-                    seen_keys[key].results = p.results
-                    seen_keys[key].roomid  = p.roomid
-                end
-                if p.area_seen and (seen_keys[key].area_seen or 0) < p.area_seen then
-                    seen_keys[key].area_seen = p.area_seen
-                end
-            end
-            possibilities = deduped
-            table.sort(possibilities, area_sorter)
-
-            if mob_found then
-                local tmp_high, tmp_low = {}, {}
-                for _, p in ipairs(possibilities) do
-                    p.duplicates = #possibilities
-                    if p.found then tmp_high[#tmp_high+1] = p
-                    else p.unlikely = true; tmp_low[#tmp_low+1] = p end
-                end
-                for i, p in ipairs(tmp_high) do p.index = i;           high[#high+1] = p end
-                for i, p in ipairs(tmp_low)  do p.index = i+#tmp_high; low[#low+1]   = p end
+            local main = group_candidates(snddb, v.mob, v.loc, possibilities,
+                                          level_known and level_taken or nil)
+            if main then
+                high[#high+1] = main
             else
-                -- No exact room sighting. Areas we have actually met this mob
-                -- in rank above areas we have not; only when we have seen it
-                -- nowhere are all candidates genuinely equally likely.
-                local any_area_seen = false
-                for _, p in ipairs(possibilities) do
-                    if p.area_seen then any_area_seen = true break end
-                end
-
-                if any_area_seen then
-                    -- Only the best-attested area stays in the main list.
-                    --
-                    -- Ordering these by sighting count is not enough on its
-                    -- own: `high` is re-sorted by area at the end of this
-                    -- function, so every target in one area is visited
-                    -- together, and that sort discards any order set here.
-                    -- Which tier an entry lands in does survive it, so the
-                    -- weaker guesses are deferred rather than merely ranked
-                    -- below the stronger one.
-                    --
-                    -- Ties keep every area that is equally attested -- there
-                    -- is nothing to choose between them.
-                    local best = 0
-                    for _, p in ipairs(possibilities) do
-                        local n = p.area_seen or 0
-                        if n > best then best = n end
-                    end
-
-                    table.sort(possibilities, function(x, y)
-                        local sx, sy = x.area_seen or 0, y.area_seen or 0
-                        if sx ~= sy then return sx > sy end
-                        return area_sorter(x, y)
-                    end)
-                    local tmp_high, tmp_low = {}, {}
-                    for _, p in ipairs(possibilities) do
-                        p.duplicates = #possibilities
-                        if (p.area_seen or 0) == best then
-                            tmp_high[#tmp_high+1] = p
-                        else
-                            p.unlikely = true; tmp_low[#tmp_low+1] = p
-                        end
-                    end
-                    for i, p in ipairs(tmp_high) do p.index = i;            high[#high+1] = p end
-                    for i, p in ipairs(tmp_low)  do p.index = i + #tmp_high; low[#low+1]   = p end
-                else
-                    for i, p in ipairs(possibilities) do
-                        p.duplicates = #possibilities
-                        p.index      = i
-                        high[#high+1] = p
-                    end
-                end
+                -- Every area that fits was struck off for this mob.
+                high[#high+1] = {mob=v.mob, arid="-1", location=v.loc, qty=v.qty,
+                                 is_dead=dead, link_type="unknown", struck_all=true}
             end
-
         else
             -- No room match. Fall back to area lookup if dead, else unknown.
             if dead == "yes" then
@@ -952,6 +1482,9 @@ function build_room_targets(cp_gq)
         end
     end
 
+    for _, group in ipairs{ ig, high, low } do
+        for i, e in ipairs(group) do e._seq = i end
+    end
     table.sort(ig,   area_sorter)
     table.sort(high, area_sorter)
     table.sort(low,  area_sorter)
@@ -1014,10 +1547,25 @@ function print_target_links(list)
         local is_express  = (v.link_type == "room") and is_express_target(v)
         if is_express then shown_express = true end
         local mob_text    = string.format("%s%s%s",
-            (v.is_dead == "no") and "" or "[D] ",
+            (v.is_dead == "no") and "" or (v.repop and "[repop] " or "[D] "),
             is_express and "*" or "", v.mob)
+        local marks, codes, legend = target_tag_marks(v), {}, ""
+        for k, m in ipairs(marks) do
+            codes[k] = m.code
+            legend = legend .. "\n" .. m.code .. " " .. m.text
+        end
+        if #codes > 0 then
+            local lead  = mob_text:sub(1, #mob_text - #v.mob)
+            local block = "{" .. table.concat(codes, " ") .. "} "
+            -- Keep the name readable: count the marks rather than list them.
+            local width = v.unlikely and 28 or 32
+            if #codes > 1 and #lead + #block + math.min(#v.mob, 16) > width then
+                block = "{" .. codes[1] .. "+" .. (#codes - 1) .. "} "
+            end
+            mob_text = lead .. block .. v.mob
+        end
         local arid_str    = tostring(v.arid):sub(1, 10)
-        local tooltip     = "Target mob " .. i .. " - " .. mob_text
+        local tooltip     = "Target mob " .. i .. " - " .. mob_text .. legend
         if is_express then
             tooltip = tooltip .. "\n* express: goes straight to the room you " ..
                       "have killed it in, not the area entrance."
@@ -1079,6 +1627,18 @@ function print_target_links(list)
         -- Room link annotation: shown after the main line when configured.
         if v.rlink_note then
             ColourTell("#5858CC", bg, "  {" .. v.rlink_note .. "}")
+        end
+
+        -- Other areas the mob could be in: click one to go there.
+        if v.alts and #v.alts > 0 then
+            ColourTell("#808080", bg, "  also:")
+            for k, a in ipairs(v.alts) do
+                Hyperlink("xset mobarea use " .. i .. " " .. k, " " .. tostring(a.arid),
+                    "Go to " .. tostring(a.arid) .. " (" .. tostring(a.ev_text or "") .. ")",
+                    "#7090B0", bg, 0, 1)
+            end
+            Hyperlink("xset mobarea list", " [strike: xset mobarea strike " .. i .. " <n>]",
+                "Never offer one of these areas for this mob again", "#505050", bg, 0, 1)
         end
 
         -- Hop count from previous stop (set by optimize_target_order).
@@ -1350,6 +1910,54 @@ function do_cp_info()
     )
 end
 
+-- ── When the campaign ends ──────────────────────────────────────────────────
+-- A campaign lasts 168 hours. One that runs out while the player is away gets
+-- no message, so the saved level has to know when to stop being shown.
+local CP_LASTS_SECS = 168 * 3600
+
+function cp_set_deadline(when)
+    snd_set_setting("cp_deadline", tostring(math.floor(when or 0)), false)
+end
+
+-- "6 days, 22 hours and 53 minutes" -> seconds, or nil.
+local function time_left_seconds(text)
+    local total, found = 0, false
+    for unit, secs in pairs{ day = 86400, hour = 3600, minute = 60, second = 1 } do
+        local n = tonumber(text:match("(%d+) " .. unit))
+        if n then total, found = total + n * secs, true end
+    end
+    return found and total or nil
+end
+
+-- The level to show as "campaign taken at", or 0 when there is none or that
+-- campaign's time is up.
+function cp_shown_level()
+    local level = tonumber(cp_info_level) or 0
+    if level <= 0 then return 0 end
+    if not get_current_char_id() then return level end
+    local deadline = tonumber(snd_get_setting("cp_deadline", "0")) or 0
+    if deadline <= 0 then
+        -- Saved by an older version. Count from the start on record, or from
+        -- now: either way it is gone within 168 hours. 'cp info' corrects it.
+        local started = type(history_open_cp_start) == "function"
+                        and history_open_cp_start(level) or nil
+        deadline = (started or os.time()) + CP_LASTS_SECS
+        cp_set_deadline(deadline)
+    end
+    if os.time() >= deadline then return 0 end
+    return level
+end
+
+-- Nothing else need happen when the time runs out, so a timer redraws then.
+local _level_last_shown = nil
+
+function cp_expiry_tick()
+    local level = cp_shown_level()
+    local gone = level == 0 and (_level_last_shown or 0) > 0
+    _level_last_shown = level
+    if gone and type(xg_draw_window) == "function" then xg_draw_window() end
+end
+
 -- Called by Capture once the full "cp info" response has been collected.
 function on_cp_info_captured(captured_styles, start_line, end_line)
     for _, ls in ipairs(captured_styles) do
@@ -1360,6 +1968,10 @@ function on_cp_info_captured(captured_styles, start_line, end_line)
             cp_info_level = tonumber(level) or 0
             snd_set_setting("cp_level_taken", tostring(cp_info_level), false)
         end
+        -- "Time Left  ........: [ 6 days, 22 hours and 53 minutes ]"
+        local left = text:match("Time Left%s*%.+:%s*%[(.-)%]")
+        local secs = left and time_left_seconds(left)
+        if secs then cp_set_deadline(os.time() + secs) end
         -- "Find and kill 1 * mob name (location)"
         local target = text:match("^Find and kill %d+ %* (.+)$")
         if target then
@@ -1374,6 +1986,7 @@ function cp_info_end()
     player_on_cp    = "yes"
     current_activity= "cp"
     area_room_type  = area_room_type_check(cp_info_list)
+    _area_type_owner = "cp"
     InfoNote("SnD: cp type: " .. area_room_type .. " (level " .. cp_info_level .. ")")
     if type(xg_draw_window) == "function" then xg_draw_window() end
     DoAfterSpecial(0.1, [[ do_cp_check() ]], sendto.script)
@@ -1381,17 +1994,33 @@ end
 
 -- ─── CP CHECK ────────────────────────────────────────────────────────────────
 
+-- A check asked for during the throttle is sent when it ends, not dropped. The
+-- one that follows a kill is what corrects a reply already on its way when the
+-- mob died; so is the one that follows 'cp info' (core-11).
+local _cp_check_deferred = false
+
+function cp_check_deferred()
+    _cp_check_deferred = false
+    do_cp_check()
+end
+
 function do_cp_check()
     local now = os.clock()
-    if (now - last_cp_check) < 1.0 then return end
+    local wait = 1.0 - (now - last_cp_check)
+    if wait > 0 then
+        if not _cp_check_deferred then
+            _cp_check_deferred = true
+            DoAfterSpecial(wait + 0.1, "cp_check_deferred()", sendto.script)
+        end
+        return
+    end
     last_cp_check  = now
-    cp_check_list  = {}
     Capture.untagged_output(
         "cp ch",
         true,                 -- no_command_echo
         true,                 -- omit_response_from_output: hide from user
         false,                -- no_prompt_after
-        on_cp_check_captured, -- callback
+        capture_for("cp", on_cp_check_captured), -- callback
         false,                -- send_via_execute
         capture_timeout("cp check", "xcp"),  -- timeout_callback
         20                    -- timeout_duration (seconds)
@@ -1401,6 +2030,7 @@ end
 -- Called by Capture once the full "cp ch" response has been collected.
 -- Works regardless of 'nohelp' setting — no sentinel line required.
 function on_cp_check_captured(captured_styles, start_line, end_line)
+    cp_check_list = {}
     local not_on_cp = false
     for _, ls in ipairs(captured_styles) do
         local text = styles_to_text(ls)
@@ -1414,13 +2044,13 @@ function on_cp_check_captured(captured_styles, start_line, end_line)
         -- "You have completed N campaign(s) today."
         local n = text:match("You have completed (%d+) campaigns? today%.$")
         if n then
-            today_cp_total = tonumber(n)
+            note_cp_today("today_cp_total", tonumber(n))
             if type(xg_draw_window) == "function" then xg_draw_window() end
         end
         -- "You have completed N campaign(s) today at this superhero."
         local m = text:match("You have completed (%d+) campaigns? today at this superhero%.$")
         if m then
-            today_cp_superhero = tonumber(m)
+            note_cp_today("today_cp_superhero", tonumber(m))
             if type(xg_draw_window) == "function" then xg_draw_window() end
         end
 
@@ -1447,31 +2077,89 @@ end
 function cp_check_end()
     player_on_cp    = "yes"
     current_activity= "cp"
-    build_main_target_list("cp", area_room_type)
-    if type(xcp_retry)           == "function" then xcp_retry() end
+    local stale = _reply_stale
+    local built = build_main_target_list("cp", area_room_type, not stale)
     if type(print_cp_prediction) == "function" then print_cp_prediction() end
     -- 'cp check' is a deliberate look back at the campaign, so it is one of
     -- the two ways back to the cp tab after an explicit quest request took
     -- it (see quest_status_gmcp) -- the other being switching by hand.
     if type(xg_set_active_tab) == "function" then xg_set_active_tab("cp") end
+    -- Last, so the tab it picks is not overridden. Only for a list that was
+    -- built from a reply new enough to know about every kill.
+    if built ~= false and not stale and type(xcp_retry) == "function" then
+        xcp_retry("cp")
+    end
 end
 
 -- ─── GQ INFO ─────────────────────────────────────────────────────────────────
 
 -- Called from gqmsg_joined / gqmsg_started in the XML script block.
+-- Only asks. A reply for a gquest that has not started, or is over, carries no
+-- targets, so nothing may be cleared before it arrives -- the list on screen can
+-- be the campaign's. A reply with targets replaces what it needs to.
 function do_gq_info()
     if gqid_joined ~= "-1" then
-        if type(xcp_clear_target) == "function" then xcp_clear_target(false) end
-        main_target_list     = {}
-        room_targets_ignored = {}
-        gq_info_list         = {}
         send_gq_info(gqid_joined)
     else
         send_gq_info()
     end
 end
 
-function send_gq_info(gqid)
+-- Joined a gquest that has not loaded yet. Not the same as being on it:
+-- player_on_gq stays "no" until there are targets.
+gq_join_pending = false
+
+function gq_note_joined()
+    gq_join_pending = true
+    if type(xg_set_active_tab) == "function" then xg_set_active_tab("gq") end
+    if type(xg_draw_window) == "function" then xg_draw_window() end
+end
+
+-- ── The player's own refresh command ─────────────────────────────────────────
+-- The player picks a command (their own alias, say) with 'xset gqrefresh'.
+-- It still goes to the game; seeing it go out reloads the gquest list.
+local _gq_refresh_at = nil
+
+local function normalise_command(text)
+    return (tostring(text or ""):lower():gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
+end
+
+function snd_gq_refresh_command()
+    return snd_get_setting("gq_refresh_command", "")
+end
+
+-- Returns false when the command cannot be watched. "off" or "" stops watching.
+function snd_set_gq_refresh_command(text)
+    local cmd = normalise_command(text)
+    if cmd == "off" then cmd = "" end
+    -- S&D sends these itself, so watching one would never stop.
+    if cmd:match("^gq ") or cmd:match("^gquest ") or cmd == "gq" or cmd == "gquest" then
+        return false
+    end
+    snd_set_setting("gq_refresh_command", cmd, true)
+    return true
+end
+
+-- Called for every command sent to the game.
+function snd_gq_refresh_watch(text)
+    local cmd = snd_gq_refresh_command()
+    if cmd == "" or normalise_command(text) ~= cmd then return end
+    if _gq_refresh_at and os.time() - _gq_refresh_at < 2 then return end
+    _gq_refresh_at = os.time()
+    -- After the player's command has gone, and not from inside the send.
+    DoAfterSpecial(0.2, "gq_refresh_quietly()", sendto.script)
+end
+
+-- The player's command already shows what it shows; do not print a second copy.
+function gq_refresh_quietly()
+    if gqid_joined ~= "-1" then
+        send_gq_info(gqid_joined, true)
+    else
+        send_gq_info(nil, true)
+    end
+end
+
+function send_gq_info(gqid, quiet)
     if debug_gq_mode then
         simulate_send_gq_info(gqid)
         return
@@ -1480,7 +2168,7 @@ function send_gq_info(gqid)
     Capture.untagged_output(
         cmd,
         true,                -- no_command_echo
-        false,               -- omit_response_from_output: show output to user
+        quiet == true,       -- omit_response_from_output: show unless quiet
         false,               -- no_prompt_after
         on_gq_info_captured, -- callback
         false,               -- send_via_execute
@@ -1528,6 +2216,11 @@ function on_gq_info_parsed(pg)
     elseif #pg.targets > 0 then
         player_is_on_gq()
         if pg.id ~= gq_history_id then
+            -- A different gquest: a target left from the last one is stale.
+            if current_target and current_target.activity == "gq"
+            and type(xcp_clear_target) == "function" then
+                xcp_clear_target(false)
+            end
             history_start(HISTORY_TYPE_GQ)
             gq_history_id = pg.id
         end
@@ -1543,19 +2236,20 @@ function on_gq_info_parsed(pg)
         gq_info_minlvl = pg.minlvl or 0
         gq_info_maxlvl = pg.maxlvl or 0
         area_room_type = area_room_type_check(gq_info_list)
+        _area_type_owner = "gq"
         DebugNote("SnD: gq type: ", area_room_type, " (level ", gq_info_efflvl, ")")
         if type(xg_draw_window) == "function" then xg_draw_window() end
         DoAfterSpecial(0.1, "do_gq_check()", sendto.script)
     else
-        DebugNote("SnD: gq info — pending/foreign gq, no action.")
+        DebugNote("SnD: gq info — no targets in the reply (not started yet, or not yours).")
     end
 end
 
 -- ─── GQ CHECK ────────────────────────────────────────────────────────────────
 
 function do_gq_check()
-    gq_check_list = {}
     if debug_gq_mode then
+        gq_check_list = {}
         simulate_send_gq_check()
         return
     end
@@ -1564,7 +2258,7 @@ function do_gq_check()
         true,                  -- no_command_echo
         true,                  -- omit_response_from_output: hide from user
         false,                 -- no_prompt_after
-        on_gq_check_captured,  -- callback
+        capture_for("gq", on_gq_check_captured),  -- callback
         false,                 -- send_via_execute
         capture_timeout("gq check", "xgq"),  -- timeout_callback
         20                     -- timeout_duration (seconds)
@@ -1574,6 +2268,7 @@ end
 -- Called by Capture once the full "gq ch" response has been collected.
 -- Works regardless of 'nohelp' setting — no sentinel line required.
 function on_gq_check_captured(captured_styles, start_line, end_line)
+    gq_check_list = {}
     local not_on_gq = false
     for _, ls in ipairs(captured_styles) do
         local text = styles_to_text(ls)
@@ -1586,6 +2281,7 @@ function on_gq_check_captured(captured_styles, start_line, end_line)
         -- "You still have to kill N * mob name (location)"
         local qty, target = text:match("^You still have to kill (%d+) %* (.+)$")
         if qty and target then
+            DebugNote("SnD: gq_check raw text=|", text, "|")
             local mob, loc, is_dead = parse_mob_target(target)
             if mob then
                 gq_check_list[#gq_check_list+1] = {mob=mob, qty=qty, loc=loc, is_dead=is_dead}
@@ -1608,20 +2304,36 @@ function gq_check_end()
     -- guards on it refused to run. 'xcp' in particular aborted with "not on a
     -- CP or GQ" while the gq target list sat fully populated beside it.
     current_activity = "gq"
-    build_main_target_list("gq", area_room_type)
-    if type(xcp_retry) == "function" then xcp_retry() end
+    local stale = _reply_stale
+    local built = build_main_target_list("gq", area_room_type, not stale)
     -- 'gq check' is a deliberate look back at the gquest, so it is one of the
     -- two ways back to the gq tab after an explicit quest request took it
     -- (see quest_status_gmcp) -- the other being switching by hand.
     if type(xg_set_active_tab) == "function" then xg_set_active_tab("gq") end
+    -- Last, so the tab it picks is not overridden. Only for a list that was
+    -- built from a reply new enough to know about every kill.
+    if built ~= false and not stale and type(xcp_retry) == "function" then
+        xcp_retry("gq")
+    end
 end
 
 function player_is_on_gq()
     player_on_gq = "yes"
+    gq_join_pending = false
+    -- The end, winner and quit messages. Arming them only from the join and
+    -- start messages missed every gquest loaded by 'gq info' or 'gq check'.
+    if type(EnableTriggerGroup) == "function" then
+        EnableTriggerGroup("trg_gqmsg", true)
+    end
 end
 
 function player_not_on_gq()
+    target_area_choice = {}
+    _unmatched_kill.gq = nil   -- a kill nothing could match belonged to the activity that ended
     player_on_gq = "no"
+    gq_join_pending = false
+    if type(gq_repop_cancel) == "function" then gq_repop_cancel() end
+    if type(xcp_refresh_done) == "function" then xcp_refresh_done("gq") end
     -- The next gquest gets told again if its mode still substitutes.
     if type(reset_ht_on_gq_notice) == "function" then reset_ht_on_gq_notice() end
     -- These are the groups the XML actually defines. The previous name here,
@@ -1693,6 +2405,25 @@ _cp_premonition_capturing = false
 function cp_premonition_start()
     cp_reroll_positions       = {}
     _cp_premonition_capturing = true
+    _cp_reroll_merge, _cp_reroll_seen = false, false
+end
+
+-- A reroll prints the whole list again with the one slot replaced. Take it
+-- over the stored order (slot by slot) so the next reroll translates against
+-- what the game now numbers, not the list from the campaign's start.
+_cp_reroll_merge, _cp_reroll_seen = false, false
+function cp_reroll_result_start()
+    _cp_premonition_capturing = true
+    _cp_reroll_merge, _cp_reroll_seen = true, false
+    if type(EnableTrigger) == "function" then EnableTrigger("trg_cp_reroll_end", true) end
+end
+
+-- The blank line that follows the list. One before the first slot is ignored.
+function cp_reroll_result_end()
+    if not _cp_reroll_merge or not _cp_reroll_seen then return end
+    _cp_premonition_capturing = false
+    _cp_reroll_merge, _cp_reroll_seen = false, false
+    if type(EnableTrigger) == "function" then EnableTrigger("trg_cp_reroll_end", false) end
 end
 
 -- Trigger handler: one numbered line of the premonition list. A no-op
@@ -1703,8 +2434,17 @@ function cp_premonition_body(name, line, wildcards)
     local w   = (type(wildcards) == "table" and wildcards) or {}
     local num = tonumber(w.num)
     if not num or not w.mob or not w.loc then return end
-    cp_reroll_positions[#cp_reroll_positions + 1] =
-        { num = num, mob = w.mob, loc = w.loc }
+    local entry = { num = num, mob = w.mob, loc = w.loc }
+    if _cp_reroll_merge then
+        _cp_reroll_seen = true
+        for i, p in ipairs(cp_reroll_positions) do
+            if p.num == num then cp_reroll_positions[i] = entry; return end
+        end
+        cp_reroll_positions[#cp_reroll_positions + 1] = entry
+        table.sort(cp_reroll_positions, function(a, b) return a.num < b.num end)
+        return
+    end
+    cp_reroll_positions[#cp_reroll_positions + 1] = entry
 end
 
 -- Trigger handler: the premonition's footer line. Closes the capture and
@@ -1774,7 +2514,13 @@ function send_cp_reroll(display_index, entry)
 end
 
 function player_not_on_cp()
+    target_area_choice = {}
+    _unmatched_kill.cp = nil   -- a kill nothing could match belonged to the activity that ended
+    -- The game says this again in answer to every later check; only the first
+    -- time is the end of a campaign.
+    local was_cp = player_on_cp == "yes" or current_activity == "cp" or _list_activity == "cp"
     player_on_cp = "no"
+    if type(xcp_refresh_done) == "function" then xcp_refresh_done("cp") end
     -- No EnableTriggerGroup call here on purpose.  This used to disable
     -- "trg_campaign", a group no trigger belongs to, so it did nothing.  The
     -- campaign groups the XML does define must stay enabled: trg_cp_2 carries
@@ -1784,13 +2530,21 @@ function player_not_on_cp()
     -- kill reward capture for the rest of the session.
     cp_info_level = 0
     snd_set_setting("cp_level_taken", "0", false)
+    cp_set_deadline(0)
     cp_info_list  = {}
     cp_check_list = {}
     cp_reroll_positions       = {}
     _cp_premonition_capturing = false
     -- Always flush the CP window cache so the tab clears immediately.
+    local repeated = not was_cp and player_on_gq == "yes"
+    local tab = repeated and type(xg_get_active_tab) == "function" and xg_get_active_tab()
     if type(xg_update_target_list) == "function" then
-        xg_update_target_list("cp", {})
+        xg_update_target_list("cp", {})      -- this also shows the cp tab
+    end
+    if repeated then
+        if tab and type(xg_set_active_tab) == "function" then xg_set_active_tab(tab) end
+        if type(xg_draw_window) == "function" then xg_draw_window() end
+        return
     end
     -- See the matching comment in player_not_on_gq: move focus off the tab
     -- that just went empty instead of leaving it stuck there.
@@ -1814,6 +2568,9 @@ function player_not_on_cp()
         and type(area_room_type_check) == "function" then
             build_main_target_list("gq", area_room_type_check(gq_info_list))
         end
+        -- That list is from memory. The gquest may be over: ask.
+        -- A moment later: this may be running inside the campaign check's reply.
+        DoAfterSpecial(0.5, "do_gq_check()", sendto.script)
     end
     if type(xg_draw_window) == "function" then xg_draw_window() end
 end
@@ -1823,10 +2580,8 @@ end
 -- Returns index, entry (the first alive target matching the killed mob name in
 -- the current zone), or nil, nil if no match is found.
 -- Falls back to a zone-independent search so kills in adjacent rooms still work.
-local function find_killed_target_by_last_mob()
-    -- last_mob_killed is set in the XML preamble and updated by trigger_receive_xp.
-    local killed_name = type(last_mob_killed) == "string"
-        and last_mob_killed:lower() or nil
+local function find_killed_target_by_last_mob(name)
+    local killed_name = type(name) == "string" and name:lower() or nil
     if not killed_name or killed_name == "" then return nil, nil end
 
     local cur_zone = gmcp("room.info.zone") or ""
@@ -1843,6 +2598,15 @@ local function find_killed_target_by_last_mob()
     -- Pass 2: match by mob name only (handles edge cases where zone differs).
     for i, entry in ipairs(main_target_list) do
         if entry.is_dead ~= "yes"
+        and type(entry.mob) == "string"
+        and entry.mob:lower() == killed_name then
+            return i, entry
+        end
+    end
+    -- Pass 3: a gquest mob can be killed after it repopped but before the tick
+    -- or a check said so.
+    for i, entry in ipairs(main_target_list) do
+        if entry.repop
         and type(entry.mob) == "string"
         and entry.mob:lower() == killed_name then
             return i, entry
@@ -1882,9 +2646,70 @@ function snd_target_keyword()
     return kw
 end
 
+-- A mob that is needed more than once: after one dies, look for the next with
+-- the player's 'xcp mode' action. Delayed so the game has had time to say
+-- whether they are still fighting.
+local _repeat_token, _repeat_mob = 0, nil
+local _repeat_pending = nil   -- a search put off while fighting
+
+local function schedule_repeat_kill_action(mob)
+    _repeat_token, _repeat_mob = _repeat_token + 1, mob
+    DoAfterSpecial(1.0, string.format("gq_repeat_kill_action(%d, %q)", _repeat_token, mob),
+                   sendto.script)
+end
+
+function gq_repeat_kill_action(token, mob)
+    if token ~= _repeat_token then return end          -- a later kill took over
+    if current_character_state ~= "3" then             -- 3: standing, not fighting
+        _repeat_pending = { token = token, mob = mob }
+        DebugNote("SnD: not searching for the next ", mob, " (character state ",
+                  tostring(current_character_state), ")")
+        return
+    end
+    if not current_target or current_target.activity ~= "gq"
+    or current_target.name ~= mob then
+        return
+    end
+    for _, e in ipairs(main_target_list) do
+        if e.mob == mob and e.is_dead ~= "yes" then
+            if type(xcp_run_mode_action) == "function" then
+                xcp_run_mode_action(current_target.keyword)
+            end
+            return
+        end
+    end
+    -- All shown dead: with 'xset gqdead' on, wait for the repop.
+    if type(gq_repop_wait_start) == "function" then
+        for _, e in ipairs(main_target_list) do
+            if e.mob == mob and not e.player_killed then
+                gq_repop_wait_start()
+                return
+            end
+        end
+    end
+end
+
+-- Called when the character's state changes: runs a search that was put off.
+function gq_repeat_kill_resume()
+    local p = _repeat_pending
+    if not p or current_character_state ~= "3" then return end
+    _repeat_pending = nil
+    if p.token ~= _repeat_token then return end
+    DoAfterSpecial(1.0, string.format("gq_repeat_kill_action(%d, %q)", p.token, p.mob),
+                   sendto.script)
+end
+
 -- Returns the index that was marked dead, or nil.
 local function handle_mob_killed(activity)
-    local killed_index, killed_entry = find_killed_target_by_last_mob()
+    -- last_mob_damaged first. The XP line that copies it into last_mob_killed
+    -- clears it, so when it is still set it is newer than any XP kill -- and
+    -- gquest kills give no XP line at all. Both are used up by this kill.
+    local damaged, xp_killed = last_mob_damaged, last_mob_killed
+    last_mob_damaged, last_mob_killed = nil, nil
+    local killed_index, killed_entry = find_killed_target_by_last_mob(damaged)
+    if not killed_entry then
+        killed_index, killed_entry = find_killed_target_by_last_mob(xp_killed)
+    end
 
     if killed_entry then
         -- Record the kill against the mob that was actually killed.
@@ -1901,8 +2726,18 @@ local function handle_mob_killed(activity)
         else
             main_target_list[killed_index].is_dead      = "yes"
             main_target_list[killed_index].player_killed = true
+            main_target_list[killed_index].repop = nil
             DebugNote("SnD: " .. activity .. " mob killed: " .. killed_entry.mob ..
                       " (index " .. killed_index .. ")")
+        end
+
+        -- A newer kill of that mob replaces any search still waiting: it may
+        -- have been the last one, with other rows for it not yet updated.
+        if killed_entry.mob == _repeat_mob then _repeat_token = _repeat_token + 1 end
+        -- By name, not row: one mob can have a row for each room it may be in.
+        if qty > 1 and current_target and current_target.activity == activity
+        and current_target.name == killed_entry.mob then
+            schedule_repeat_kill_action(killed_entry.mob)
         end
 
         -- Only clear navigation if the killed mob WAS our current nav target.
@@ -1929,32 +2764,26 @@ local function handle_mob_killed(activity)
         end
         return killed_index
 
-    elseif is_cp_or_gq_mob_targeted() then
-        -- No last_mob_killed data available (damage tracker missed the fight).
-        -- Fall back to original behavior: trust current_target.
-        DebugNote("SnD: " .. activity .. " kill — no last_mob_killed; using current_target fallback")
-        record_target_killed(current_target)
-        local index = current_target.index
-        if index and main_target_list[index] then
-            local qty = tonumber(main_target_list[index].qty) or 1
-            if qty > 1 then
-                main_target_list[index].qty = tostring(qty - 1)
-            else
-                main_target_list[index].is_dead      = "yes"
-                main_target_list[index].player_killed = true
-            end
-            if qty <= 1 then clear_target() end
-        else
-            clear_target()
-        end
-        return index
     end
 
+    -- Not identified. No guessing from the current target: it is often not what
+    -- died. The check that follows says what is left.
+    DebugNote("SnD: ", activity, " kill not matched (last damaged=", tostring(damaged),
+              ", last XP kill=", tostring(xp_killed), "); waiting for the check.")
+    _unmatched_kill[activity] = true
     return nil
+end
+
+-- 'xset killcheck': whether a kill is followed by a 'campaign check' /
+-- 'gquest check'. On unless the player turned it off.
+function kill_check_enabled()
+    return snd_get_setting("kill_check", "on") ~= "off"
 end
 
 -- Called after the player kills a CP mob.
 function cp_mob_killed()
+    _kills.cp = _kills.cp + 1
+    if type(xcp_mark_refresh_pending) == "function" then xcp_mark_refresh_pending("cp") end
     handle_mob_killed("cp")
     -- Same reason gq_mob_killed re-checks below: a background 'cp check' is
     -- the one thing that resyncs against the server's own authoritative
@@ -1965,15 +2794,112 @@ function cp_mob_killed()
     -- themselves. Reported by Obyron: killed a campaign mob whose area SnD
     -- had guessed wrong, and 'xcp 1' kept routing back to it until a manual
     -- 'cp check' caught the miniwindow up.
-    DoAfterSpecial(0.3, [[ do_cp_check() ]], sendto.script)
+    if kill_check_enabled() then
+        DoAfterSpecial(0.3, [[ do_cp_check() ]], sendto.script)
+    end
     if type(xg_draw_window) == "function" then xg_draw_window() end
 end
 
 -- Called after a GQ mob kill.
 function gq_mob_killed()
+    _kills.gq = _kills.gq + 1
+    if type(xcp_mark_refresh_pending) == "function" then xcp_mark_refresh_pending("gq") end
     handle_mob_killed("gq")
     -- Slightly longer than the cp path to let the server finish the kill-confirmation message.
-    DoAfterSpecial(0.3, [[ do_gq_check() ]], sendto.script)
+    if kill_check_enabled() then
+        DoAfterSpecial(0.3, [[ do_gq_check() ]], sendto.script)
+    end
+    if type(xg_draw_window) == "function" then xg_draw_window() end
+end
+
+-- Marks alive again every remembered mob that 'back' says has returned.
+local function revive_repops(back)
+    if player_on_gq ~= "yes" then return end
+    local revived = {}
+    for mob, m in pairs(_repop_mobs) do
+        if back(m) then revived[mob] = true end
+    end
+    -- So that a rebuild does not kill them again.
+    for _, v in ipairs(gq_check_list or {}) do
+        if revived[v.mob] then v.is_dead = "no" end
+    end
+    for mob in pairs(revived) do _repop_mobs[mob] = nil end
+    if _list_activity ~= "gq" then return end
+    local changed = false
+    for _, e in ipairs(main_target_list) do
+        if revived[e.mob] and e.is_dead == "yes" and not e.player_killed then
+            e.repop, e.is_dead = nil, "no"
+            if e.room_when_alive then e.link_type = "room" end
+            changed = true
+        end
+    end
+    -- The window holds this same list. Redrawing keeps the tab and scroll.
+    if changed and type(xg_draw_window) == "function" then xg_draw_window() end
+end
+
+-- Called on each game tick. A mob in an area you are not standing in is back,
+-- unless that area is longrepop. Where you stand, the game says when the area
+-- repops (gq_repop_zone).
+function gq_repop_tick()
+    local here = tostring(gmcp("room.info.zone") or ""):lower()
+    revive_repops(function(m)
+        if m.long then return false end
+        if m.at then return m.at ~= here end
+        return not m.areas[here]
+    end)
+end
+
+-- Called when the game says an area has repopped.
+function gq_repop_zone(zone)
+    zone = tostring(zone or ""):lower()
+    revive_repops(function(m) return m.areas[zone] == true end)
+end
+
+-- 'where' did not find a gquest mob: flag it 'repop' until it comes back.
+function gq_flag_repop(mob, arid)
+    local slow = gq_area_is_long_repop(arid)
+    for _, v in ipairs(gq_check_list or {}) do
+        if v.mob == mob then v.is_dead = "yes" end
+    end
+    local flagged = false
+    if _list_activity == "gq" then
+        for _, e in ipairs(main_target_list) do
+            if e.mob == mob and not e.player_killed
+            and tostring(e.arid):lower() == tostring(arid):lower() then
+                e.is_dead, e.repop, flagged = "yes", true, true
+            end
+        end
+    end
+    remember_repop(mob, arid, slow)
+    -- Where it was missed: only standing there holds back a tick.
+    _repop_mobs[mob].at = tostring(arid):lower()
+    if flagged and type(xg_draw_window) == "function" then xg_draw_window() end
+end
+
+local _tab_before_quest = nil   -- where the player was when they took a quest
+
+-- After a quest ends, back to the campaign or gquest tab 'quest' took over
+-- from -- unless the player has since chosen a tab themselves.
+local function return_from_quest_tab()
+    local was = _tab_before_quest
+    _tab_before_quest = nil
+    if not was or type(xg_get_active_tab) ~= "function"
+    or xg_get_active_tab() ~= "quest" then return end
+    local on = { cp = player_on_cp == "yes", gq = player_on_gq == "yes" }
+    local target = on[was] and was or (on.cp and "cp") or (on.gq and "gq")
+    if target then xg_set_active_tab(target) end
+end
+
+-- 'where' found the mob in row i, so it is not dead, whatever the last check
+-- said. Never revives one you finished off.
+function mob_seen_alive(i)
+    local e = main_target_list[i]
+    if not e or e.is_dead ~= "yes" or e.player_killed then return end
+    e.is_dead, e.repop = "no", nil
+    local checked = (_list_activity == "gq" and gq_check_list) or cp_check_list
+    for _, v in ipairs(checked or {}) do
+        if v.mob == e.mob then v.is_dead = "no" end
+    end
     if type(xg_draw_window) == "function" then xg_draw_window() end
 end
 
@@ -2023,7 +2949,17 @@ function quest_status_gmcp(q)
         local status = HISTORY_STATUS_COMPLETE
         if q.action == "fail"  then status = HISTORY_STATUS_FAILED end
         if q.action == "reset" then status = HISTORY_STATUS_RESET  end
-        history_quest_end(status, q.totqp, q.gold, q.pracs, q.trains, q.tp)
+        local was = quest_target or {}
+        -- Whatever of the total is not base, tier or lucky QP is bonus.
+        local bonus
+        if tonumber(q.totqp) and tonumber(q.qp) then
+            bonus = math.max(0, q.totqp - q.qp - (tonumber(q.tierqp) or 0)
+                                - (tonumber(q.lucky) or 0))
+        end
+        history_quest_end(status, q.totqp, q.gold, q.pracs, q.trains, q.tp, {
+            lucky = bonus and (tonumber(q.lucky) or 0), bonus = bonus,
+            target = was.mob, room = was.room, area = was.areaName,
+        })
         quest_target = {qstat = "1"}
         if type(xcp_clear_target) == "function" then xcp_clear_target(false) end
         if type(qw_reset)         == "function" then qw_reset(false)          end
@@ -2065,9 +3001,16 @@ function quest_status_gmcp(q)
     -- the same way 'xcp' earns the tab by navigating there, so it always
     -- switches rather than merely flashing, even mid-campaign/gquest.
     local mid_activity = (player_on_cp == "yes") or (player_on_gq == "yes")
+                         or gq_join_pending
     if explicit_request then
+        local now = type(xg_get_active_tab) == "function" and xg_get_active_tab()
+        if now == "cp" or now == "gq" then _tab_before_quest = now end
         if type(xg_set_active_tab) == "function" then xg_set_active_tab("quest") end
     elseif mid_activity then
+        if q.action == "comp" or q.action == "fail" or q.action == "reset"
+        or q.action == "timeout" then
+            return_from_quest_tab()
+        end
         if ready_transition and type(xg_flash_quest_tab) == "function" then
             xg_flash_quest_tab()
         end

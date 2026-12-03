@@ -107,6 +107,19 @@ end
 -- arrives with a valid character name.
 -- Resolves the __pending__ character row to the real name, or switches to a
 -- new character record if a different character has logged in.
+-- After the character id changes, everything loaded for the previous one has
+-- to be read again, or it is shown -- and in places saved back -- as this one's.
+local function reload_character_state()
+    if type(maze_reset) == "function" then maze_reset() end
+    if type(xg_reset_character_state) == "function" then xg_reset_character_state() end
+    -- The other character's campaign counts for today.
+    today_cp_total, today_cp_superhero = nil, nil
+    if type(history_reset_state) == "function" then history_reset_state() end
+    if type(history_init_timing) == "function" then history_init_timing() end
+    if type(init_xml_settings) == "function" then init_xml_settings() end
+    if type(xg_draw_window) == "function" then xg_draw_window() end
+end
+
 function resolve_pending_character(char_name)
     if not char_name or char_name == "" then return end
 
@@ -117,6 +130,7 @@ function resolve_pending_character(char_name)
     -- Nothing to do if already resolved to this name.
     if _current_char_name == char_name then return end
 
+    local previous_id = _current_char_id
     local db = db_open()
 
     if _current_char_name == "__pending__" then
@@ -168,4 +182,6 @@ function resolve_pending_character(char_name)
     end
 
     db_close(db)
+
+    if _current_char_id ~= previous_id then reload_character_state() end
 end
