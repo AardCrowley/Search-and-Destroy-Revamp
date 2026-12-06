@@ -59,14 +59,14 @@ local TABLE_SQL = "CREATE TABLE IF NOT EXISTS maze_links (" ..
 
 -- How many exits each maze room has. A room whose exits all lead somewhere
 -- known (as many distinct links as exits) has nothing left to learn.
-local ROOMS_SQL = "CREATE TABLE IF NOT EXISTS maze_rooms (" ..
+local ROOMS_SQL = "CREATE TABLE IF NOT EXISTS maze_room_exits (" ..
     "uid INTEGER PRIMARY KEY, area TEXT NOT NULL, exits INTEGER NOT NULL)"
 
 local function with_links_db(what, fn)
     local db = db_open()
     local ok, err = pcall(function()
         dbcheck(db, db:exec(TABLE_SQL), "maze_links: create")
-        dbcheck(db, db:exec(ROOMS_SQL), "maze_rooms: create")
+        dbcheck(db, db:exec(ROOMS_SQL), "maze_room_exits: create")
         fn(db)
     end)
     db_close(db)
@@ -95,7 +95,7 @@ local function area_exit_counts(area)
     if _exitn[area] then return _exitn[area] end
     local out = {}
     local ok = with_links_db("read exits", function(db)
-        for r in db:nrows("SELECT uid, exits FROM maze_rooms WHERE area = " .. fixsql(area)) do
+        for r in db:nrows("SELECT uid, exits FROM maze_room_exits WHERE area = " .. fixsql(area)) do
             out[tonumber(r.uid)] = tonumber(r.exits)
         end
     end)
@@ -110,8 +110,8 @@ local function record_exits(area, uid, n)
     if known[uid] == n then return end
     if with_links_db("save exits", function(db)
         dbcheck(db, db:exec(string.format(
-            "INSERT OR REPLACE INTO maze_rooms (uid, area, exits) VALUES (%d, %s, %d)",
-            uid, fixsql(area), n)), "maze_rooms: save")
+            "INSERT OR REPLACE INTO maze_room_exits (uid, area, exits) VALUES (%d, %s, %d)",
+            uid, fixsql(area), n)), "maze_room_exits: save")
     end) then
         known[uid] = n
     end
@@ -913,9 +913,13 @@ function xset_maze_forget()
         return
     end
     if with_links_db("forget", function(db)
-        dbcheck(db, db:exec("DELETE FROM maze_links WHERE area = " .. fixsql(area)), "maze_links: forget")
+        execute_in_transaction(db, function(db)
+            dbcheck(db, db:exec("DELETE FROM maze_links WHERE area = " .. fixsql(area)), "maze_links: forget")
+            dbcheck(db, db:exec("DELETE FROM maze_room_exits WHERE area = " .. fixsql(area)), "maze_room_exits: forget")
+        end)
     end) then
         _links[area], _dirs[area], _seen[area] = nil, nil, nil
+        _exitn[area], _done[area] = nil, nil
         end_trip()
         InfoNote("SnD: forgot the learned maze connections for ", area, ".")
     end
