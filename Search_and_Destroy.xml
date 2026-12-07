@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.0.7"
+SND_VERSION = "6.0.8"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -265,15 +265,22 @@ end
 --
 SND_RAW_URL = "https://raw.githubusercontent.com/AardCrowley/Search-and-Destroy-Revamp/%s/%s"
 
--- The branch modules, the manifest, the changelog and the seed data are served
--- from. The plugin file itself is pulled from a "v<version>" TAG instead, by
--- download_plugin, so a user updating gets an immutable release rather than
--- whatever master happens to hold at that moment.
+-- The branch 'snd dev update' pulls from by default, and the fallback for
+-- anything that names no ref. Players never get their updates from it:
+-- 'snd update' follows the latest GitHub RELEASE (SND_RELEASE_API) and fetches
+-- everything -- modules, manifest, plugin file -- from that release's
+-- "v<version>" TAG, which is immutable. That is what lets the maintainer push
+-- work in progress here without touching anyone's install.
 SND_BRANCH  = "main"
 
--- Where 'snd dev update' pulls from. A branch, not a tag: the point is to test
--- work in progress without cutting a release for it.
-SND_DEV_BRANCH = "dev"
+-- Where 'snd update' learns what the newest release is. An update exists only
+-- when that release's version is greater than the running one.
+SND_RELEASE_API = "https://api.github.com/repos/AardCrowley/Search-and-Destroy-Revamp/releases/latest"
+
+-- Where 'snd dev update' pulls from when no branch is named: a branch, not a
+-- tag, because the point is to test work in progress without cutting a release
+-- for it.
+SND_DEV_BRANCH = "main"
 
 -- Repo-relative path -> full raw URL.  `branch` overrides SND_BRANCH, which is
 -- what the updater uses to pull a specific release.
@@ -281,7 +288,6 @@ function snd_raw_url(path, branch)
     return string.format(SND_RAW_URL, branch or SND_BRANCH, path)
 end
 
-versionURL    = snd_raw_url("VERSION")
 CHANGELOG_URL = snd_raw_url("changelog.md")
 
 -- Beta version tags used by the update-check callback.
@@ -393,6 +399,8 @@ function OnPluginBroadcast(msg, id, name, text)
                     local ok, err = pcall(maze_on_room, current_room, previous_room)
                     if not ok then DebugNote("SnD: maze_on_room failed: ", tostring(err)) end
                 end
+                if type(rooms_popup_on_room) == "function" then rooms_popup_on_room(current_room.rmid) end
+                if type(scan_popup_on_room) == "function" then scan_popup_on_room(current_room.rmid) end
                 if current_room.rmid ~= previous_room.rmid then
                     if going_to_room == current_room.rmid then
                         if type(action_on_destination_arrived) == "function" then
@@ -459,6 +467,8 @@ function OnPluginEnable()
 end
 
 function OnPluginDisable()
+    if type(rooms_popup_destroy) == "function" then rooms_popup_destroy() end
+    if type(scan_popup_destroy) == "function" then scan_popup_destroy() end
     if type(InfoNote) == "function" then
         InfoNote("Disabled ", "Search and Destroy")
     end
@@ -1968,12 +1978,18 @@ function OnPluginWorldOutputResized()
 end
 
 function OnPluginSaveState()
+    if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
+    if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
     if type(xg_save_window_state) == "function" then
         xg_save_window_state()
     end
 end
 
 function OnPluginClose()
+    if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
+    if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
+    if type(rooms_popup_destroy) == "function" then rooms_popup_destroy() end
+    if type(scan_popup_destroy) == "function" then scan_popup_destroy() end
     if type(xg_save_window_state) == "function" then
         xg_save_window_state()
     end
@@ -1983,6 +1999,10 @@ function OnPluginClose()
 end
 
 function OnPluginDisconnect()
+    if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
+    if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
+    if type(rooms_popup_destroy) == "function" then rooms_popup_destroy() end
+    if type(scan_popup_destroy) == "function" then scan_popup_destroy() end
     if type(maze_reset) == "function" then maze_reset() end
     -- Keep a place the window was dragged to since the last save.
     if type(xg_save_window_state) == "function" then
@@ -2676,6 +2696,109 @@ function force_update_check(log_no_updates)
     download_version_file(show_update_banner, log_no_updates)
 end
 
+-- ─── RELEASE VERSIONS ─────────────────────────────────────────────────────────
+
+-- Split "6.0.7" or "v6.0.7-dev" into { 6, 0, 7 } and a prerelease flag.
+-- nil when it does not look like a version at all.
+local function _snd_parse_version(v)
+    if type(v) ~= "string" then return nil end
+    v = v:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^[vV]", "")
+    local core, suffix = v:match("^([%d%.]+)(.*)$")
+    if not core or not core:match("^%d+[%d%.]*$") then return nil end
+    local parts = {}
+    for n in core:gmatch("%d+") do parts[#parts + 1] = tonumber(n) end
+    if #parts == 0 then return nil end
+    return parts, (suffix ~= nil and suffix ~= "")
+end
+
+-- Is version `a` greater than version `b`? Part by part, as numbers: "6.0.10"
+-- is newer than "6.0.9", which a string compare gets backwards. A release
+-- outranks a development build of the same number ("6.0.7" > "6.0.7-dev").
+-- Anything unreadable is never newer, so a garbled answer cannot trigger an
+-- update.
+function snd_is_newer_version(a, b)
+    local pa, pre_a = _snd_parse_version(a)
+    local pb, pre_b = _snd_parse_version(b)
+    if not pa or not pb then return false end
+    for i = 1, math.max(#pa, #pb) do
+        local x, y = pa[i] or 0, pb[i] or 0
+        if x ~= y then return x > y end
+    end
+    return (pre_b and not pre_a) and true or false
+end
+
+-- Ask GitHub for the latest published release. callback(tag) on success, with
+-- the tag as published ("v6.0.8"); callback(nil, reason) otherwise.
+--
+-- Releases, not VERSION on main: main is where work in progress lives, and a
+-- release is only ever published on purpose. GitHub's API refuses a request
+-- with no User-Agent, and MUSHclient's HTTP layer sends none of its own.
+function snd_fetch_latest_release(callback)
+    local headers = {
+        ["user-agent"] = "SearchAndDestroyRevamp",
+        ["accept"]     = "application/vnd.github+json",
+    }
+    local sent = snd_http_get(SND_RELEASE_API, function(retval, page, status)
+        if status ~= 200 or type(page) ~= "string" or page == "" then
+            callback(nil, "GitHub answered HTTP " .. tostring(status) ..
+                          " when asked for the latest release")
+            return
+        end
+        local tag = page:match('"tag_name"%s*:%s*"([^"]+)"')
+        if not tag or not _snd_parse_version(tag) then
+            callback(nil, "the latest release has no readable version")
+            return
+        end
+        callback(tag)
+    end, headers)
+    if not sent then
+        callback(nil, "could not start the request for the latest release")
+    end
+end
+
+-- A branch name for 'snd dev update', or nil when it could not be one. It goes
+-- into a URL, so only characters a branch legitimately has are let through.
+function snd_dev_branch(name)
+    if name == nil or name == "" then return SND_DEV_BRANCH end
+    if type(name) ~= "string" or #name > 100 then return nil end
+    if not name:match("^[%w][%w._/-]*$") or name:find("..", 1, true) then
+        return nil
+    end
+    return name
+end
+
+-- 'snd update': follow the latest release. A named ref (a branch, from 'snd
+-- dev update') has no release to compare, so it goes straight to the updater.
+-- force re-downloads even when the release is not newer.
+--
+-- When GitHub cannot say what the latest release is, nothing is updated: the
+-- fallback would be main, which is exactly where unreleased work sits.
+function _snd_smart_update(force, ref)
+    if ref then
+        _snd_smart_update_from(force, ref, false)
+        return
+    end
+    ColourNote("silver", "", "SnD: Checking for updates...")
+    snd_fetch_latest_release(function(tag, err)
+        if not tag then
+            ErrorNote("SnD: could not check the latest release: ", tostring(err))
+            return
+        end
+        local latest = tag:gsub("^[vV]", "")
+        local newer  = snd_is_newer_version(latest, _snd_version_str())
+        if not force and not newer then
+            ColourNote("silver", "", "SnD: No new release. You have v" ..
+                _snd_version_str() .. "; the latest release is v" .. latest .. ".")
+            return
+        end
+        if newer then
+            ColourNote("silver", "", "SnD: Release v" .. latest ..
+                " is available (you have v" .. _snd_version_str() .. ").")
+        end
+        _snd_smart_update_from(force, tag, true)
+    end)
+end
+
 -- The tag the plugin file is fetched from, remembered so a failure can name it.
 _snd_plugin_update_ref = nil
 
@@ -2687,9 +2810,8 @@ function download_plugin(version, callback)
 end
 
 function download_version_file(callback, log_no_updates)
-    DebugNote("Attempting to download master")
-    local url = versionURL
-    download_file(url, check_version_callback(callback, log_no_updates))
+    DebugNote("Asking GitHub for the latest release")
+    snd_fetch_latest_release(check_version_callback(callback, log_no_updates))
 end
 
 -- ─── ASYNC REQUESTS ───────────────────────────────────────────────────────────
@@ -2719,7 +2841,7 @@ function snd_async()
     return mod
 end
 
-function snd_http_get(url, callback)
+function snd_http_get(url, callback, headers)
     local a, err = snd_async()
     if not a then
         ErrorNote("SnD: the 'async' library is not available: ", tostring(err))
@@ -2730,9 +2852,17 @@ function snd_http_get(url, callback)
         return false
     end
 
-    local ok = pcall(a.doAsyncRemoteRequest, url, callback)
-    if not ok then
-        ok = pcall(a.doAsyncRemoteRequest, url, callback, "GET")
+    local ok
+    if headers then
+        -- Extra headers travel in the request-body table, the sixth argument:
+        -- protocol, timeout and timeout callback are left to their defaults.
+        ok = pcall(a.doAsyncRemoteRequest, url, callback, nil, nil, nil,
+                   { method = "GET", headers = headers })
+    else
+        ok = pcall(a.doAsyncRemoteRequest, url, callback)
+        if not ok then
+            ok = pcall(a.doAsyncRemoteRequest, url, callback, "GET")
+        end
     end
     if not ok then
         ErrorNote("SnD: could not start a download of ", url)
@@ -2746,17 +2876,19 @@ function download_file(url, callback)
     snd_http_get(url, callback)
 end
 
+-- Wraps what to do with a release lookup: show the banner when the latest
+-- release is newer than the running plugin, otherwise (if asked) say so.
 function check_version_callback(callback, log_no_updates)
-    return function(retval, page, status, headers, full_status, request_url)
-        if status ~= 200 then
-            DebugNote("check_version_callback got ", status)
+    return function(tag, err)
+        if not tag then
+            DebugNote("release check failed: ", tostring(err))
             if log_no_updates then
-                ErrorNote("Error while fetching latest version number")
+                ErrorNote("Error while fetching latest release: ", tostring(err))
             end
             return
         end
-        local upstream_version = Trim(page)
-        if upstream_version ~= _snd_version_str() then
+        local upstream_version = tag:gsub("^[vV]", "")
+        if snd_is_newer_version(upstream_version, _snd_version_str()) then
             callback(upstream_version)
         elseif log_no_updates then
             InfoNote("Search&Destroy: No new updates available")
@@ -2803,26 +2935,6 @@ end
 function _snd_update_plugin_file_from(ref)
     download_file(snd_raw_url("Search_and_Destroy.xml", ref),
                   callback_update_plugin)
-end
-
-function _snd_update_plugin_file_if_stale()
-    download_file(snd_raw_url("VERSION"), function(retval, page, status)
-        -- Every path that does not go on to replace the plugin file has to
-        -- hand the reload back, or a module-only update never applies.
-        if status ~= 200 or not page then
-            _snd_consume_pending_reload()
-            return
-        end
-        local latest = Trim(page)
-        if latest == "" or latest == _snd_version_str() then
-            _snd_consume_pending_reload()
-            return
-        end
-        ColourNote("silver", "",
-            "SnD: Plugin file is v" .. _snd_version_str() ..
-            ", latest is v" .. latest .. " -- updating it too.")
-        do_update(latest)
-    end)
 end
 
 function callback_update_plugin(retval, page, status, headers, full_status, request_url)
@@ -3538,11 +3650,6 @@ function consider_unkillable(name, line, wildcards, style)
     -- Check activity membership (sets activity_target_found_here side-effect).
     local tags = mob_activity_tags(mob_name, true)
 
-    -- In smart noscan mode only report activity mobs.  Must go through the
-    -- accessor: con_after_scan is a local inside scanning.lua and is simply
-    -- nil from this chunk, so testing it directly never filtered anything.
-    if con_smart_filter_active() and #tags == 0 then return end
-
     -- Print: [TAGS] mob_name   <unkillable marker>
     local tag_len = 0
     for _, tag in ipairs(tags) do
@@ -3550,7 +3657,9 @@ function consider_unkillable(name, line, wildcards, style)
         tag_len = tag_len + #tag.text
     end
     local pad = string.rep(" ", math.max(0, 5 - tag_len))
-    ColourTell("silver", "", pad .. mob_name)
+    ColourTell("silver", "", pad)
+    ColourTell("silver", #tags > 0 and snd_get_setting("color_scan_target", "#5C4A00") or "",
+               mob_name)
     NoteStyle(1)
     if name == "consider_shopkeeper" then
         ColourNote("gold", "", "  (shopkeeper)")
@@ -3715,12 +3824,10 @@ function xset_area_edit_min(name, line, wildcards)
     end
 end
 
+-- 'max' stretched the whole range; 'include' adds only the levels asked for.
 function xset_area_edit_max(name, line, wildcards)
-    local key   = wildcards["key"]
-    local level = wildcards["level"]
-    if area_edit(key, "maxlvl", level) then
-        InfoNote("Area '", key, "' max level set to ", tostring(level), ".")
-    end
+    InfoNote("SnD: 'max' was replaced by: xset area edit ", wildcards["key"],
+             " include <level|min-max>")
 end
 
 function xset_area_edit_lock(name, line, wildcards)
@@ -4373,6 +4480,8 @@ local _snd_modules = {
     "window.lua",
     "settings_popup.lua",
     "history_popup.lua",
+    "rooms_popup.lua",
+    "scan_popup.lua",
     "help.lua",
     "changelog.lua",
 }
@@ -4881,7 +4990,7 @@ end
 --       the production file; if it doesn't parse, your existing file is left
 --       untouched and the reason is reported.
 -- force=true: skip conflict detection; always overwrite (still backs up first).
-function _snd_smart_update(force, ref)
+function _snd_smart_update_from(force, ref, is_release)
     if not snd_async() then
         ColourNote("white", "red", "SnD: 'async' library not available.")
         return
@@ -4897,12 +5006,12 @@ function _snd_smart_update(force, ref)
         json_ok, json = pcall(require, "json")
     end
 
-    if ref then
-        ColourNote("white", "darkgreen",
-            "SnD: Updating from the '" .. ref .. "' branch -- this is a " ..
-            "development build, not a release.")
+    if is_release then
+        ColourNote("silver", "", "SnD: Updating to release " .. tostring(ref) .. "...")
     else
-        ColourNote("silver", "", "SnD: Checking for updates...")
+        ColourNote("white", "darkgreen",
+            "SnD: Updating from the '" .. tostring(ref) .. "' branch -- this is a " ..
+            "development build, not a release.")
     end
 
     snd_http_get(snd_raw_url("manifest.json", ref),
@@ -4923,7 +5032,7 @@ function _snd_smart_update(force, ref)
         -- usable manifest did not put anyone on that branch, and claiming
         -- otherwise would mislabel the install for good.
         if type(snd_set_setting) == "function" then
-            snd_update_channel = ref or "release"
+            snd_update_channel = is_release and "release" or ref
             if type(snd_set_install_setting) == "function" then
                 snd_set_install_setting("snd_update_channel", snd_update_channel)
             else
@@ -4970,11 +5079,7 @@ function _snd_smart_update(force, ref)
             -- about the plugin itself, and a release that only touches the XML
             -- -- which several fixes have been -- changes no module at all.
             -- Returning here would leave that release permanently unreachable.
-            if ref then
-                _snd_update_plugin_file_from(ref)
-            else
-                _snd_update_plugin_file_if_stale()
-            end
+            _snd_update_plugin_file_from(ref)
             return
         end
 
@@ -5079,11 +5184,7 @@ function _snd_smart_update(force, ref)
                     -- was never called from anywhere. So a user could run
                     -- 'snd update', watch twenty modules download, reload, and
                     -- still be told an update was available, forever.
-                    if ref then
-                        _snd_update_plugin_file_from(ref)
-                    else
-                        _snd_update_plugin_file_if_stale()
-                    end
+                    _snd_update_plugin_file_from(ref)
                 end
             end)
         end
@@ -5165,7 +5266,13 @@ end
 -- because a dev branch's version does not change between pushes, so nothing
 -- would look stale.
 function xset_snd_dev_update(name, line, wildcards)
-    _snd_smart_update(true, SND_DEV_BRANCH)
+    local want   = wildcards and (wildcards.branch or wildcards[1])
+    local branch = snd_dev_branch(want ~= "" and want or nil)
+    if not branch then
+        ErrorNote("SnD: '", tostring(want), "' is not a usable branch name.")
+        return
+    end
+    _snd_smart_update(true, branch)
 end
 
 -- ─── EAGER LOCAL LOAD ────────────────────────────────────────────────────────
@@ -5242,17 +5349,17 @@ local _snd_subroutines = {
     "xcp_arg", "xcp_noarg", "xcp_set_action_mode", "xcp_toggle_quest_targeting",
     "xdb_clean", "xg_create_window", "xg_window_command", "xg_window_tabs_command", "xmap_rooms_linking_here",
     "xmapper_move", "xmark_list", "xmobdeaths_cmd", "xq_command",
-    "xrt_noarg", "xrun_to_alias", "xset_area_delete", "xset_area_edit_difficulty",
+    "xrt_noarg", "xrun_to_alias", "xset_area_delete", "xset_area_edit_difficulty", "xset_area_edit_include",
     "xset_area_edit_lock", "xset_area_edit_longrepop", "xset_area_edit_max", "xset_area_edit_min", "xset_area_edit_name",
     "xset_area_edit_noquest", "xset_area_edit_start", "xset_area_edit_vidblain", "xset_area_list",
     "xset_area_list_unset", "xset_autonav", "xset_autoreload", "xset_cols",
     "xset_con_overwrite", "xset_cp_reroll",
     "xset_debug", "xset_express", "xset_gq_dead", "xset_gq_nearest", "xset_kill_check", "xset_gq_refresh", "xset_gqalias", "xset_cpalias", "xset_qw_notes", "xset_window_buttons",  "xset_import_area_vars", "xset_kw",
     "xset_kw_list", "xset_kw_fix", "xset_kw_restore",
-    "xset_index_areas", "xset_level_area", "xset_level_area_reset", "xset_level_buffer",
+    "xset_index_areas", "xset_index_resetlevels", "xset_level_area", "xset_level_area_reset", "xset_level_buffer",
     "xset_mark_current", "xset_mark_set", "xset_marks_delete", "xset_marks_edit",
     "xset_marks_list", "xset_marks_search", "xset_maze", "xset_maze_delete",
-    "xset_maze_list", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express",
+    "xset_maze_list", "xset_smartscan", "xset_scan_players", "xset_room_window", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express",
     "xset_mob_levelok", "xset_mob_noaction", "xset_mob_nohunt", "xset_mob_noscan",
     "xset_mob_nowhere", "xset_mob_tags", "xset_mob_unexpress", "xset_mob_unique",
     "xset_noexp_tnl", "xset_nx", "xset_pathing", "xset_pathing_express",
@@ -5513,7 +5620,7 @@ end
         <alias enabled="y" match="^(?:xhelp|snd help)(?:\s(?<search>.*))?$" regexp="y" script="onHelp" sequence="100" ignore_case="y">
         </alias>
 
-        <alias match="^snd dev update$" script="xset_snd_dev_update" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd dev update(?: (?&lt;branch&gt;\S+))?$" script="xset_snd_dev_update" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias enabled="y" match="^snd force update$" script="xset_snd_force_update" regexp="y" sequence="100">
         </alias>
@@ -5685,6 +5792,9 @@ end
         <alias match="^xset autoreload ?(?<state>on|off)?$" script="xset_autoreload" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset autonav ?(?<state>on|off)?$" script="xset_autonav" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
+        <alias match="^xset roomwin(?: (?<state>on|off))?$" script="xset_room_window" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset smartscan(?: (?<mode>\S+))?$" script="xset_smartscan" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset scanplayers(?: (?<state>on|off))?$" script="xset_scan_players" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^mstep$" script="maze_step" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^mstop$" script="maze_stop_alias" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset mobarea\s*(?<args>.*)$" script="xset_mobarea" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
@@ -5819,6 +5929,7 @@ if current_activity == "gq" then do_gq_info() else do_cp_info() end</send>
         <alias match="^xset rlink(?: (?<r1>\d+) (?<r2>\d+)(?:\s+\{(?<note>[^}]*)\})?)?$" script="xset_rlink" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <!-- Area indexing from MUD 'areas keywords' output -->
+        <alias match="^xset index areas resetlevels$" script="xset_index_resetlevels" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset index(?: (?<target>areas|\S+))?$" script="xset_index_areas" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <!-- Custom area management (non-JSON areas) -->
@@ -5828,6 +5939,7 @@ if current_activity == "gq" then do_gq_info() else do_cp_info() end</send>
         <alias match="^xset area edit (?<key>\w+) start (?<roomid>\d+)$" script="xset_area_edit_start" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) min (?<level>\d{1,3})$" script="xset_area_edit_min" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) max (?<level>\d{1,3})$" script="xset_area_edit_max" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset area edit (?<key>\w+) include(?: (?<range>.+))?$" script="xset_area_edit_include" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) lock (?<lock>\d{1,3})$" script="xset_area_edit_lock" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) longrepop (?<val>on|off|0|1)$" script="xset_area_edit_longrepop" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) noquest (?<val>on|off|0|1)$" script="xset_area_edit_noquest" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>

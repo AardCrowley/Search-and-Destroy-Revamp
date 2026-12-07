@@ -166,6 +166,16 @@ local SP_DEFS = {
       help = "window stats",
       key = "panel_show_times", label = "Show Times", type = "toggle", is_global = true, default = "on" },
     { cat = "Behavior",
+      help = "xset roomwin",
+      key = "rooms_window",          label = "Room List Window",           type = "toggle", is_global = false, default = "off" },
+    { cat = "Behavior",
+      help = "xset smartscan",
+      key = "scan_mode",             label = "Smartscan",                  type = "cycle",  is_global = false, default = "highlight",
+      values = { "highlight", "target", "window", "none" } },
+    { cat = "Behavior",
+      help = "xset scanplayers",
+      key = "scan_players",          label = "Show Players on Scan",       type = "toggle", is_global = false, default = "on" },
+    { cat = "Behavior",
       help = "xset killcheck",
       key = "kill_check",            label = "Check After Each Kill",      type = "toggle", is_global = false, default = "on" },
     { cat = "Global Quest",
@@ -293,6 +303,9 @@ local function sp_edit(def)
                 debug_log_write("INFO", "Debug mode disabled."); debug_log_close()
             end
         end
+        if def.key == "rooms_window" and type(rooms_popup_refresh) == "function" then
+            rooms_popup_refresh()
+        end
         xg_draw_window()
         sp_draw()
 
@@ -307,6 +320,10 @@ local function sp_edit(def)
             end
         end
         snd_set_setting(def.key, next_val, def.is_global ~= false)
+        if def.key == "scan_mode" and next_val ~= "window"
+        and type(scan_popup_hide) == "function" then
+            scan_popup_hide()
+        end
         xg_draw_window()
         sp_draw()
     end

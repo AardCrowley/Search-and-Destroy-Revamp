@@ -163,6 +163,7 @@ Everything below is documented there in more detail.
 | `xw <mob>` | Send a series of `where N.mob` commands to find every instance |
 | `kk` / `ak` / `qk` | Set or execute a quick-kill sequence on your current target |
 | `mstep` | Move one room through a maze S&D is guiding you through |
+| `qs` | Scan for your target, the way `xset smartscan` says |
 
 ### Teaching it about the world
 
@@ -173,7 +174,10 @@ persistent.
 |---|---|
 | `xset mark` | Save named room shortcuts, used by `xrt` for navigation |
 | `xset area list` | List areas you have added, or areas still missing a start room |
-| `xset area edit <key> ...` | Set an area's start room, level range, or difficulty |
+| `xset area edit <key> ...` | Set an area's start room, minimum level, or difficulty |
+| `xset area edit <key> include <level\|min-max>` | Also search that area's rooms at extra levels |
+| `xset index areas resetlevels` | Put every area's level range back to what the game says |
+| `xset maze` | Mark where a maze starts; `xcp`, `go` and `nx` then run you straight there |
 | `xset mob <flag> <mob>` | Tag a mob: hide it, skip hunting it, pin its room, rate it |
 | `xset mobarea strike <row>` | When a mob fits several areas, never offer that area for it again (`restore`, `list`, `use` too) |
 | `xset mob express <mob>` | Skip the area start room for a mob you reliably find in one room |
@@ -190,6 +194,9 @@ persistent.
 | `snd history` | Your recent campaigns, quests and global quests; add `win` for the statistics window |
 | `xset buttons` | Show or hide the row of command buttons under the title bar |
 | `xset maze ...` | Maze guidance: `guide`, `links`, `import`, `forget` |
+| `xset smartscan <target\|highlight\|window\|none>` | What a scan does: your target only, highlight it, list it in a window, or nothing |
+| `xset scanplayers` | Show or hide players in scans |
+| `xset roomwin` | A window listing the rooms of the current search |
 | `snd changelog` | See what changed since your version, or the full history |
 | `snd update` | Update to the latest version |
 
@@ -225,6 +232,22 @@ The changes users notice most:
 For the full list — every feature, every fix — run `snd changelog` in-game or
 read [changelog.md](changelog.md).
 
+### New in 6.0.8
+
+* **Scans your way.** `xset smartscan` chooses between your target only,
+  everything with targets highlighted (the default), a window listing where your
+  target is, or nothing at all. `xset scanplayers` shows or hides players.
+* **Maze starts.** `xcp`, `go` and `nx` run you straight to the start you marked
+  with `xset maze`.
+* **Room list window** (`xset roomwin on`), and equally likely rooms are now
+  ordered by the shortest way through them.
+* **Level ranges.** `xset area edit <key> include` searches an area at extra
+  levels (Prosper's Island 200-201 is built in), and
+  `xset index areas resetlevels` restores the game's ranges.
+* **Updates follow releases**, so `snd update` only ever gets a published
+  version.
+* Fixes for Vidblain routing and walking with `xrt start`; see the changelog.
+
 ### New in 6.0.7
 
 * **Maze guidance.** S&D learns Aardwolf's shuffling mazes as you walk them —
@@ -249,7 +272,7 @@ read [changelog.md](changelog.md).
 
 ## Updating
 
-Run **`snd update`**. It checks for a newer version, downloads only what
+Run **`snd update`**. It checks for a newer release, downloads only what
 changed, and tells you what it did.
 
 The first time you load a new version, S&D shows you what changed since the one

@@ -364,15 +364,9 @@ function quick_scan()
     end
     if has_target() then
         sound_not_played = true  -- suppress "target nearby" beep when scan fires as part of a deliberate search
-        local kw = snd_target_keyword()
-        if not kw then
-            InfoNote("SnD: no keyword for the current target -- set one with 'xset kw'.")
-            return
-        end
-        Send(string.format("scan %s", kw))
-    else
-        Send("scan")
     end
+    local kw = scan_mode() == "target" and has_target() and snd_target_keyword()
+    Send(kw and ("scan " .. kw) or "scan")
 end
 
 function smart_scan()
@@ -381,8 +375,10 @@ function smart_scan()
             InfoNote("SnD: Skipping scan — mob is tagged noscan.")
             return
         end
-        running_smart_scan = true
-        SendNoEcho("scan")
+        local mode = scan_mode()
+        local kw = mode == "target" and snd_target_keyword()
+        running_smart_scan = mode ~= "none"
+        SendNoEcho(kw and ("scan " .. kw) or "scan")
     else
         quick_scan()
     end

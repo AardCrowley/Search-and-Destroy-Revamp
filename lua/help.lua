@@ -380,7 +380,7 @@ local TOPICS = {
             },
             {
                 heading = "smartscan",
-                text    = "Scan for your targets only.  Falls back to 'con' when a potential noscan target is detected in the room.",
+                text    = "Scan as 'xset smartscan' says, and say so when no target is in sight.  Falls back to 'con' when a potential noscan target is detected in the room.",
             },
             {
                 heading = "con",
@@ -396,7 +396,7 @@ local TOPICS = {
             },
             {
                 heading = "qs",
-                text    = "Quick-scan: look only for your current target mob, skipping everything else.",
+                text    = "Quick-scan: scan as 'xset smartscan' says.  Skipped for a mob tagged noscan.",
             },
             {
                 heading = "none",
@@ -536,13 +536,13 @@ local TOPICS = {
         aliases  = { "scan", "quick scan" },
         category = "Scanning & Hunting",
         syntax   = { "qs" },
-        summary  = "Scan for your current campaign/gquest/quest target in the room.",
+        summary  = "Scan for your target, as 'xset smartscan' says.",
         sections = {
             {
-                text = "Performs a scan looking specifically for your current target mob.  Results are stored in the mob database for future room lookups.",
+                text = "Scans according to 'xset smartscan'.  By default it shows everything the game sends: campaign, gquest and quest mobs are tagged and highlighted, as is a mob you named with 'qw <mob>' or 'ht <mob>' (tagged [T]).  Results are stored in the mob database for future room lookups.",
             },
         },
-        see_also = { "xset nx", "qw" },
+        see_also = { "xset smartscan", "xset nx", "qw" },
     },
 
     {
@@ -739,6 +739,48 @@ local TOPICS = {
             },
         },
         see_also = { "cp|gq" },
+    },
+
+    {
+        key      = "xset roomwin",
+        category = "Navigation",
+        aliases  = { "roomwin", "room list window" },
+        syntax   = { "xset roomwin [on|off]" },
+        summary  = "A small window listing the rooms 'go N' and 'nx' walk.",
+        sections = {
+            {
+                text = "Off by default.  When on, every room search (xcp, qw, go) fills a window with the rooms in 'go N' order, so you do not have to scroll back for them.  '>' marks the room you are headed to and '+' the rooms you have already been in; a kill forgets the visits for that mob.  Click a room to go there.  [x] closes it until the next search, and it closes by itself when the campaign, gquest or quest the list was for is over.  Rooms are listed most likely first; equally likely rooms are ordered to walk the least.  The setting is per character.",
+            },
+        },
+        see_also = { "xcp", "xset maze" },
+    },
+
+    {
+        key      = "xset smartscan",
+        category = "Scanning & Hunting",
+        aliases  = { "smartscan", "scan mode", "scan window" },
+        syntax   = { "xset smartscan [target|highlight|window|none]" },
+        summary  = "Choose what S&D does with a scan.",
+        sections = {
+            {
+                text = "highlight (default): scan everything; targets are tagged and highlighted.  target: 'qs' and the smartscan arrival action scan for your current target only (no 'con' check for hidden mobs).  window: scan everything as the game sends it and list where your current target is (or every target, if none is chosen) in a small window.  none: no tags, highlight, sounds or 'con' check.  A 'scan' you type yourself is never narrowed.  The setting is per character.",
+            },
+        },
+        see_also = { "qs", "xset nx" },
+    },
+
+    {
+        key      = "xset scanplayers",
+        category = "Scanning & Hunting",
+        aliases  = { "scanplayers", "show players on scan" },
+        syntax   = { "xset scanplayers [on|off]" },
+        summary  = "Show or hide players in scan output.",
+        sections = {
+            {
+                text = "On by default.  Players are the lines flagged (P) or (Player).  When off they are left out of every scan, in every smartscan mode.  The setting is per character.",
+            },
+        },
+        see_also = { "xset smartscan", "qs" },
     },
 
     {
@@ -1039,14 +1081,14 @@ local TOPICS = {
             "xset maze list       (list all saved maze entrances)",
             "xset maze del <id>   (remove maze entrance by room ID)",
         },
-        summary  = "Mark a room as a maze entrance so it sorts first in search results.",
+        summary  = "Mark where a maze starts, so xcp and go run you there.",
         sections = {
             {
-                text = "Toggles the current room as the entrance to a maze-type area.  When a mob is found in a room with the same name as a registered maze entrance, that maze room is sorted to the top of your search results — so S&D sends you to the correct starting point instead of a random room with that name.",
+                text = "Toggles the current room as the start of a maze.  Stand where you want to begin navigating and type it once.  That room is sorted to the top of search results of the same name.",
             },
             {
-                heading = "It also changes how that ONE room routes",
-                text    = "A maze's exits shuffle in-game, so the mapper's distance data through a flagged room is not trustworthy for planning a route. A campaign or gquest target whose specific room IS a flagged maze room is routed to the area's start room instead of walked to directly. This only applies to the flagged room itself — a target well before the maze, in the same area, still routes straight there. If a target genuinely needs to go to a specific room behind a maze, set up 'xset rlink' for it instead of flagging more rooms here.",
+                heading = "xcp, go and nx run you to it",
+                text    = "When a target is in that maze, one command takes you to the marked start and you navigate from there.  A target counts as in the maze when its room has the same name as the marked start, or the mapper has no path to it (in an area with a marked start).  If S&D has learned a way through (see 'mstep'), it guides you instead.  It does not redirect you once you are at the start or inside the maze.  A configured 'xset rlink' still takes precedence.",
             },
             {
                 heading = "xset maze list",
@@ -1070,7 +1112,8 @@ local TOPICS = {
             "xset area del <key>                      (remove a custom area entry)",
             "xset area edit <key> start <roomid>      (set start room)",
             "xset area edit <key> min <level>         (set minimum level)",
-            "xset area edit <key> max <level>         (set maximum level)",
+            "xset area edit <key> include <level|min-max>  (also search this area at these levels)",
+            "xset area edit <key> include clear       (remove your extra levels)",
             "xset area edit <key> lock <level>        (set lock level)",
             "xset area edit <key> difficulty <1-5>    (set area difficulty rating)",
             "xset area edit <key> noquest <on|off>    (mark area as no-quest)",
@@ -1097,7 +1140,7 @@ local TOPICS = {
             },
             {
                 heading = "xset area edit <key> ...",
-                text    = "Edits one field of a custom area record.  'start' sets the preferred start room by room ID.  'min' and 'max' set the level range used for tier-adjusted area matching.  'difficulty' sets a 1–5 rating used to prioritize this area during CP route planning — lower numbers are visited first.  'noquest on' marks the area as ineligible for campaign/GQ targets.  'vidblain on' marks it as a Vidblain-style area.",
+                text    = "Edits one field of a custom area record.  'start' sets the preferred start room by room ID.  'min' sets the lowest level of the range used for area matching.  'include' adds a level or range (e.g. 'include 200-201') at which the area's rooms are also searched, without widening the levels in between; it works on any area, base areas too.  Prosper's Island already includes 200-201.  'difficulty' sets a 1–5 rating used to prioritize this area during CP route planning — lower numbers are visited first.  'noquest on' marks the area as ineligible for campaign/GQ targets.  'vidblain on' marks it as a Vidblain-style area.",
             },
         },
         see_also = { "xset mark", "xset index", "xset maze" },
@@ -1218,6 +1261,7 @@ local TOPICS = {
         syntax   = {
             "xset index areas          (index all areas, range 0–300)",
             "xset index <zone>         (index one area by keyword)",
+            "xset index areas resetlevels  (put level ranges back to the game's)",
         },
         summary  = "Import area data from the MUD into the S&D database.",
         sections = {
@@ -1227,6 +1271,10 @@ local TOPICS = {
             {
                 heading = "Fixing a wrong level range",
                 text    = "Mob or keyword data brought in from an earlier version can reference an area before it has ever been indexed. When that happens a placeholder row is created just to hold the area's key and name, with no real level range -- which defaults to 1-201, wide enough to never filter anything out. Room-name matches then can't tell your area apart from every other one sharing that room name. Running this command fills the real range in for any such placeholder; areas that already have real data (from areas.json or a previous run) are left as they are.",
+            },
+            {
+                heading = "xset index areas resetlevels",
+                text    = "Asks the game for every area and replaces the stored level ranges with its answer, base areas included, undoing 'xset area edit <key> min'. It also removes your 'xset level' overrides and 'include' levels, and lists what it removed. Start rooms, difficulty and other area settings are kept, as are the built-in extras (Prosper's Island 200-201, Outer Space up to 201). Areas the game does not list are left alone.",
             },
             {
                 heading = "Auto-detection",
@@ -1263,20 +1311,20 @@ local TOPICS = {
         syntax   = {
             "snd update              (update to the latest release)",
             "snd force update        (re-download every module regardless)",
-            "snd dev update          (pull from the development branch)",
+            "snd dev update [branch] (pull work in progress; main unless you name one)",
         },
         summary  = "Update Search & Destroy to the latest version.",
         sections = {
             {
-                text = "Downloads and installs the latest released version of S&D. Modules are fetched first -- only the ones that actually changed -- and then the plugin file itself if a newer release is out.\n\nWhen only modules changed, type 'snd reload' afterwards to apply them. When the plugin file is replaced it reloads on its own. Your database and settings are never touched by an update.",
+                text = "Looks up the latest published GitHub release. If its version is greater than yours, everything is downloaded from that release: the modules that actually changed first, then the plugin file. If it is not greater, nothing happens. Work the author has pushed but not released never reaches you.\n\nWhen only modules changed, type 'snd reload' afterwards to apply them. When the plugin file is replaced it reloads on its own. Your database and settings are never touched by an update.",
             },
             {
                 heading = "snd dev update",
-                text    = "Pulls modules and the plugin file from the development branch rather than a release, for testing work in progress. Always a full re-download, since a development branch's version does not change between pushes, and it says clearly that you are on a development build. Run a normal 'snd update' to get back onto releases.",
+                text    = "Pulls modules and the plugin file from a branch rather than a release, for testing work in progress: main by default, or the branch you name ('snd dev update my-branch'). Always a full re-download, since a branch's version does not change between pushes, and it says clearly that you are on a development build. Run a normal 'snd update' to get back onto releases -- it only moves you when a release newer than your version exists, so 'snd force update' re-downloads the latest release over a development build.",
             },
             {
                 heading = "snd force update",
-                text    = "Re-downloads every module whether or not it already matches the published version -- for when an update looks wrong, or a file has been damaged. If you had edited a module yourself, your copy is saved alongside it as <file>.backup before being replaced.",
+                text    = "Re-downloads every module of the latest release whether or not it already matches -- for when an update looks wrong, or a file has been damaged. If you had edited a module yourself, your copy is saved alongside it as <file>.backup before being replaced.",
             },
         },
         see_also = { "snd reload", "snd version", "snd changelog", "snd check_update" },

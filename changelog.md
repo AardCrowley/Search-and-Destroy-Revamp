@@ -1,3 +1,64 @@
+# v6.0.8
+
+## New
+
+- **`xset scanplayers on|off`** (or "Show Players on Scan" in settings) shows or
+  hides players, the `(P)` / `(Player)` lines, in scans.
+- **`xset smartscan <target|highlight|window|none>`** chooses what a scan does:
+  your target only, everything with targets highlighted (default), everything
+  with a window listing where your target is, or nothing at all. Also in
+  settings.
+- **Scans show everything and highlight your target.** Players, other mobs and
+  other directions are no longer hidden, and `qs` now sends a plain `scan`.
+  Campaign, gquest and quest mobs, and a mob you named with `qw` or `ht`, are
+  tagged and highlighted. The `con` that smart scan runs for a hidden mob lists every
+  mob too.
+- **The room list window closes when its campaign, gquest or quest is over.**
+- **Extra levels for an area: `xset area edit <key> include <level|min-max>`.**
+  Room campaigns and gquests then also look in that area at those levels,
+  without widening everything in between. Prosper's Island includes 200-201 out
+  of the box, so its theatre rooms (Back Stage and the rest) show up again.
+  `include` replaces `xset area edit <key> max`.
+- **`xset index areas resetlevels`** puts every area's level range back to what
+  the game says and removes your `xset level` and `include` settings, listing
+  them.
+- **`xcp`, `go` and `nx` run you to your marked maze start.** Mark where you want
+  to begin with `xset maze`. When a target is in that maze (its room has the
+  same name as the start, or the mapper has no path to it), one command takes
+  you there. Before, you were sent to the area entrance or to a room the mapper
+  could not really reach.
+- **Room list window.** `xset roomwin on` (or "Room List Window" in settings)
+  keeps the rooms of the current search in a small window: `>` marks the room
+  you are headed to, `+` the ones you have visited, and clicking a room goes
+  there.
+- **Better order for same-named rooms.** Most likely first, as before; equally
+  likely rooms are now ordered by the shortest way through them from where you
+  stand, instead of by room number.
+
+## Changes
+
+- **Updates follow releases, not the main branch.** `snd update` and the
+  automatic "new version available" banner now ask GitHub for the latest
+  published release. It is an update only when that release's version is
+  greater than yours, and every file (modules, manifest, plugin) is then
+  downloaded from that release's tag. Before, both read `VERSION` and the
+  manifest from `main`, so anything pushed there reached every player who ran
+  `snd update`, finished or not. If GitHub can't be reached, nothing is
+  updated. `snd force update` re-downloads the latest release.
+- **`snd dev update [branch]`** pulls from `main` by default, or from a branch
+  you name, so work in progress can be tried without a release.
+
+## Bug Fixes
+
+- **Fixed: `xrt` / `xrun` could not route into Vidblain.** The Vidblain check was
+  given an area key (or nothing, for a mark) where it expects a room id, so
+  `xset vidblain` never took effect for `xrt`, `xrun`, or marks inside Vidblain.
+  It now checks the destination room. Note the setting still only applies below
+  the portal level set with `xset vidblain level`.
+- **Fixed: `xrt start` and `xmap move <id> walk` failed** ("The mapper goto
+  command expects a room id"). Walking without portals now uses
+  `mapper walkto <id>`; running is a plain `mapper goto <id>`.
+
 # v6.0.7
 
 ## New

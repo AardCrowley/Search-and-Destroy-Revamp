@@ -1216,6 +1216,67 @@ function xset_index_areas(name, line, wildcards)
     )
 end
 
+-- Put every stored level range back to what the game says, then drop the
+-- player's own level settings ('xset level', 'area edit include'). Nothing is
+-- touched unless the answer actually lists areas.
+local function _areas_reset_levels(captured_styles)
+    local areas = {}
+    for _, ls in ipairs(captured_styles) do
+        areas[#areas+1] = _parse_area_keywords_line(_join_styles(ls))
+    end
+    if #areas == 0 then
+        ErrorNote("SnD: resetlevels - the game listed no areas, so nothing was changed. " ..
+                  "Try again while awake.")
+        return
+    end
+
+    local db, changed = db_open(), 0
+    local ok, err = pcall(function()
+        execute_in_transaction(db, function(db)
+            for _, a in ipairs(areas) do
+                -- Outer Space is listed up to 175, but 201s are sent there too.
+                local max_l = (a.key == "sohtwo" and a.max_l == 175) and 201 or a.max_l
+                dbcheck(db, db:exec(
+                    "UPDATE areas SET minlvl=" .. a.min_l .. ", maxlvl=" .. max_l ..
+                    " WHERE key=" .. fixsql(a.key) ..
+                    " AND (minlvl IS NOT " .. a.min_l .. " OR maxlvl IS NOT " .. max_l .. ")"
+                ), "resetlevels")
+                changed = changed + db:changes()
+            end
+        end)
+    end)
+    db_close(db)
+    if not ok then
+        ErrorNote("SnD: resetlevels - failed: " .. tostring(err))
+        return
+    end
+
+    _areas_index_process(captured_styles, true)   -- areas not stored yet
+    InfoNote(string.format("SnD: Level ranges reset from the game - %d area(s) corrected.", changed))
+
+    for _, s in ipairs{ { "area_level_overrides", "'xset level' override" },
+                        { "area_level_includes",  "included level" } } do
+        local gone = {}
+        for arid, mn, mx in (snd_get_setting(s[1], "") or ""):gmatch("([^,:]+):(%d+):(%d+)") do
+            gone[#gone+1] = arid .. " " .. (mn == mx and mn or (mn .. "-" .. mx))
+        end
+        if #gone > 0 then
+            snd_set_setting(s[1], "", true)
+            InfoNote("SnD: Removed your " .. s[2] .. "(s): " .. table.concat(gone, ", ") .. ".")
+        end
+    end
+    InfoNote("SnD: Run 'cp check' or 'gq check' to rebuild the list.")
+end
+
+-- Alias handler: 'xset index areas resetlevels'
+function xset_index_resetlevels(name, line, wildcards)
+    InfoNote("SnD: Resetting area level ranges from 'areas keywords 0 300'...")
+    Capture.untagged_output("areas keywords 0 300", true, false, false,
+        _areas_reset_levels, false, function()
+            ErrorNote("SnD: resetlevels - the game did not answer in time, so nothing was changed.")
+        end, 30)
+end
+
 -- Called from OnPluginBroadcast when room.info fires with a new zone.
 -- Silently indexes the zone if it's not yet in the areas table.
 local _last_auto_indexed_zone = nil

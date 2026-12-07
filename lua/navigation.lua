@@ -118,6 +118,7 @@ function action_on_destination_arrived()
 end
 
 function set_going_to_room(room_id)
+    if type(rooms_popup_destination) == "function" then rooms_popup_destination(room_id) end
     -- Guard nil: tostring(nil) is the string "nil", which can never equal a
     -- real room number, so the arrival action would silently never fire.
     -- Callers such as xcp_goto_target pass get_start_room(...) straight in,
@@ -168,6 +169,7 @@ function xrt_noarg(name, line, wildcards)
         else
             gotoList  = { [0] = arid, [1] = tostring(roomid) }
             next_room = tostring(roomid)
+            if rooms_popup_list then rooms_popup_list(current_target.name) end
         end
     elseif arid and arid ~= "" then
         -- Area known but no specific room found in mapper: go to area start.
@@ -215,8 +217,8 @@ end
 -- Navigate to a specific room ID.
 -- rmid: room ID (string or number)
 -- arid: area key (optional; used for Vidblain check)
--- speed: "walk" | nil (nil = current mapper speed)
-function goto_room_id(rmid, arid, speed)
+-- speed: "walk" (no portals: mapper walkto) | nil / "run" (mapper goto)
+function goto_room_id(rmid, arid, speed, no_maze_start)
     -- A new walk: whatever was being guided is given up.
     if type(maze_stop) == "function" then maze_stop(true) end
     -- Do NOT fall back to the global 'speed' variable here.  The mapper plugin
@@ -225,24 +227,30 @@ function goto_room_id(rmid, arid, speed)
     -- walk) pass it directly.
     arid = arid or ""
 
-    if is_vidblain_area(arid) then
-        local cur_arid = gmcp("room.info.zone") or ""
-        if not is_vidblain_area(cur_arid) then
-            vidblain_nav(rmid, arid)
+    -- is_vidblain_area() takes a ROOM id. It was given the area key (or "" for a
+    -- mark), which never matched, so the Vidblain route was never used.
+    if is_vidblain_area(rmid) then
+        local here = gmcp("room.info.num")
+        if not here or not is_vidblain_area(here) then
+            vidblain_nav(rmid, arid, no_maze_start)
             return
         end
     end
 
     -- No mapper path but a learned way through a maze: maze.lua takes it.
-    if type(maze_takeover) == "function" and maze_takeover(rmid, arid) then return end
+    if type(maze_takeover) == "function" and maze_takeover(rmid, arid, no_maze_start) then
+        return
+    end
 
     do_mapper_goto(rmid, speed)
 end
 
 -- Send the mapper goto command.
+-- 'mapper goto' takes only a room id. Walking without portals is its own
+-- command, 'mapper walkto'; "run" is what goto already does.
 function do_mapper_goto(rmid, speed)
-    if speed and speed ~= "" then
-        Execute("mapper goto " .. rmid .. " " .. speed)
+    if speed == "walk" then
+        Execute("mapper walkto " .. rmid)
     else
         Execute("mapper goto " .. rmid)
     end
@@ -283,7 +291,7 @@ function go_link_arrived_at_near_side()
     ))
     -- Attempt mapper path to the far room.  Inside a maze this will fail, in
     -- which case the player navigates manually and execute_in_room still fires.
-    goto_room_id(tostring(far), arid)
+    goto_room_id(tostring(far), arid, nil, true)
     -- Clear link state when the far room is reached.
     execute_in_room(far, function()
         _go_link_near_roomid = nil
@@ -338,7 +346,7 @@ function go_to_current_target()
                     "SnD: Quest room %d is behind a link — navigating to entrance %d first.",
                     roomid, near
                 ))
-                goto_room_id(tostring(near), arid)
+                goto_room_id(tostring(near), arid, nil, true)
                 execute_in_room(near, go_link_arrived_at_near_side)
             else
                 -- Navigate directly; build nx list only if not already done.
@@ -352,6 +360,7 @@ function go_to_current_target()
                     else
                         gotoList  = { [0] = arid, [1] = tostring(roomid) }
                         next_room = tostring(roomid)
+                        if rooms_popup_list then rooms_popup_list(current_target.name) end
                     end
                 end
             end
@@ -384,7 +393,7 @@ function go_to_current_target()
                     "SnD: Target room %d is behind a link — navigating to entrance %d first.",
                     roomid, near
                 ))
-                goto_room_id(tostring(near), t.arid)
+                goto_room_id(tostring(near), t.arid, nil, true)
                 execute_in_room(near, go_link_arrived_at_near_side)
                 if type(xg_draw_window) == "function" then xg_draw_window() end
                 return
@@ -446,7 +455,7 @@ function goto_number(name, line, wildcards)
                 InfoNote(string.format(
                     "SnD: Target room %d is behind a link — navigating to entrance %d first.",
                     tonumber(dest), link_near))
-                goto_room_id(tostring(link_near), gotoArea)
+                goto_room_id(tostring(link_near), gotoArea, nil, true)
                 execute_in_room(link_near, go_link_arrived_at_near_side)
             else
                 set_going_to_room(next_room)
@@ -657,10 +666,7 @@ function gq_found_rooms(t)
             " AND CAST(uid AS INTEGER) IN (" .. table.concat(ids, ",") .. ")"
         ) do
             local rid = tonumber(row.uid)
-            if rid and (not t.roomName or t.roomName == "" or row.name == t.roomName)
-            -- A maze room is only worth walking to when a link leads there.
-            and (find_room_link_near(rid)
-                 or not (type(is_maze_room) == "function" and is_maze_room(rid))) then
+            if rid and (not t.roomName or t.roomName == "" or row.name == t.roomName) then
                 out[#out + 1] = { rmid = rid, name = row.name }
             end
         end
@@ -686,6 +692,7 @@ local function goto_found_room(t, rooms, arrival)
     for i, r in ipairs(rooms) do gotoList[i] = r.rmid end
     gotoArea, gotoIndex, next_room = t.arid, 1, tostring(rid)
     _room_list_for = t.mob
+    if rooms_popup_list then rooms_popup_list(t.mob, rooms) end
 
     InfoNote(string.format("SnD: closest room '%s' has been in is %s (%d). %s",
         t.mob, tostring(rooms[1].name), rid,
@@ -704,7 +711,7 @@ local function goto_found_room(t, rooms, arrival)
         _go_link_near_roomid = link_near
         _go_link_far_roomid  = rid
         _go_link_far_arid    = t.arid
-        goto_room_id(tostring(link_near), t.arid)
+        goto_room_id(tostring(link_near), t.arid, nil, true)
         execute_in_room(link_near, go_link_arrived_at_near_side)
     else
         goto_room_id(tostring(rid), t.arid)
@@ -734,6 +741,7 @@ local function gq_goto_target(t, arrival)
 
     InfoNote("SnD: '", t.mob, "' has no recorded room -- going to ", t.arid, " to look.")
     gotoList = { [0] = t.arid }
+    if rooms_popup_list then rooms_popup_list(t.mob) end
     execute_in_area(t.arid, arrival)
     if gmcp("room.info.zone") ~= t.arid then xrun_to(t.arid, true) end
     return true
@@ -941,6 +949,7 @@ function xcp_goto_target(index)
                 xrun_to(dest, true)
             end
             if type(xg_draw_window) == "function" then xg_draw_window() end
+            if type(rooms_popup_refresh) == "function" then rooms_popup_refresh() end
             return
         else
             -- Stale save (mob dead or CP changed) — discard it.
@@ -955,6 +964,7 @@ function xcp_goto_target(index)
     gotoIndex = 1
     next_room = -1
     gotoList  = {}
+    if type(rooms_popup_refresh) == "function" then rooms_popup_refresh() end
 
     set_target_from_main_target_list(index)
 
@@ -984,20 +994,11 @@ function xcp_goto_target(index)
         snd_get_setting("xcp_action_mode", "qw")))
 
     if express then
-        -- Express: go directly to the highest-kill room.
-        -- Exception: if the specific room itself is a registered maze
-        -- entrance/interior, it is unreachable by normal navigation (maze
-        -- exits shuffle in-game). Fall back to routing to the area start room
-        -- so the player arrives at the maze entrance and can navigate
-        -- manually. Also fall back when no specific roomid is recorded.
-        --
-        -- This used to check whether the target's AREA contained a maze room
-        -- anywhere, not whether the target's own room was one -- so any
-        -- express target sharing an area with a maze, however far from it,
-        -- was routed to the area entrance instead of straight to its own
-        -- room. is_maze_room() (areas.lua) is the per-room check pathing.lua
-        -- already uses for the same distinction; this now matches it.
-        -- A maze room does not have to mean the area entrance: 'xset rlink'
+        -- Express: go directly to the highest-kill room. When that room is
+        -- inside a maze with a marked start, goto_room_id runs to the start
+        -- (maze_takeover). The area fallback is only for a target with no
+        -- recorded room.
+        -- A maze room does not have to mean the marked start: 'xset rlink'
         -- exists precisely for a room the mapper cannot reach directly but
         -- CAN reach via a known entrance -- go_to_current_target ('go') has
         -- honored a configured link this way for a while; xcp_goto_target
@@ -1012,17 +1013,13 @@ function xcp_goto_target(index)
         -- room) was still ignored. A configured link is a deliberate,
         -- opt-in answer from the player, so it is checked first and
         -- unconditionally now -- go's own check never had this
-        -- restriction either. is_maze_room() only decides the fallback
-        -- when no link exists at all.
+        -- restriction either.
         local use_area_fallback = false
         local link_near = nil
         if not t.roomid or tonumber(t.roomid) == nil or tonumber(t.roomid) == 0 then
             use_area_fallback = true
         else
             link_near = find_room_link_near(t.roomid)
-            if not link_near and type(is_maze_room) == "function" and is_maze_room(t.roomid) then
-                use_area_fallback = true
-            end
         end
 
         if link_near then
@@ -1038,10 +1035,10 @@ function xcp_goto_target(index)
             InfoNote(string.format(
                 "SnD: Express target room %d is behind a link — navigating to entrance %d first.",
                 tonumber(t.roomid), link_near))
-            goto_room_id(tostring(link_near), t.arid)
+            goto_room_id(tostring(link_near), t.arid, nil, true)
             execute_in_room(link_near, go_link_arrived_at_near_side)
         elseif use_area_fallback then
-            InfoNote("SnD: Express target is in a maze area — routing to area entrance instead of specific room.")
+            InfoNote("SnD: Express target has no recorded room — routing to the area.")
             gotoList[0] = t.arid
             if arrival then execute_in_area(t.arid, arrival) end
             xrun_to(t.arid, true)
@@ -1054,7 +1051,6 @@ function xcp_goto_target(index)
             -- ends the attempt with nothing looking for the mob.
             set_xcp_arrival_action(arrival)
             set_going_to_room(t.roomid)
-            goto_room_id(tostring(t.roomid), t.arid)
             -- Said out loud, not just to the debug log. An express target
             -- walks straight to one room instead of the area entrance, which
             -- looks like ordinary routing gone wrong unless you are told --
@@ -1062,6 +1058,7 @@ function xcp_goto_target(index)
             InfoNote("SnD: Express target — going straight to room ",
                      tostring(t.roomid), ", where you have killed it before. ",
                      "'nx' cycles the other rooms of that name.")
+            goto_room_id(tostring(t.roomid), t.arid)
 
             -- Also find and display all similarly-named rooms so the player
             -- can use nx to cycle through them if the mob isn't in the express
@@ -1095,6 +1092,7 @@ function xcp_goto_target(index)
                 -- Fallback if room name is unavailable.
                 gotoList    = { [0] = t.arid, [1] = t.roomid }
                 next_room   = t.roomid
+                if rooms_popup_list then rooms_popup_list(t.mob) end
             end
         end
 
@@ -1142,7 +1140,7 @@ function xcp_goto_target(index)
                 InfoNote(string.format(
                     "SnD: Target room %s is behind a link — navigating to entrance %d first.",
                     rid, link_near))
-                goto_room_id(tostring(link_near), t.arid)
+                goto_room_id(tostring(link_near), t.arid, nil, true)
                 execute_in_room(link_near, go_link_arrived_at_near_side)
             else
                 set_xcp_arrival_action(arrival)
@@ -1449,8 +1447,9 @@ end
 
 -- ─── VIDBLAIN NAVIGATION ─────────────────────────────────────────────────────
 
-function vidblain_nav(rmid, arid)
-    vidblain_nav_tbl = {i=0, j=0, k=0, rmid=rmid, arid=arid, stat=current_character_state}
+function vidblain_nav(rmid, arid, no_maze_start)
+    vidblain_nav_tbl = {i=0, j=0, k=0, rmid=rmid, arid=arid, stat=current_character_state,
+                        no_maze_start=no_maze_start}
     EnableTimer("execute_in_area_timer",  false)
     EnableTimer("vidblain_nav_timer",     true)
     Execute("mapper goto 11910")
@@ -1478,7 +1477,10 @@ function vidblain_nav_tick()
             vnt.j = vnt.j + 1
             if vnt.j > 3 then
                 EnableTimer("vidblain_nav_timer", false)
-                do_mapper_goto(vnt.rmid, "walk")
+                if not (type(maze_takeover) == "function"
+                        and maze_takeover(vnt.rmid, vnt.arid, vnt.no_maze_start)) then
+                    do_mapper_goto(vnt.rmid, "walk")
+                end
                 execute_in_area(vnt.arid, execute_in_area_tbl.f)
                 vidblain_nav_tbl = {i=0, j=0, k=0, rmid="", arid="", stat=1}
             end
@@ -1542,6 +1544,69 @@ function search_rooms_fuzzy(room, arid, mob_name)
     _search_rooms(q, (mob_name ~= "") and mob_name or nil)
 end
 
+-- Order same-named rooms: most often seen first, and among equally likely
+-- ones the nearest next, so walking the list covers them with little
+-- backtracking. old_order ({ [rmid] = position }) keeps a list that is already
+-- being walked from reshuffling when the search runs again from elsewhere.
+function order_rooms(results, from, old_order)
+    local function seen(v) return v.seen_count or 0 end
+    table.sort(results, function(a, b)
+        if seen(a) ~= seen(b) then return seen(a) > seen(b) end
+        if old_order and old_order[a.rmid] and old_order[b.rmid] then
+            return old_order[a.rmid] < old_order[b.rmid]
+        end
+        return a.rmid < b.rmid
+    end)
+    local cur = tonumber(from)
+    -- A path search per room: not worth it for very long lists.
+    if old_order or not cur or #results < 2 or #results > 60
+    or type(pathing_distances) ~= "function" then
+        return results
+    end
+
+    local out, i = {}, 1
+    while results[i] do
+        local group = {}
+        local n = seen(results[i])
+        while results[i] and seen(results[i]) == n do
+            group[#group + 1] = results[i]
+            i = i + 1
+        end
+        while #group > 0 do
+            local ids = {}
+            for _, v in ipairs(group) do ids[#ids + 1] = v.rmid end
+            local dist = pathing_distances(cur, ids)
+            local best, best_d
+            for k, v in ipairs(group) do
+                local d = dist[tostring(v.rmid)]
+                if d and (not best_d or d < best_d) then best, best_d = k, d end
+            end
+            if not best then
+                for _, v in ipairs(group) do out[#out + 1] = v end
+                break
+            end
+            cur = group[best].rmid
+            out[#out + 1] = table.remove(group, best)
+        end
+    end
+    for k, v in ipairs(out) do results[k] = v end
+    return results
+end
+
+-- The positions of the list in hand, when it holds exactly these rooms.
+local function walked_order(results)
+    local pos, count = {}, 0
+    for i = 1, #(gotoList or {}) do
+        local id = tonumber(gotoList[i])
+        if id and not pos[id] then pos[id] = i; count = count + 1 end
+    end
+    if count == 0 or count ~= #results then return nil end
+    for _, v in ipairs(results) do
+        if not pos[v.rmid] then return nil end
+    end
+    return pos
+end
+
 -- Internal: execute room search query and display results.
 function _search_rooms(query, mob_name, no_autonav)
     if not mapper_db_file then search_rooms_results({}, no_autonav, mob_name); return end
@@ -1589,13 +1654,14 @@ function _search_rooms(query, mob_name, no_autonav)
             r.seen_count = by_room[r.rmid] or 0
             r.percentage = total > 0 and (r.seen_count / total) or 0
         end
+    end
 
-        table.sort(results, function(a, b)
-            if a.seen_count ~= b.seen_count then
-                return a.seen_count > b.seen_count
-            end
-            return a.rmid < b.rmid
-        end)
+    local one_area = true
+    for _, v in ipairs(results) do
+        if v.arid ~= results[1].arid then one_area = false; break end
+    end
+    if mob_name or one_area then
+        order_rooms(results, tonumber((gmcp("room.info.num"))), walked_order(results))
 
         -- Promote maze start rooms to top.
         if type(mazeStartRooms) == "table" then
@@ -1797,6 +1863,7 @@ function search_rooms_results(results, no_autonav, mob_name)
     end
     print_full_room_notes(results, qw_room_notes)
     qw_room_notes = nil
+    if type(rooms_popup_set) == "function" then rooms_popup_set(mob_name, results) end
 
     -- Autonav (xset autonav on): when the search resolved to exactly one
     -- mapper room, navigate to it immediately instead of waiting for the

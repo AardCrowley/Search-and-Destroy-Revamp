@@ -617,12 +617,52 @@ local function room_area(uid)
     return area
 end
 
+-- The marked maze start ('xset maze') to run to instead of 'target', or nil.
+--
+-- A player marks the start so one command gets them to the maze. It is used
+-- when the target is in that maze: it has the same name as the marked start
+-- (maze rooms usually share one, and the mapper's exits there are stale), or
+-- the mapper has no path to it. Not when you are already at the start or
+-- inside the maze, and not for the start itself.
+local function marked_start_for(graph, here, target, reaches)
+    local marked = mazeStartRooms or {}
+    if marked[target] then return nil end
+    -- Already inside a maze: never send the player back out to its start.
+    if graph.maze[here] and not marked[here] then return nil end
+    local starts, named = {}, {}
+    local name = graph.name[target]
+    for id in pairs(marked) do
+        local n = tonumber(id)
+        if n and graph.name[n] then
+            starts[#starts + 1] = n
+            if name and graph.name[n] == name then named[#named + 1] = n end
+        end
+    end
+    -- On a start, only a target named like some OTHER maze moves you.
+    local pool = named
+    if #named > 0 then
+        if graph.name[here] == name then return nil end
+    else
+        if reaches or marked[here] then return nil end
+        pool = starts
+    end
+    if #pool == 0 then return nil end
+    table.sort(pool)
+    local dist, best, best_d = pathing_distances(here, pool), nil, nil
+    for _, id in ipairs(pool) do
+        local d = dist[tostring(id)]
+        if d and (not best_d or d < best_d) then best, best_d = id, d end
+    end
+    return best
+end
+
 -- Called for every walk S&D starts. True when it has taken the walk over (and
--- sent the character to the maze itself).
-function maze_takeover(rmid, arid)
+-- sent the character to the maze itself). no_start: walk to the room named,
+-- never to a marked maze start (the far side of an 'xset rlink').
+function maze_takeover(rmid, arid, no_start)
     local target = tonumber(rmid)
     end_trip()                      -- a new walk replaces any guidance
-    if not guide_on() or not target or type(pathing_distances) ~= "function" then return false end
+    if not target or type(pathing_distances) ~= "function" then return false end
     local here = tonumber(gmcp("room.info.num"))
     if not here or here == target then return false end
     local area = room_area(target) or arid
@@ -631,28 +671,40 @@ function maze_takeover(rmid, arid)
     local graph = load_graph(area)
     -- Only areas with a maze are worth the time of a path search.
     if next(graph.maze) == nil then return false end
-    if mapper_reaches(here, target) then return false end
+    local reaches = mapper_reaches(here, target)
 
-    local entrance = find_entrance(graph, here, target)
-    if not entrance then
+    -- Learned connections beat the marked start: they guide all the way.
+    local guiding = guide_on() and not reaches
+    local entrance = guiding and find_entrance(graph, here, target)
+    if entrance then
+        _trip = { target = target, area = area, graph = graph, entered = false,
+                  started = maze_now() }
+        if entrance == here then
+            _trip.entered = true
+            InfoNote("SnD: maze: the way to room ", target, " is through this maze.")
+            maze_guide_now()
+        else
+            InfoNote("SnD: maze: the mapper has no path to room ", target, ", but there is a way ",
+                     "through a maze. Running to ", tostring(graph.name[entrance] or "it"),
+                     " (", entrance, "); guidance starts there.")
+            do_mapper_goto(tostring(entrance))
+        end
+        return true
+    end
+
+    local start = not no_start and marked_start_for(graph, here, target, reaches)
+    if start then
+        InfoNote("SnD: maze: room ", target, " is in a maze. Running to your marked start, ",
+                 tostring(graph.name[start] or "it"), " (", start, ").")
+        do_mapper_goto(tostring(start))
+        return true
+    end
+
+    if guiding then
         InfoNote("SnD: no mapper path, and no learned way through the maze in ", area,
                  " yet. Get to the maze and 'mstep' through it; S&D learns each exit.")
-        return false
     end
-
-    _trip = { target = target, area = area, graph = graph, entered = false,
-              started = maze_now() }
-    if entrance == here then
-        _trip.entered = true
-        InfoNote("SnD: maze: the way to room ", target, " is through this maze.")
-        maze_guide_now()
-    else
-        InfoNote("SnD: maze: the mapper has no path to room ", target, ", but there is a way ",
-                 "through a maze. Running to ", tostring(graph.name[entrance] or "it"),
-                 " (", entrance, "); guidance starts there.")
-        do_mapper_goto(tostring(entrance))
-    end
-    return true
+    return false
 end
 
 -- ─── STEPPING ────────────────────────────────────────────────────────────────

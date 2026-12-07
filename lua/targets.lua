@@ -1056,6 +1056,7 @@ local function group_candidates(snddb, mob, loc, cands, level)
     if #with_signs > 0 then pool = with_signs end
 
     local function fits(c)
+        if c.included then return true end
         return level and c.minlvl and c.maxlvl and level >= c.minlvl and level <= c.maxlvl
     end
     table.sort(pool, function(x, y)
@@ -1093,7 +1094,7 @@ target_area_choice = target_area_choice or {}
 -- The fields that say where a target is; swapped when another area is chosen.
 local AREA_FIELDS = { "arid", "roomid", "roomName", "results", "kills", "area_seen",
                       "found", "minlvl", "maxlvl", "ev_text", "link_type", "location",
-                      "room_when_alive" }
+                      "room_when_alive", "included" }
 
 -- Make alternative k of row n the row; the old row takes its place in the list.
 function target_use_alt(n, k)
@@ -1345,6 +1346,91 @@ local function get_level_overrides()
     return t
 end
 
+-- Extra levels at which an area's rooms are considered, on top of its normal
+-- range: 'xset area edit <key> include <level|range>'. Kept in the settings,
+-- not the areas table, so base areas can have them too. Stored like the
+-- overrides, "arid:min:max,...". No level buffer applies to these.
+local BUILTIN_LEVEL_INCLUDES = {
+    prosper = { {200, 201} },   -- the theatre, far above the island's range
+}
+
+local function stored_level_includes()
+    local t = {}
+    for entry in (snd_get_setting("area_level_includes", "") or ""):gmatch("[^,]+") do
+        local arid, mn, mx = entry:match("^([^:]+):(%d+):(%d+)$")
+        if arid then t[#t+1] = {arid, tonumber(mn), tonumber(mx)} end
+    end
+    return t
+end
+
+local function area_includes_level(arid, level, stored)
+    for _, r in ipairs(BUILTIN_LEVEL_INCLUDES[arid] or {}) do
+        if level >= r[1] and level <= r[2] then return true end
+    end
+    for _, r in ipairs(stored) do
+        if r[1] == arid and level >= r[2] and level <= r[3] then return true end
+    end
+    return false
+end
+
+local function range_text(mn, mx)
+    return mn == mx and tostring(mn) or (mn .. "-" .. mx)
+end
+
+-- Alias handler: 'xset area edit <key> include [<level>|<min>-<max>|clear]'
+function xset_area_edit_include(name, line, wildcards)
+    local key = tostring(wildcards.key or ""):lower()
+    local arg = Trim(tostring(wildcards.range or "")):lower()
+
+    local db, known = db_open(), false
+    for _ in db:nrows("SELECT 1 FROM areas WHERE key=" .. fixsql(key)) do known = true end
+    db_close(db)
+    if not known then
+        UsageNote("SnD: Area '" .. key .. "' not found.")
+        return
+    end
+
+    local stored, kept, mine = stored_level_includes(), {}, {}
+    for _, r in ipairs(stored) do
+        local text = r[1] .. ":" .. r[2] .. ":" .. r[3]
+        if r[1] == key then mine[#mine+1] = r else kept[#kept+1] = text end
+    end
+
+    if arg == "" then
+        local shown = {}
+        for _, r in ipairs(BUILTIN_LEVEL_INCLUDES[key] or {}) do
+            shown[#shown+1] = range_text(r[1], r[2]) .. " (built in)"
+        end
+        for _, r in ipairs(mine) do shown[#shown+1] = range_text(r[2], r[3]) end
+        InfoNote("SnD: extra levels for '", key, "': ",
+                 #shown > 0 and table.concat(shown, ", ") or "none", ".")
+        InfoNote("SnD: Usage: xset area edit ", key, " include <level|min-max|clear>")
+        return
+    end
+
+    if arg == "clear" then
+        snd_set_setting("area_level_includes", table.concat(kept, ","), true)
+        InfoNote("SnD: your extra levels for '", key, "' are cleared.")
+        return
+    end
+
+    local mn, mx = arg:match("^(%d+)%s*%-%s*(%d+)$")
+    if not mn then mn = arg:match("^(%d+)$"); mx = mn end
+    mn, mx = tonumber(mn), tonumber(mx)
+    if not mn or mn < 1 or mx > 300 or mn > mx then
+        UsageNote("SnD: give a level or a range, e.g. 'include 201' or 'include 200-201'.")
+        return
+    end
+
+    for _, r in ipairs(mine) do
+        if r[2] ~= mn or r[3] ~= mx then kept[#kept+1] = key .. ":" .. r[2] .. ":" .. r[3] end
+    end
+    kept[#kept+1] = key .. ":" .. mn .. ":" .. mx
+    snd_set_setting("area_level_includes", table.concat(kept, ","), true)
+    InfoNote("SnD: '", key, "' rooms are now also searched at level ",
+             range_text(mn, mx), ". Run 'cp check' or 'gq check' to rebuild the list.")
+end
+
 -- Build a target list using room-level lookups (room CP with live mobs).
 function build_room_targets(cp_gq)
     local list         = (cp_gq == "cp") and cp_check_list or gq_check_list
@@ -1370,6 +1456,7 @@ function build_room_targets(cp_gq)
 
     local high, low, ig = {}, {}, {}
     local level_overrides = get_level_overrides()
+    local level_includes  = stored_level_includes()
 
     if not mapper_db_file then return high, ig end
     local mapdb = sqlite3.open(mapper_db_file)
@@ -1423,7 +1510,9 @@ function build_room_targets(cp_gq)
             -- otherwise level-90+ area) -- otherwise a genuinely-present room
             -- match gets silently discarded before we ever check the room name.
             local level_ok  = mob_has_tag(v.mob, row.arid, "levelok")
-            if level_ok or not level_known
+            local included  = level_known
+                and area_includes_level(row.arid, level_taken, level_includes) or nil
+            if level_ok or included or not level_known
             or (level_taken >= lvl_min and level_taken <= (lvl_max + lvl_buf)) then
                 possibilities[#possibilities+1] = {
                     mob=v.mob, arid=row.arid,
@@ -1431,7 +1520,7 @@ function build_room_targets(cp_gq)
                     qty=v.qty, is_dead=dead,
                     results=0, kills=-1,
                     minlvl=lvl_min, maxlvl=lvl_max,
-                    link_type=link_type,
+                    link_type=link_type, included=included,
                     room_when_alive = dead == "yes" or nil,
                 }
                 areas_sql[#areas_sql+1] = fixsql(row.arid)
@@ -2332,6 +2421,8 @@ function player_not_on_gq()
     _unmatched_kill.gq = nil   -- a kill nothing could match belonged to the activity that ended
     player_on_gq = "no"
     gq_join_pending = false
+    if type(rooms_popup_end) == "function" then rooms_popup_end("gq") end
+    if type(scan_popup_hide) == "function" then scan_popup_hide() end
     if type(gq_repop_cancel) == "function" then gq_repop_cancel() end
     if type(xcp_refresh_done) == "function" then xcp_refresh_done("gq") end
     -- The next gquest gets told again if its mode still substitutes.
@@ -2521,6 +2612,8 @@ function player_not_on_cp()
     local was_cp = player_on_cp == "yes" or current_activity == "cp" or _list_activity == "cp"
     player_on_cp = "no"
     if type(xcp_refresh_done) == "function" then xcp_refresh_done("cp") end
+    if type(rooms_popup_end) == "function" then rooms_popup_end("cp") end
+    if type(scan_popup_hide) == "function" then scan_popup_hide() end
     -- No EnableTriggerGroup call here on purpose.  This used to disable
     -- "trg_campaign", a group no trigger belongs to, so it did nothing.  The
     -- campaign groups the XML does define must stay enabled: trg_cp_2 carries
@@ -2714,6 +2807,7 @@ local function handle_mob_killed(activity)
     if killed_entry then
         -- Record the kill against the mob that was actually killed.
         record_target_killed({ mob = killed_entry.mob, area = killed_entry.arid })
+        if type(rooms_popup_forget) == "function" then rooms_popup_forget(killed_entry.mob) end
 
         -- Multi-kill handling: GQ entries can have qty > 1 (e.g. "kill 2 * a hawk").
         -- Decrement the remaining count on each kill; only mark dead on the last one.
@@ -2976,6 +3070,14 @@ function quest_status_gmcp(q)
 
     elseif q.action == "status" and q.wait then
         quest_target     = {qstat = "1"}
+    end
+
+    if quest_target.qstat ~= "2" and type(rooms_popup_end) == "function" then
+        rooms_popup_end("quest")
+    end
+    if (q.action == "comp" or q.action == "fail" or q.action == "reset"
+    or q.action == "killed") and type(scan_popup_hide) == "function" then
+        scan_popup_hide()
     end
 
     snd_set_setting("qt_mob",      quest_target.mob      or "", false)

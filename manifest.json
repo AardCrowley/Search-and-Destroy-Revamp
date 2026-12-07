@@ -1,5 +1,5 @@
 {
-  "version": "6.0.7",
+  "version": "6.0.8",
   "files": [
     {
       "file": "constants.lua",
@@ -28,13 +28,13 @@
     },
     {
       "file": "areas.lua",
-      "hash": "61f86780",
-      "size": 49662
+      "hash": "17132fae",
+      "size": 52326
     },
     {
       "file": "maze.lua",
-      "hash": "b4693f40",
-      "size": 36736
+      "hash": "85289a10",
+      "size": 38952
     },
     {
       "file": "mobs.lua",
@@ -48,8 +48,8 @@
     },
     {
       "file": "targets.lua",
-      "hash": "088a9060",
-      "size": 128597
+      "hash": "6506bb6a",
+      "size": 132891
     },
     {
       "file": "pathing.lua",
@@ -63,18 +63,18 @@
     },
     {
       "file": "navigation.lua",
-      "hash": "9a18e4ca",
-      "size": 84007
+      "hash": "4c98a5a0",
+      "size": 86672
     },
     {
       "file": "hunting.lua",
-      "hash": "76dd7b1a",
-      "size": 17030
+      "hash": "66825f28",
+      "size": 17027
     },
     {
       "file": "scanning.lua",
-      "hash": "293958c8",
-      "size": 21138
+      "hash": "af9e5958",
+      "size": 24900
     },
     {
       "file": "history.lua",
@@ -88,8 +88,8 @@
     },
     {
       "file": "settings_popup.lua",
-      "hash": "18f9a87e",
-      "size": 29454
+      "hash": "8ac6ab28",
+      "size": 30360
     },
     {
       "file": "history_popup.lua",
@@ -97,9 +97,19 @@
       "size": 11620
     },
     {
+      "file": "rooms_popup.lua",
+      "hash": "ff3a74c8",
+      "size": 10671
+    },
+    {
+      "file": "scan_popup.lua",
+      "hash": "1979acb2",
+      "size": 3922
+    },
+    {
       "file": "help.lua",
-      "hash": "169f4c8a",
-      "size": 115088
+      "hash": "db919e98",
+      "size": 118674
     },
     {
       "file": "changelog.lua",
