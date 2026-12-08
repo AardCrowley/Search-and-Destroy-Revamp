@@ -79,9 +79,17 @@ end
 -- arrival.  Only xcp ever sets it, so plain 'nx' and 'go' are unaffected.
 local _xcp_arrival_fn = nil
 
+-- Return func when it is a function; nil means "no action".  Anything else is
+-- a caller's mistake: report it and treat it as no action.
+local function callback_or_nil(func, caller)
+    if func == nil or type(func) == "function" then return func end
+    ErrorNote("SnD: " .. caller .. " expected a function, got " .. type(func) .. "; ignored.")
+    return nil
+end
+
 -- Queue (fn) or clear (nil) the arrival action for the navigation now starting.
 function set_xcp_arrival_action(fn)
-    _xcp_arrival_fn = (type(fn) == "function") and fn or nil
+    _xcp_arrival_fn = callback_or_nil(fn, "set_xcp_arrival_action")
 end
 
 -- The 'xset nx' action: what to do on arriving anywhere at all.
@@ -1324,7 +1332,7 @@ end
 -- Run func() once we arrive in area arid.
 -- If already there, runs immediately; otherwise enables the EIA timer.
 function execute_in_area(arid, func)
-    local fn = type(func) == "function" and func or function() end
+    local fn = callback_or_nil(func, "execute_in_area") or function() end
     execute_in_area_tbl = {
         i=0, j=0, k=0, arid=arid, f=fn,
         stat=current_character_state
@@ -1389,7 +1397,7 @@ end
 -- ─── EXECUTE-IN-ROOM ─────────────────────────────────────────────────────────
 
 function execute_in_room(rmid, func)
-    local fn = type(func) == "function" and func or function() end
+    local fn = callback_or_nil(func, "execute_in_room") or function() end
     execute_in_room_tbl = {
         i=0, j=0, k=0, rmid=tostring(rmid), f=fn,
         stat=current_character_state
