@@ -841,6 +841,64 @@ end
 
 -- Called by the bootstrap loader after all modules have been dofile()'d.
 -- This is the real plugin initialization sequence.
+-- S&D 5 stored some sightings with scan flags in the mob name ("(f)(r) a
+-- horsefly"), including other players ("(p)(w) somebody"), and the upgrade to
+-- 6 copied them as they were, so they never match a target. Drop the player
+-- rows; strip the flags from the rest, merging each into the plain row for the
+-- same room. Returns how many rows were cleaned and how many were players.
+local function clean_flagged_sightings()
+    local cleaned, players = 0, 0
+    local db = db_open()
+    local ok, err = pcall(execute_in_transaction, db, function(d)
+        local flagged = {}
+        for row in d:nrows(
+            "SELECT id, mob, roomid, seen_count, last_seen FROM mob_sightings " ..
+            "WHERE mob GLOB '(*' OR mob GLOB '[[]*'"
+        ) do
+            flagged[#flagged + 1] = row
+        end
+        for _, row in ipairs(flagged) do
+            local mob = strip_mob_flags(row.mob)
+            local flags = row.mob:sub(1, #row.mob - #mob):lower()
+            local player = flags:find("(p)", 1, true) or flags:find("(player)", 1, true)
+                or flags:find("(opk)", 1, true) or flags:find("(linkdead)", 1, true)
+            if player then
+                dbcheck(d, d:exec("DELETE FROM mob_sightings WHERE id=" .. row.id),
+                        "drop player sighting")
+                players = players + 1
+                cleaned = cleaned + 1
+            elseif mob ~= row.mob then
+                local plain
+                for other in d:nrows(
+                    "SELECT id FROM mob_sightings WHERE mob=" .. fixsql(mob) ..
+                    " AND roomid=" .. tonumber(row.roomid)
+                ) do
+                    plain = other.id
+                end
+                if plain then
+                    dbcheck(d, d:exec(
+                        "UPDATE mob_sightings SET seen_count = seen_count + " ..
+                        (tonumber(row.seen_count) or 0) ..
+                        (row.last_seen and (", last_seen = MAX(COALESCE(last_seen, 0), " ..
+                            tonumber(row.last_seen) .. ")") or "") ..
+                        " WHERE id=" .. plain
+                    ), "merge sighting")
+                    dbcheck(d, d:exec("DELETE FROM mob_sightings WHERE id=" .. row.id),
+                            "drop merged sighting")
+                else
+                    dbcheck(d, d:exec(
+                        "UPDATE mob_sightings SET mob=" .. fixsql(mob) .. " WHERE id=" .. row.id
+                    ), "strip sighting flags")
+                end
+                cleaned = cleaned + 1
+            end
+        end
+    end)
+    db_close(db)
+    if not ok then error(err, 0) end
+    return cleaned, players
+end
+
 function init_plugin_after_load()
     -- 0. Record the session start time for snd summary.
     snd_session_start = os.time()
@@ -876,6 +934,23 @@ function init_plugin_after_load()
     -- 2. Resolve character identity now that the characters table exists.
     --    init_current_character() is defined in characters.lua.
     init_current_character()
+
+    -- 2b. Once per install, clean sightings S&D 5 stored with scan flags in
+    --     the name (clean_flagged_sightings above).
+    if snd_get_setting("sightings_flag_cleanup_applied", "") == "" then
+        local ok, cleaned, players = pcall(clean_flagged_sightings)
+        if ok then
+            if cleaned > 0 then
+                InfoNote(string.format(
+                    "SnD: cleaned %d mob sighting(s) carried over from S&D 5 " ..
+                    "with scan flags in the name (%d were other players, removed).",
+                    cleaned, players))
+            end
+            snd_set_setting("sightings_flag_cleanup_applied", "1", true)
+        else
+            ErrorNote("SnD: sighting cleanup failed: " .. tostring(cleaned))
+        end
+    end
 
     -- 3. Fetch area data if the areas table is empty (fresh install).
     --    fetch_areas_if_empty() is defined in areas.lua (async; returns immediately).
