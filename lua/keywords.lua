@@ -343,8 +343,10 @@ end
 -- punctuation was never going to survive the word-selection either way, so
 -- there is nothing to prefer over what is already stored).
 --
--- Runs once, from init_plugin_after_load() in db.lua, gated by the
--- 'kw_hyphen_fix_applied' setting. 'xset kw fix' below re-runs it on demand.
+-- Retired: nothing calls it. A keyword with the hyphen ('half-griffon') matches
+-- only mobs whose builder keyworded them that way; one without it ('half
+-- griffon') only mobs whose builder did not. Neither is right for every mob,
+-- so a stored keyword, which may be the one that works, is no longer rewritten.
 
 local function _has_hyphen_or_apostrophe(s)
     return type(s) == "string" and s:find("[%-']") ~= nil
@@ -390,29 +392,12 @@ function fix_hyphenated_keywords()
     return changed, examined
 end
 
--- Alias handler: 'xset kw fix'
---
--- The startup pass runs once and stays quiet about mobs nobody has met yet.
--- This is the same repair, run on demand, so a keyword picked up later --
--- imported, or set by hand before this fix existed -- does not have to wait
--- for a fresh install to be looked at.
+-- Alias handler: 'xset kw fix', retired with the repair above. The alias stays
+-- so the command explains itself instead of reaching the game.
 function xset_kw_fix()
-    local changed, examined = fix_hyphenated_keywords()
-    if examined == 0 then
-        InfoNote("SnD: no stored keywords have a hyphen or apostrophe in the mob name.")
-        return
-    end
-    if #changed == 0 then
-        InfoNote(string.format(
-            "SnD: checked %d keyword(s) with a hyphen or apostrophe in the name -- " ..
-            "none needed fixing.", examined))
-        return
-    end
-    InfoNote(string.format("SnD: fixed %d of %d keyword(s):", #changed, examined))
-    for _, c in ipairs(changed) do
-        InfoNote(string.format("SnD:   %s (%s): '%s' -> '%s'",
-            c.mob, c.zone, c.from, c.to))
-    end
+    InfoNote("SnD: 'xset kw fix' is retired: whether a keyword needs the hyphen depends on how " ..
+             "the area's builder keyworded each mob, so stored keywords are left as they are. " ..
+             "Use 'xset kw <keyword>' on a target whose keyword does not work.")
 end
 
 -- ─── PUBLIC API ───────────────────────────────────────────────────────────────

@@ -954,7 +954,7 @@ local TOPICS = {
             "xset kw <keyword>   (set keyword while on target)",
             "xset kw             (interactive keyword dialog)",
             "xset kw list [<area>]  (show the keywords you have stored)",
-            "xset kw fix         (re-check stored keywords for a lost - or ')",
+            "xset kw fix         (retired)",
             "xset kw restore     (put back missing built-in keywords; yours are kept)",
         },
         summary  = "Override a mob's target keyword when the default does not work.",
@@ -972,7 +972,7 @@ local TOPICS = {
             },
             {
                 heading = "fix",
-                text    = "Mob names with a hyphen or apostrophe ('half-griffon', 'y'atora') keep that character in the keyword -- Aardwolf treats it as literal, so dropping it produces a keyword the game will not match. Versions before this one sometimes dropped it anyway. This check runs once automatically after installing this version and corrects any it finds; 'xset kw fix' repeats the check by hand for anything stored since.",
+                text    = "Retired. Whether a keyword needs a hyphen or apostrophe depends on how the area's builder keyworded each mob ('half-griffon' or 'half griffon'), so S&D no longer rewrites stored keywords. If a keyword does not work, set one with 'xset kw <keyword>' while the mob is your target.",
             },
             {
                 heading = "Who a keyword applies to",
