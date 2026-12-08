@@ -39,6 +39,8 @@ local GMKW_AREA_FILTERS = {
     ["adaldar"]   = {{f = "^.*(el)vish (%a*%s?%a+)$",             g = "%1 %2"}},
     ["bonds"]     = {{f = "^(.*[bgry]%a+) dragon$",               g = "%1"}},
     ["citadel"]   = {{f = "^([bgjlmsv]%a+) ([ap]r%a+[el]) .+$",  g = "%1 %2"}},
+    -- Most mobs are "a Stone giant <x>"; "giant <x>" tells them apart.
+    ["desolation"] = {{f = "^.-stone giant (.+)$", g = "giant %1"}},
     ["elemental"] = {
         {f = "^(%a+)%'(%a+) (%a+)$",          g = "%1'%2 %3"},
         {f = "^wandering (%a+)%'(%a+) (%a+)$", g = "%1'%2 %3"},
