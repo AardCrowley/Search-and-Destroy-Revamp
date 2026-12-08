@@ -157,16 +157,17 @@ end
 --
 -- Algorithm:
 --   a. Detect proper nouns before lowercasing (mid-name capitals = proper).
---   b. Clean tokens: lowercase, strip trailing punctuation and possessives.
---      Hyphens and mid-word apostrophes are kept -- Aardwolf treats both as
---      literal, significant characters in a keyword, the same as any letter.
+--   b. Clean tokens: lowercase, strip trailing punctuation and possessives,
+--      and keep only the part of a word before its first hyphen or apostrophe
+--      (see the comment at that step).
 --   c. Remove stop-words (prepositions, articles, conjunctions).
 --   d. Apply area filter if present.
 --   e. Re-tokenise the filtered string (area filter may have changed the word set).
 --   f. For 1-2 remaining words: use all of them.
 --      For 3+ remaining words: the last, plus the best of the others (proper
 --      nouns first, then by length).
---   g. Truncate each chosen word to at most 7 characters, unless hyphenated.
+--   g. Truncate each chosen word to at most 7 characters, unless hyphenated
+--      (only a word whose first part is one letter, such as 't-rex', still is).
 --
 -- This is deterministic: the same input always produces the same output.
 -- The DB exception system handles mobs where the algorithm produces wrong results.
@@ -203,11 +204,18 @@ function gmkw_algorithm(s, zone, old_hyphens)
         w = string.gsub(w, "[,%.!%?;:%%]+$",   "")  -- trailing punctuation
         w = string.gsub(w, "^[%(%)%[%]\"\']+", "")  -- leading brackets/quotes
         w = string.gsub(w, "'s$",              "")  -- possessives
-        if old_hyphens then w = string.gsub(w, "%-", " ") end
-        -- Hyphens are kept intact: Aardwolf treats them as significant
-        -- characters in keywords (e.g. "yama-uba", "will-o-wisp") the same
-        -- way it treats apostrophes, so splitting on '-' can produce a
-        -- keyword the game won't match ("yama uba" instead of "yama-uba").
+        if old_hyphens then
+            w = string.gsub(w, "%-", " ")
+        else
+            -- Keep only the part before a hyphen or apostrophe. The builder sets
+            -- each mob's keywords: one writes "half-griffon", another "half
+            -- griffon", and the whole word matches only the first. Keywords
+            -- match by prefix, so "half" matches both ("dra" likewise finds
+            -- "dra'ork" and "draork"). A one-letter part ("t-rex") keeps the
+            -- whole word.
+            local head = w:match("^([^%-']+)[%-']")
+            if head and #head >= 2 then w = head end
+        end
         if #w > 0 then
             tokens[#tokens + 1] = {word = w, proper = is_proper[i]}
         end
