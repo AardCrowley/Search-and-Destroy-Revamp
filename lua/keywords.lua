@@ -37,6 +37,9 @@ local GMKW_OMIT = {
 
 local GMKW_AREA_FILTERS = {
     ["adaldar"]   = {{f = "^.*(el)vish (%a*%s?%a+)$",             g = "%1 %2"}},
+    -- "Cawl of the Rook Order": the leader's name, not "rook order", which
+    -- matches every "a rook of the Order" first (confirmed in game for Cawl).
+    ["avian"]     = {{f = "^(%a+) rook order$",                   g = "%1"}},
     ["bonds"]     = {{f = "^(.*[bgry]%a+) dragon$",               g = "%1"}},
     ["citadel"]   = {{f = "^([bgjlmsv]%a+) ([ap]r%a+[el]) .+$",  g = "%1 %2"}},
     -- Most mobs are "a Stone giant <x>"; "giant <x>" tells them apart.
