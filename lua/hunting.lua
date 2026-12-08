@@ -348,11 +348,26 @@ function ht_complete(name, line, wildcards)
     end
 end
 
+-- Trigger: "<mob> is here!" -- the Nth mob of that name is in this room.
+-- Hunt answers this before it checks campaign immunity, so a target standing
+-- here looks like its namesakes; keep walking and count it for ht_fail.
+function ht_here()
+    ht.here = (ht.here or 0) + 1
+    ht_continue()
+end
+
 -- Trigger: hunt failed.
 function ht_fail()
-    local was_first = ht.first_target
+    local was_first, here = ht.first_target, ht.here
     ht_reset()
-    if was_first and has_activity_target() then
+    -- Every mob of the name elsewhere answered hunt, so none of them is a
+    -- campaign or gquest target (those cannot be hunted): it is one of the
+    -- mobs here.
+    if here and has_target()
+    and (current_target.activity == "cp" or current_target.activity == "gq") then
+        InfoNote(string.format("SnD: The target is in this room: one of the %d here named '%s'.",
+            here, tostring(current_target.name)))
+    elseif was_first and has_activity_target() then
         InfoNote("SnD: Hunt trick failed — trying quick where.")
         qw_exact()
     else
