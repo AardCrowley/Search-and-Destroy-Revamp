@@ -4163,23 +4163,29 @@ end
 _mobdeaths_arid = nil   -- zone key captured at command time
 _mobdeaths_rows = {}    -- accumulated {mob, level} rows
 
+-- The zone key of the room we are standing in, or "" when unknown.
+local function mobdeaths_current_arid()
+    return (current_room and current_room.arid) or gmcp("room.info.zone") or ""
+end
+
 function xmobdeaths_cmd()
-    _mobdeaths_arid = (current_room and current_room.arid) or gmcp("room.info.zone") or ""
+    _mobdeaths_arid = mobdeaths_current_arid()
     if _mobdeaths_arid == "" then
         InfoNote("SnD: xmobdeaths — not in a known area (no GMCP room data).")
         return
     end
     _mobdeaths_rows = {}
-    -- Enable the capture group before sending so output is captured immediately.
-    EnableTrigger("trg_mobdeaths_line", true)
-    EnableTrigger("trg_mobdeaths_end",  true)
+    -- The header trigger arms the row capture; arming it here would also
+    -- catch a mobquests table (same row format) arriving first.
     Send("mobdeaths here")
     InfoNote("SnD: xmobdeaths — capturing output for " .. _mobdeaths_arid .. "...")
 end
 
 function mobdeaths_trigger_start()
-    -- Header line matched.  Reset rows in case this fires from a manual
-    -- 'mobdeaths here' run while the capture group is already active.
+    -- Header line matched, from xmobdeaths or a typed 'mobdeaths here'.  The
+    -- header says "Current Area", so the room we stand in names the area.
+    local arid = mobdeaths_current_arid()
+    if arid ~= "" then _mobdeaths_arid = arid end
     _mobdeaths_rows = {}
     EnableTrigger("trg_mobdeaths_line", true)
     EnableTrigger("trg_mobdeaths_end",  true)
