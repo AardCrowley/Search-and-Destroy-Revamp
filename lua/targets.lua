@@ -1436,12 +1436,31 @@ function xset_area_edit_include(name, line, wildcards)
              range_text(mn, mx), ". Run 'cp check' or 'gq check' to rebuild the list.")
 end
 
+-- The levels an activity's targets are chosen for: a campaign's level taken,
+-- or a gquest's level range (its effective level when the range is unknown).
+-- Returns lo, hi, or nil when nothing is known yet.
+local function activity_level_range(cp_gq)
+    if cp_gq == "gq" then
+        local lo = tonumber(gq_info_minlvl) or 0
+        local hi = tonumber(gq_info_maxlvl) or 0
+        if lo > 0 and hi >= lo then return lo, hi end
+        local eff = tonumber(gq_info_efflvl) or 0
+        if eff > 0 then return eff, eff end
+        return nil
+    end
+    local level = tonumber(cp_info_level) or 0
+    if level > 0 then return level, level end
+    return nil
+end
+
 -- Build a target list using room-level lookups (room CP with live mobs).
 function build_room_targets(cp_gq)
     local list         = (cp_gq == "cp") and cp_check_list or gq_check_list
     local level_taken  = (cp_gq == "cp")
         and tonumber(cp_info_level)
         or  tonumber(gq_info_efflvl) or 0
+    -- A gquest's targets come from its whole level range, not its midpoint.
+    local level_lo, level_hi = activity_level_range(cp_gq)
 
     -- Zero is "we were never told", not "level zero".  The level comes from
     -- 'cp info' / 'gq info' and nothing else -- 'cp check' and 'gq check' do
@@ -1498,12 +1517,14 @@ function build_room_targets(cp_gq)
         ) do
             local lvl_min = 1
             local lvl_max = 201
+            local noquest = false
             -- Look up level range from areas table.
             for ar in snddb:nrows(
-                "SELECT minlvl, maxlvl FROM areas WHERE key=" .. fixsql(row.arid) .. " LIMIT 1"
+                "SELECT minlvl, maxlvl, noquest FROM areas WHERE key=" .. fixsql(row.arid) .. " LIMIT 1"
             ) do
                 lvl_min = ar.minlvl
                 lvl_max = ar.maxlvl
+                noquest = tonumber(ar.noquest) == 1
             end
             -- Apply per-area override if configured.
             local ov = level_overrides[row.arid]
@@ -1515,10 +1536,19 @@ function build_room_targets(cp_gq)
             -- otherwise level-90+ area) -- otherwise a genuinely-present room
             -- match gets silently discarded before we ever check the room name.
             local level_ok  = mob_has_tag(v.mob, row.arid, "levelok")
-            local included  = level_known
-                and area_includes_level(row.arid, level_taken, level_includes) or nil
-            if level_ok or included or not level_known
-            or (level_taken >= lvl_min and level_taken <= (lvl_max + lvl_buf)) then
+            local included  = nil
+            if level_known and level_lo then
+                for lvl = level_lo, math.min(level_hi, 300) do
+                    if area_includes_level(row.arid, lvl, level_includes) then included = true; break end
+                end
+            end
+            -- noquest areas (clan halls, unlevelled areas) never hold targets, as
+            -- 'xset area edit <key> noquest' says. The game never picks a target from
+            -- an area whose range starts above the level; the buffer allows mobs above
+            -- their area's range.
+            if not noquest
+            and (level_ok or included or not level_known or not level_lo
+                 or (level_hi >= lvl_min and level_lo <= (lvl_max + lvl_buf))) then
                 possibilities[#possibilities+1] = {
                     mob=v.mob, arid=row.arid,
                     roomid=tonumber(row.roomid), roomName=row.room_name,
