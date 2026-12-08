@@ -475,6 +475,9 @@ function OnPluginDisable()
     if type(xg_destroy_window) == "function" then
         xg_destroy_window()
     end
+    if type(pathing_close_map_revision) == "function" then
+        pathing_close_map_revision()
+    end
 end
 -- Alias handler: 'snd changelog [all|since <version>]'
 --
@@ -2007,6 +2010,10 @@ function OnPluginClose()
     end
     if type(xg_destroy_window) == "function" then
         xg_destroy_window()
+    end
+    -- Release the mapper revision handle (pathing.lua).
+    if type(pathing_close_map_revision) == "function" then
+        pathing_close_map_revision()
     end
 end
 
