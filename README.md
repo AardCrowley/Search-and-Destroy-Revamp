@@ -260,42 +260,6 @@ read [changelog.md](changelog.md).
 * **Updates keep your own code changes** (from the update after this one).
 * **Global quest statistics** are recorded correctly.
 
-### New in 6.0.8
-
-* **Scans your way.** `xset smartscan` chooses between your target only,
-  everything with targets highlighted (the default), a window listing where your
-  target is, or nothing at all. `xset scanplayers` shows or hides players.
-* **Maze starts.** `xcp`, `go` and `nx` run you straight to the start you marked
-  with `xset maze`.
-* **Room list window** (`xset roomwin on`), and equally likely rooms are now
-  ordered by the shortest way through them.
-* **Level ranges.** `xset area edit <key> include` searches an area at extra
-  levels (Prosper's Island 200-201 is built in), and
-  `xset index areas resetlevels` restores the game's ranges.
-* **Updates follow releases**, so `snd update` only ever gets a published
-  version.
-* Fixes for Vidblain routing and walking with `xrt start`; see the changelog.
-
-### New in 6.0.7
-
-* **Maze guidance.** S&D learns Aardwolf's shuffling mazes as you walk them —
-  a maze room always leads to the same rooms, only the directions change — and,
-  when the mapper has no path, runs you to the maze and guides you through it
-  one `mstep` at a time before carrying on to your target. It never walks a
-  maze by itself.
-* **Statistics.** The quest tab, and the campaign and global-quest tabs while
-  nothing is under way, show *Last*, *Today* and *Since* tiles. `snd stats win`
-  opens the same tiles for every tab in a window of their own, and settings
-  choose what the main window shows.
-* **The old command buttons are back**, under the title bar, with a `hist`
-  button for the statistics window.
-* **Global quest options** — `xset gqnearest` and `xset gqdead` — and a
-  `[repop]` tag for mobs waiting on a repop.
-* **Tag markers** (`UQ`, `NS`, `NW`, `NH`) beside tagged mobs, and a new
-  `xset mob unique` tag.
-* Fixes for gquest handling, list order, keywords, migration and self-update;
-  see the changelog.
-
 ---
 
 ## Updating

@@ -1,3 +1,19 @@
+# v6.0.9.2
+
+## Bug Fixes
+
+- **Fixed: `smartscan target` ignored your target on a plain `scan`.** 6.0.9.1
+  only narrowed a scan when you typed a name.
+
+With `xset smartscan target`:
+
+- `scan`, `qs` and the arrival scans look only for your current target.
+- `scan shu` looks for that name instead.
+- With no target, or a target tagged noscan, `scan` shows everything.
+- A direction (`scan n`, `scan here`) is never narrowed.
+- With `xset scanremember on`, `scan` repeats your last name, ahead of the
+  current target.
+
 # v6.0.9.1
 
 ## Bug Fixes

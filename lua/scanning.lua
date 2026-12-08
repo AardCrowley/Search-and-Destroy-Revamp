@@ -51,10 +51,27 @@ function scan_typed(text)
     typed_at = os.time()
 end
 
+-- What 'smartscan target' narrows a scan to: nil for a normal scan.
+function scan_target_keyword()
+    if scan_mode() ~= "target" or not current_target then return nil end
+    -- A noscan mob never shows, so narrowing to it would show nothing at all.
+    if has_activity_target()
+    and mob_has_tag(current_target.name, current_target.area, "noscan") then
+        return nil
+    end
+    return snd_target_keyword()
+end
+
 -- Alias handler: 'scan' on its own.
 function scan_command()
-    local again = remembered and snd_get_setting("scan_remember", "off") == "on"
-    Send(again and ("scan " .. remembered) or "scan")
+    if remembered and snd_get_setting("scan_remember", "off") == "on" then
+        Send("scan " .. remembered)
+        return
+    end
+    local kw = scan_target_keyword()
+    Send(kw and ("scan " .. kw) or "scan")
+    -- After Send: the target's keyword is not a name the player typed.
+    if kw then scan_sent_by_snd(kw) end
 end
 
 -- Alias handler: 'scanclear'

@@ -101,8 +101,10 @@ local function nx_arrival_action()
             InfoNote("SnD: Skipping scan — mob is tagged noscan.")
             return
         end
-        SendNoEcho(action == "scan" and "scan" or "scan here")
-        if type(scan_sent_by_snd) == "function" then scan_sent_by_snd() end
+        local kw = action == "scan" and type(scan_target_keyword) == "function"
+                   and scan_target_keyword()
+        SendNoEcho(kw and ("scan " .. kw) or action == "scan" and "scan" or "scan here")
+        if type(scan_sent_by_snd) == "function" then scan_sent_by_snd(kw or nil) end
     elseif action == "qs" then
         if type(quick_scan) == "function" then quick_scan() end
     end
