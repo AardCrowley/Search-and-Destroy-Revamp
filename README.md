@@ -66,6 +66,17 @@ same tiles in full, for each tab, even during a campaign.
 ![The statistics window, campaign tab](screenshots/stats_window_cp.png)
 ![The statistics window, quest tab](screenshots/stats_window_quest.png)
 
+**The scan window** (`xset scanwin on`) lists the last scan by direction, with
+your targets highlighted. The mobs in this picture are sample ones.
+
+![The scan window: mobs listed under each direction](screenshots/scan_window.png)
+
+**The room list window** (`xset roomwin on`): the rooms of the current search.
+`>` marks where you are headed, `+` where you have been, and clicking a room
+goes there.
+
+![The room list window](screenshots/room_window.png)
+
 **Settings** (`snd settings`, or the `*` at the left of the title bar): colors and fonts, what the window shows, and a
 **help** link beside every switch.
 
@@ -126,6 +137,10 @@ there.
 
 `snd update` replaces modules in `snd_modules` in place, and only the ones that
 actually changed.
+
+If you have edited the code yourself, the updater saves your copy as
+`<file>.backup` and merges your changes into the new version. A function it cannot
+merge is saved in `<file>.user.lua`, and the update tells you which one.
 
 You do not need to clone this repository. In particular, do not copy the `lua`
 folder into your plugins directory: it is the development checkout, the plugin
@@ -194,7 +209,11 @@ persistent.
 | `snd history` | Your recent campaigns, quests and global quests; add `win` for the statistics window |
 | `xset buttons` | Show or hide the row of command buttons under the title bar |
 | `xset maze ...` | Maze guidance: `guide`, `links`, `import`, `forget` |
-| `xset smartscan <target\|highlight\|window\|none>` | What a scan does: your target only, highlight it, list it in a window, or nothing |
+| `xset smartscan <target\|highlight\|none>` | What a scan does: your target only, highlight it, or nothing |
+| `xset scanwin` | A window showing each scan, filtered and highlighted as `smartscan` says |
+| `xset scanremember` / `scanclear` | Have a plain `scan` repeat the last name you scanned for / forget it |
+| `xset scanhide` | Keep scans out of the main window while the scan window is on |
+| `xset scancolor <color\|default\|off>` | The highlight color behind your targets |
 | `xset scanplayers` | Show or hide players in scans |
 | `xset roomwin` | A window listing the rooms of the current search |
 | `snd changelog` | See what changed since your version, or the full history |
@@ -231,6 +250,15 @@ The changes users notice most:
 
 For the full list — every feature, every fix — run `snd changelog` in-game or
 read [changelog.md](changelog.md).
+
+### New in 6.0.9
+
+* **A better scan window** (`xset scanwin on`): grouped by direction, like
+  entries counted, flags in color, resizable.
+* **`scan <name>`** highlights partial matches; `xset scanremember` repeats the
+  last name on a plain `scan`.
+* **Updates keep your own code changes** (from the update after this one).
+* **Global quest statistics** are recorded correctly.
 
 ### New in 6.0.8
 

@@ -749,7 +749,7 @@ local TOPICS = {
         summary  = "A small window listing the rooms 'go N' and 'nx' walk.",
         sections = {
             {
-                text = "Off by default.  When on, every room search (xcp, qw, go) fills a window with the rooms in 'go N' order, so you do not have to scroll back for them.  '>' marks the room you are headed to and '+' the rooms you have already been in; a kill forgets the visits for that mob.  Click a room to go there.  [x] closes it until the next search, and it closes by itself when the campaign, gquest or quest the list was for is over.  Rooms are listed most likely first; equally likely rooms are ordered to walk the least.  The setting is per character.",
+                text = "Off by default.  When on, every room search (xcp, qw, go) fills a window with the rooms in 'go N' order, so you do not have to scroll back for them.  '>' marks the room you are headed to and '+' the rooms you have already been in; a kill forgets the visits for that mob.  Each row shows the room, its area and number.  Drag the lower right corner to resize the window; the size is remembered.  Click a room to go there.  [x] closes it until the next search, and it closes by itself when the campaign, gquest or quest the list was for is over.  Rooms are listed most likely first; equally likely rooms are ordered to walk the least.  The setting is per character.",
             },
         },
         see_also = { "xcp", "xset maze" },
@@ -758,17 +758,69 @@ local TOPICS = {
     {
         key      = "xset smartscan",
         category = "Scanning & Hunting",
-        aliases  = { "smartscan", "scan mode", "scan window" },
-        syntax   = { "xset smartscan [target|highlight|window|none]" },
+        aliases  = { "smartscan", "scan mode" },
+        syntax   = { "xset smartscan [target|highlight|none]" },
         summary  = "Choose what S&D does with a scan.",
         sections = {
             {
-                text = "highlight (default): scan everything; targets are tagged and highlighted.  target: 'qs' and the smartscan arrival action scan for your current target only (no 'con' check for hidden mobs).  window: scan everything as the game sends it and list where your current target is (or every target, if none is chosen) in a small window.  none: no tags, highlight, sounds or 'con' check.  A 'scan' you type yourself is never narrowed.  The setting is per character.",
+                text = "highlight (default): scan everything; targets are tagged and highlighted.  target: 'qs' and the smartscan arrival action scan for your current target only (no 'con' check for hidden mobs).  none: no tags, highlight, sounds or 'con' check.  A 'scan' you type yourself is never narrowed.  The setting is per character.",
             },
         },
         see_also = { "qs", "xset nx" },
     },
 
+    {
+        key      = "xset scanhide",
+        category = "Scanning & Hunting",
+        aliases  = { "scanhide", "hide scan" },
+        syntax   = { "xset scanhide [on|off]" },
+        summary  = "Show scans only in the scan window.",
+        sections = {
+            {
+                text = "Off by default.  Keeps scan results out of the main window.  It applies only while 'xset scanwin' is on, so a scan is never shown nowhere.  The setting is per character.",
+            },
+        },
+        see_also = { "xset scanwin" },
+    },
+    {
+        key      = "xset scanremember",
+        category = "Scanning & Hunting",
+        aliases  = { "scanremember", "scanclear" },
+        syntax   = { "xset scanremember [on|off]", "scanclear" },
+        summary  = "Make 'scan' repeat the last name you scanned for.",
+        sections = {
+            {
+                text = "Off by default.  With it on, after 'scan shu' a plain 'scan' sends 'scan shu' again, until you scan for another name or type 'scanclear'.  Directions such as 'scan north' are not remembered, nor is the name after a reload.  The setting is per character.",
+            },
+        },
+        see_also = { "xset scanwin", "xset smartscan" },
+    },
+    {
+        key      = "xset scanwin",
+        category = "Scanning & Hunting",
+        aliases  = { "scanwin", "scan window" },
+        syntax   = { "xset scanwin [on|off]" },
+        summary  = "Show each scan in a small window.",
+        sections = {
+            {
+                text = "Off by default.  It lists each direction with what is there underneath, counting like entries ('x2'), with flags in the colors the game sends, and can be resized from its corner and scrolled with the wheel.  Every scan opens it, and it clears when you leave the room you scanned from.  A word you type, as in 'scan shu', is the target for that scan: any word of a name that starts with it matches, whatever the capitals.  'scan' on its own looks for no particular one.  The window follows 'xset smartscan': with 'target' it lists only where your target is (every target, if none is chosen); with 'highlight' it lists everything, targets highlighted; with 'none' it lists everything plainly.  The setting is per character.",
+            },
+        },
+        see_also = { "xset smartscan", "xset scancolor", "xset scanhide" },
+    },
+    {
+        key      = "xset scancolor",
+        category = "Scanning & Hunting",
+        aliases  = { "scancolor", "scancolour", "highlight color" },
+        syntax   = { "xset scancolor [<name|#RRGGBB>|default|off]" },
+        summary  = "Change the highlight behind your targets.",
+        sections = {
+            {
+                text = "Takes a color name such as 'navy' or a value such as #003366.  'off' leaves targets tagged but not highlighted.  Also in settings, with a color picker.",
+            },
+        },
+        see_also = { "xset smartscan", "xset scanwin" },
+    },
     {
         key      = "xset scanplayers",
         category = "Scanning & Hunting",
@@ -1316,6 +1368,10 @@ local TOPICS = {
         summary  = "Update Search & Destroy to the latest version.",
         sections = {
             {
+                heading = "Your own code changes",
+                text    = "Changes you made to a module or to the plugin file are kept.  The updater saves your copy as <file>.backup, then merges your changes into the new version.  A function it cannot merge is taken from the update, your whole version of it is saved in <file>.user.lua, and it tells you which one.  An older backup is renamed with the date, not overwritten.",
+            },
+            {
                 text = "Looks up the latest published GitHub release. If its version is greater than yours, everything is downloaded from that release: the modules that actually changed first, then the plugin file. If it is not greater, nothing happens. Work the author has pushed but not released never reaches you.\n\nWhen only modules changed, type 'snd reload' afterwards to apply them. When the plugin file is replaced it reloads on its own. Your database and settings are never touched by an update.",
             },
             {
@@ -1324,7 +1380,7 @@ local TOPICS = {
             },
             {
                 heading = "snd force update",
-                text    = "Re-downloads every module of the latest release whether or not it already matches -- for when an update looks wrong, or a file has been damaged. If you had edited a module yourself, your copy is saved alongside it as <file>.backup before being replaced.",
+                text    = "Re-downloads every module of the latest release whether or not it already matches -- for when an update looks wrong, or a file has been damaged. Your own code changes are merged here too, as with 'snd update'. For a clean copy of one file, delete it and run this.",
             },
         },
         see_also = { "snd reload", "snd version", "snd changelog", "snd check_update" },

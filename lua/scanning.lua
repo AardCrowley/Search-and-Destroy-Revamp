@@ -27,35 +27,168 @@ local con_after_scan = false
 
 
 -- Where this scan saw a target, for the scan window.
-local scan_hits  = {}
+local scan_hits  = {}   -- every mob and player seen, for the scan window
 local scan_where = ""
+
+-- ─── A TYPED TARGET ───────────────────────────────────────────────────────────
+
+local NOT_A_MOB = {}
+for w in ("n s e w u d north south east west up down here"):gmatch("%a+") do NOT_A_MOB[w] = true end
+
+local typed_word, typed_at   -- sent, its output not yet seen
+local scan_word              -- the word the current scan was asked for
+local scan_bare              -- 'scan' alone: no particular target
+local remembered             -- the last name typed ('xset scanremember on')
+
+-- Every command sent to the game passes through here.
+function scan_typed(text)
+    local cmd = tostring(text):lower():match("^%s*(.-)%s*$")
+    local word = cmd:match("^scan%s+(.+)$")
+    if not word and cmd ~= "scan" then return end
+    word = word and word:gsub("^%d+%.", "")
+    typed_word = false                  -- false: sent without a name
+    if word and not NOT_A_MOB[word] then typed_word = word end
+    typed_at = os.time()
+end
+
+-- Alias handler: 'scan' on its own.
+function scan_command()
+    local again = remembered and snd_get_setting("scan_remember", "off") == "on"
+    Send(again and ("scan " .. remembered) or "scan")
+end
+
+-- Alias handler: 'scanclear'
+function scan_clear()
+    InfoNote(remembered and ("SnD: forgot the scan target '" .. remembered .. "'.")
+             or "SnD: no scan target to forget.")
+    remembered = nil
+end
+
+-- Alias handler: 'xset scanremember [on|off]'
+function xset_scan_remember(name, line, wildcards)
+    local state = tostring(wildcards and wildcards.state or ""):lower()
+    if state ~= "on" and state ~= "off" then
+        state = snd_get_setting("scan_remember", "off") == "on" and "off" or "on"
+    end
+    snd_set_setting("scan_remember", state, false)
+    if state == "off" then remembered = nil end
+    InfoNote("SnD: remember the scan target " .. state:upper())
+end
+
+-- S&D's own scans pass through there too, and are not the player asking.
+function scan_sent_by_snd()
+    typed_word = nil
+end
+
+-- Every word asked for starts a word of the name: 'shu' finds 'Shuazi'.
+local function name_matches(mob_name, keyword)
+    local words, matched = " " .. mob_name:lower():gsub("[^%w]+", " "), false
+    for word in keyword:lower():gsub("^%d+%.", ""):gmatch("%w+") do
+        matched = words:find(" " .. word, 1, true) ~= nil
+        if not matched then break end
+    end
+    return matched
+end
+
+local function is_asked(mob_name)
+    return scan_word ~= nil and scan_mode() ~= "none" and name_matches(mob_name, scan_word)
+end
 
 -- ─── SCAN MODE ────────────────────────────────────────────────────────────────
 
 local SCAN_MODES = {
     target    = "scan for your current target only.",
     highlight = "scan everything and highlight your targets.",
-    window    = "scan everything and list where your target is in a window.",
     none      = "scan normally; S&D changes nothing.",
 }
 
 function scan_mode()
     local m = snd_get_setting("scan_mode", "highlight")
+    if m == "window" then    -- once a mode of its own
+        snd_set_setting("scan_mode", "highlight", false)
+        snd_set_setting("scan_window", "on", false)
+        return "highlight"
+    end
     return SCAN_MODES[m] and m or "highlight"
 end
 
 -- Alias handler: 'xset smartscan [target|highlight|window|none]'
 function xset_smartscan(name, line, wildcards)
     local m = tostring(wildcards and wildcards.mode or ""):lower()
+    if m == "window" then
+        xset_scan_window("", "", { state = "on" })
+        return
+    end
     if SCAN_MODES[m] then
         snd_set_setting("scan_mode", m, false)
-        if m ~= "window" and type(scan_popup_hide) == "function" then scan_popup_hide() end
     elseif m ~= "" then
-        UsageNote("SnD: xset smartscan: use target, highlight, window or none.")
+        UsageNote("SnD: xset smartscan: use target, highlight or none.")
         return
     end
     InfoNote("SnD: smartscan is '" .. scan_mode() .. "': " .. SCAN_MODES[scan_mode()])
-    if m == "" then InfoNote("SnD: Usage: xset smartscan <target|highlight|window|none>") end
+    if m == "" then InfoNote("SnD: Usage: xset smartscan <target|highlight|none>") end
+end
+
+function scan_window_on()
+    scan_mode()    -- converts the old 'window' mode first
+    return snd_get_setting("scan_window", "off") == "on"
+end
+
+-- Alias handler: 'xset scanwin [on|off]'
+function xset_scan_window(name, line, wildcards)
+    local state = tostring(wildcards and wildcards.state or ""):lower()
+    if state ~= "on" and state ~= "off" then
+        state = scan_window_on() and "off" or "on"
+    end
+    scan_mode()
+    snd_set_setting("scan_window", state, false)
+    if state == "off" and type(scan_popup_hide) == "function" then scan_popup_hide() end
+    InfoNote("SnD: scan window " .. state:upper())
+end
+
+-- Only while the window is on, so a scan is never shown nowhere.
+local function scan_hidden()
+    return scan_window_on() and snd_get_setting("scan_hide", "off") == "on"
+end
+
+-- Alias handler: 'xset scanhide [on|off]'
+function xset_scan_hide(name, line, wildcards)
+    local state = tostring(wildcards and wildcards.state or ""):lower()
+    if state ~= "on" and state ~= "off" then
+        state = snd_get_setting("scan_hide", "off") == "on" and "off" or "on"
+    end
+    snd_set_setting("scan_hide", state, false)
+    InfoNote("SnD: hide scans from the main window " .. state:upper())
+    if state == "on" and not scan_window_on() then
+        InfoNote("SnD: takes effect with 'xset scanwin on'.")
+    end
+end
+
+local DEFAULT_HIGHLIGHT = "#5C4A00"
+
+-- The background behind a target, or nil when highlighting is off.
+function scan_highlight()
+    local c = snd_get_setting("color_scan_target", DEFAULT_HIGHLIGHT)
+    if c == "off" then return nil end
+    return c ~= "" and c or DEFAULT_HIGHLIGHT
+end
+
+-- Alias handler: 'xset scancolor [<colour>|default|off]'
+function xset_scan_colour(name, line, wildcards)
+    local c = tostring(wildcards and wildcards.colour or ""):lower():match("^%s*(.-)%s*$")
+    if c == "" then
+        InfoNote("SnD: scan highlight color is " .. (scan_highlight() or "off") ..
+                 ".  Usage: xset scancolor <name|#RRGGBB|default|off>")
+        return
+    end
+    if c == "default" then c = DEFAULT_HIGHLIGHT:lower() end
+    if c ~= "off" and ColourNameToRGB(c) == -1 then
+        UsageNote("SnD: '" .. c .. "' is not a color. Use a name or #RRGGBB.")
+        return
+    end
+    if c:sub(1, 1) == "#" then c = c:upper() end
+    snd_set_setting("color_scan_target", c, true)
+    InfoNote("SnD: scan highlight color set to " .. c)
 end
 
 -- Alias handler: 'xset scanplayers [on|off]'
@@ -94,12 +227,20 @@ function scan_start()
     players_here          = 0
     scan_full_display     = {{doors = doors_in_scanned_room}}
     scan_hits, scan_where = {}, ""
+    -- A word left over from a scan the game refused is forgotten.
+    local fresh = typed_word ~= nil and os.time() - typed_at <= 10
+    scan_word = fresh and typed_word or nil
+    scan_bare = fresh and typed_word == false
+    -- Here, not when sent: S&D's own scans have been struck out by now.
+    if scan_word and snd_get_setting("scan_remember", "off") == "on" then remembered = scan_word end
+    typed_word = nil
 end
 
 function scan_end()
     EnableTriggerGroup("scan", false)
 
-    for _, room in ipairs(scan_full_display) do
+    local hidden = scan_hidden()
+    for _, room in ipairs(hidden and {} or scan_full_display) do
         if room.mobs and (#room.mobs > 0 or #room.doors > 0) then
             if room.header then
                 for _, s in ipairs(room.header) do
@@ -127,23 +268,33 @@ function scan_end()
         end
     end
 
-    if running_smart_scan and not (activity_target_found_here
-    or quest_target_found_here or target_found_nearby or other_target_found_here) then
-        ColourNote(RGBColourToName(GetNormalColour(8)), "", "You see no targets around.")
+    local anyone, found = false, false
+    for _, h in ipairs(scan_hits) do
+        anyone = anyone or not h.door
+        found  = found or h.lit or false
+    end
+    local looking = running_smart_scan or scan_word
+                    or (scan_mode() == "target" and current_target and not scan_bare)
+    if not hidden and scan_mode() ~= "none" and (not anyone or (looking and not found)) then
+        ColourNote(RGBColourToName(GetNormalColour(8)), "", "No targets visible.")
     end
 
     write_mob_list_to_db(scanned_mobs_here)
 
-    if scan_mode() == "window" and type(scan_popup_show) == "function" then
-        -- With a target, its locations only; without, every target seen.
-        local hits = scan_hits
-        if current_target then
-            hits = {}
+    if scan_window_on() and type(scan_popup_show) == "function" then
+        local rows = scan_hits
+        if scan_mode() == "target" then
+            -- With a target, its locations only; without, every target seen.
+            rows = {}
             for _, h in ipairs(scan_hits) do
-                if h.current then hits[#hits+1] = h end
+                local wanted = h.asked
+                if not scan_word then
+                    wanted = h.lit and (h.current or scan_bare or not current_target)
+                end
+                if h.door or wanted then rows[#rows+1] = h end
             end
         end
-        scan_popup_show(hits)
+        scan_popup_show(rows)
     end
 
     if scan_mode() ~= "none" and not quest_target_found_here then
@@ -198,17 +349,55 @@ end
 
 function scan_door_nearby(name, line, wildcards, style)
     doors_in_scanned_room[#doors_in_scanned_room+1] = convert_full_styles(style)
+    local text = {}
+    for _, s in ipairs(style) do text[#text+1] = s.text end
+    text = table.concat(text):match("^%s*(.-)%s*$")
+    scan_hits[#scan_hits+1] = { where = scan_where, mob = text, text = text, door = true }
 end
 
+
+-- The (flags) that lead a scan line, each run in the color the game sent.
+local function flag_runs(style, shown_as)
+    local n = 0
+    while true do
+        local _, e = shown_as:find("^%s*%b()%s*", n + 1)
+        if not e then _, e = shown_as:find("^%s*%b[]%s*", n + 1) end
+        if not e then break end
+        n = e
+    end
+    local full = {}
+    for _, s in ipairs(style or {}) do full[#full+1] = s.text end
+    local from = table.concat(full):find(shown_as, 1, true)
+    if n == 0 or not from then return nil end
+    local runs, at, to = {}, 1, from + n - 1
+    for _, s in ipairs(style) do
+        local part = s.text:sub(math.max(1, from - at + 1), math.max(0, to - at + 1))
+        if part ~= "" then runs[#runs+1] = { text = part, colour = s.textcolour } end
+        at = at + #s.text
+    end
+    return runs
+end
 
 function scan_mob(name, line, wildcards, style)
     -- Players are shown as sent, but are not mobs to record or match.
     -- (Player) can appear in flags or mob_name; check all three patterns.
+    -- The line as the window lists it: every flag, then the name.
+    local shown_as = (tostring(wildcards.flags or "") .. " " .. wildcards.mob_name)
+                     :match("^%s*(.-)%s*$")
+    -- Taken now: the lines are re-padded for the main window further down.
+    local runs = flag_runs(style, shown_as)
     local function show_player()
         -- Counted even when hidden: the noscan check compares with the room.
         if scanning_current_room then players_here = players_here + 1 end
         if snd_get_setting("scan_players", "on") == "on" then
-            mobs_in_scanned_room[#mobs_in_scanned_room+1] = convert_full_styles(style)
+            local drawn = convert_full_styles(style)
+            local asked = is_asked((shown_as:gsub("%b()", ""):gsub("%b[]", ""))) or nil
+            if asked and scan_mode() == "highlight" and scan_highlight() then
+                for _, run in ipairs(drawn) do run.bcolor = scan_highlight() end
+            end
+            mobs_in_scanned_room[#mobs_in_scanned_room+1] = drawn
+            scan_hits[#scan_hits+1] = { where = scan_where, mob = shown_as, text = shown_as, runs = runs,
+                                        asked = asked, lit = asked }
         end
     end
     local mob_name_raw = wildcards.mob_name
@@ -241,18 +430,19 @@ function scan_mob(name, line, wildcards, style)
     end
 
     local mode = scan_mode()
+    -- 'none' leaves the line as the game sent it.
+    if mode == "none" then tags = {} end
+    local row = { where = scan_where, mob = mob_name, text = shown_as, runs = runs }
     if #tags > 0 then
         local label = {}
         for i = 2, #tags - 1 do label[#label+1] = tags[i].text end
         local t = current_target
-        local current = t and (not t.activity
-            and tags[2].text == "T"
+        row.current = t and (named_target_matches(mob_name)
             or tostring(t.name):lower() == mob_name:lower()) or false
-        scan_hits[#scan_hits+1] = { where = scan_where, mob = mob_name, current = current,
-                                    tag = table.concat(label):match("^[^%]]*") }
+        row.tag, row.lit = table.concat(label):match("^[^%]]*"), true
     end
-    -- 'window' and 'none' print the line as the game sent it.
-    if mode == "window" or mode == "none" then tags = {} end
+    if is_asked(mob_name) then row.asked, row.lit = true, true end
+    scan_hits[#scan_hits+1] = row
 
     local padding      = 5
     local mob_styled   = {}
@@ -262,7 +452,7 @@ function scan_mob(name, line, wildcards, style)
     end
     padding = math.max(0, padding)
     -- A tagged mob is a target: light up its line.
-    local highlight = #tags > 0 and snd_get_setting("color_scan_target", "#5C4A00")
+    local highlight = row.lit and mode == "highlight" and scan_highlight()
     for i, s in ipairs(style) do
         if i == 1 and #tags > 0 then
             s.text = string.gsub(s.text, "^     ", string.rep(" ", padding))
@@ -275,6 +465,8 @@ function scan_mob(name, line, wildcards, style)
 end
 
 function scan_empty(name, line, wildcards, style)
+    -- scan_end says it in S&D's own words, except in 'none'.
+    if scan_hidden() or scan_mode() ~= "none" then return end
     for _, s in ipairs(style) do
         ColourTell(RGBColourToName(s.textcolour),
                    RGBColourToName(s.backcolour), s.text)
@@ -302,6 +494,12 @@ end
 -- Returns a list of {text, color} tag entries to prepend to a mob's scan line.
 -- Tags: [CP], [GQ], [Q] for activity targets.
 -- Side-effect: sets activity_target_found_here / target_found_nearby / other_target_found_here.
+function named_target_matches(mob_name)
+    local t = current_target
+    if scan_bare or not t or t.activity or not t.keyword then return false end
+    return name_matches(mob_name, t.keyword)
+end
+
 function mob_activity_tags(mob_name, in_current_room)
     local lower_name = mob_name:lower()
     local tags       = {}
@@ -355,14 +553,8 @@ function mob_activity_tags(mob_name, in_current_room)
 
     -- A mob the player named ('qw', 'ht'): matched the way the game matches
     -- keywords, each word typed starting a word of the name.
-    local t = current_target
-    if #tags == 0 and t and not t.activity and t.keyword then
-        local words, matched = " " .. lower_name:gsub("[^%w]+", " "), false
-        for word in t.keyword:lower():gsub("^%d+%.", ""):gmatch("%w+") do
-            matched = words:find(" " .. word, 1, true) ~= nil
-            if not matched then break end
-        end
-        if matched then
+    if #tags == 0 then
+        if named_target_matches(mob_name) then
             tags = { {text="[", colour="gold"}, {text="T", colour="magenta"},
                      {text="] ", colour="gold"} }
         end
@@ -473,7 +665,7 @@ function consider_mob_line(name, line, wildcards, style)
     ColourTell("silver", "", pad)
     snd_tell_mob_name(line, style, Trim(wildcards.mob_flags or ""),
                       Trim(wildcards.mob_name or ""),
-                      #tags > 0 and snd_get_setting("color_scan_target", "#5C4A00") or nil)
+                      #tags > 0 and scan_highlight() or nil)
     -- Pad to column 32 (at least 2 spaces) before the level range.
     local spacer = string.rep(" ", math.max(2, 32 - #mob_name_raw))
     local con_color = snd_get_setting("color_con_" .. con_index, details.color)

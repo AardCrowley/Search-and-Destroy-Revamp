@@ -53,7 +53,7 @@ function strip_colours(s)
     s = s:gsub("@%-", "~")          -- fix tildes (historical)
     s = s:gsub("@x%d?%d?%d?", "")  -- strip xterm color codes
     s = s:gsub("@.([^@]*)", "%1")   -- strip normal color codes and hidden garbage
-    s = s:gsub("\0", "@")           -- restore escaped @
+    s = s:gsub("%z", "@")           -- restore escaped @ (%z: plain Lua 5.1 too)
     return s
 end
 

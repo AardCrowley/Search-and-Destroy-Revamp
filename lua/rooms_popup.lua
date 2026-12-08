@@ -8,7 +8,9 @@
 require "movewindow"
 
 local RL_WIN      = "snd_rl"
-local RL_W        = 340
+local RL_W        = 480   -- default width
+local RL_MIN_W    = 300
+local RL_MIN_H    = 100
 local RL_PAD      = 6
 local RL_MAX_ROWS = 18
 -- Hotspots are matched in name order: this one lies under the rows.
@@ -18,6 +20,11 @@ local _created = false
 local _winfo   = nil
 local _spots   = {}
 local _scroll  = 0
+local _shown   = 0
+local _width   = nil    -- the player's size; nil height fits the list
+local _height  = nil
+local _drag_x, _drag_y = 0, 0
+local _resized = false  -- this drag changed the size
 local _mob     = ""
 local _meta    = {}     -- [rmid] = { name, pct, mz }
 local _visited = {}     -- [mob][rmid] = true
@@ -39,6 +46,34 @@ local function owner_of(mob)
     if quest_target and tostring(quest_target.mob):lower() == m then return "quest" end
 end
 
+local function load_size()
+    if _width then return end
+    _width  = tonumber(GetVariable("snd_rl_w")) or RL_W
+    _height = tonumber(GetVariable("snd_rl_h"))
+end
+
+-- Names and areas for rooms the list arrived without them for.
+local function fill_from_mapper()
+    if not mapper_db_file or not sqlite3 then return end
+    local want = {}
+    for _, id in ipairs(gotoList or {}) do
+        local m = _meta[tonumber(id) or 0]
+        if tonumber(id) and not (m and m.name and m.arid) then want[#want+1] = fixsql(id) end
+    end
+    if #want == 0 then return end
+    local db = sqlite3.open(mapper_db_file)
+    for r in db:nrows("SELECT uid, name, area FROM rooms WHERE uid IN (" ..
+                      table.concat(want, ",") .. ")") do
+        local id = tonumber(r.uid)
+        if id then
+            _meta[id] = _meta[id] or {}
+            _meta[id].name = _meta[id].name or r.name
+            _meta[id].arid = _meta[id].arid or r.area
+        end
+    end
+    db:close()
+end
+
 local function enabled()
     return snd_get_setting("rooms_window", "off") == "on"
 end
@@ -58,7 +93,7 @@ function rooms_popup_rows()
         local id = tonumber(list[i])
         if id then
             local m = _meta[id] or {}
-            rows[#rows + 1] = { index = i, rmid = id, name = m.name or "?", pct = m.pct,
+            rows[#rows + 1] = { index = i, rmid = id, name = m.name or "?", arid = m.arid, pct = m.pct,
                                 mz = m.mz, current = id == _dest, visited = seen[id] == true }
         end
     end
@@ -91,13 +126,28 @@ local function draw(manual)
     local font_h = Theme.TextHeight(RL_WIN, normal)
     local _, top = Theme.BodyMetrics(RL_WIN, normal, font_h, 1)
     local rows = rooms_popup_rows()
-    local shown = math.min(#rows, RL_MAX_ROWS)
     local row_h = lh + 4
-    local height = top + 4 + math.max(1, shown) * row_h + lh + 10
+    load_size()
+    local width = _width
+    local shown, height
+    if _height then
+        height = _height
+        shown = math.min(#rows, math.max(1, math.floor((height - top - lh - 14) / row_h)))
+    else
+        shown = math.min(#rows, RL_MAX_ROWS)
+        height = top + 4 + math.max(1, shown) * row_h + lh + 10
+    end
+    _shown = shown
+    -- The area column: as wide as its longest key, within reason.
+    local area_w = 0
+    for _, r in ipairs(rows) do
+        area_w = math.max(area_w, WindowTextWidth(RL_WIN, bold, r.arid or ""))
+    end
+    area_w = math.min(area_w, math.floor(width / 4))
 
     clear_spots()
-    WindowResize(RL_WIN, RL_W, height, Theme.SECONDARY_BODY)
-    WindowRectOp(RL_WIN, 2, 0, 0, RL_W, height, P.bg)
+    WindowResize(RL_WIN, width, height, Theme.SECONDARY_BODY)
+    WindowRectOp(RL_WIN, 2, 0, 0, width, height, P.bg)
 
     -- Keep the room being headed to in view.
     for i, r in ipairs(rows) do
@@ -107,16 +157,16 @@ local function draw(manual)
     end
     _scroll = math.max(0, math.min(_scroll, #rows - shown))
 
-    add_spot(RL_BODY_HS, 0, top, RL_W, height)
+    add_spot(RL_BODY_HS, 0, top, width, height)
     local y = top + 4
     if #rows == 0 then
-        WindowText(RL_WIN, small, "No room list.", RL_PAD, y + 2, RL_W - RL_PAD, 0, P.dim, false)
+        WindowText(RL_WIN, small, "No room list.", RL_PAD, y + 2, width - RL_PAD, 0, P.dim, false)
         y = y + row_h
     end
     for k = _scroll + 1, _scroll + shown do
         local r = rows[k]
         if r.current then
-            xg_round_box(RL_WIN, RL_PAD - 2, y, RL_W - RL_PAD + 2, y + row_h, P.sel, P.edge)
+            xg_round_box(RL_WIN, RL_PAD - 2, y, width - RL_PAD + 2, y + row_h, P.sel, P.edge)
         end
         local font = r.current and bold or normal
         local colour = r.current and P.text or (r.visited and P.dim or P.text)
@@ -124,7 +174,7 @@ local function draw(manual)
         WindowText(RL_WIN, font, mark, RL_PAD + 2, y + 2, 0, 0,
                    r.visited and not r.current and P.good or colour, false)
         WindowText(RL_WIN, font, tostring(r.index), RL_PAD + 16, y + 2, 0, 0, colour, false)
-        local right = RL_W - RL_PAD
+        local right = width - RL_PAD
         if r.pct and r.pct > 0 then
             local pct = string.format("%.0f%%", r.pct * 100)
             right = right - WindowTextWidth(RL_WIN, font, pct)
@@ -134,9 +184,13 @@ local function draw(manual)
         local uid = "(" .. r.rmid .. ")"
         right = right - WindowTextWidth(RL_WIN, font, uid)
         WindowText(RL_WIN, font, uid, right, y + 2, 0, 0, P.muted, false)
+        if area_w > 0 then
+            right = right - 8 - area_w
+            WindowText(RL_WIN, font, r.arid or "", right, y + 2, right + area_w, 0, P.muted, false)
+        end
         local name = (r.mz and "[MZ] " or "") .. strip_colours(r.name)
         WindowText(RL_WIN, font, name, RL_PAD + 42, y + 2, right - 6, 0, colour, false)
-        add_spot("snd_rl_row_" .. r.index, 0, y, RL_W, y + row_h, "snd_rl_row_click",
+        add_spot("snd_rl_row_" .. r.index, 0, y, width, y + row_h, "snd_rl_row_click",
                  "go " .. r.index, miniwin.cursor_hand)
         y = y + row_h
     end
@@ -145,12 +199,15 @@ local function draw(manual)
     if #rows > shown then
         legend = legend .. string.format("   %d-%d of %d", _scroll + 1, _scroll + shown, #rows)
     end
-    WindowText(RL_WIN, small, legend, RL_PAD, y + 3, RL_W - RL_PAD, 0, P.dim, false)
+    if _height then y = height - lh - 10 end
+    WindowText(RL_WIN, small, legend, RL_PAD, y + 3, width - RL_PAD, 0, P.dim, false)
 
     Theme.DressWindow(RL_WIN, normal, _mob ~= "" and ("Rooms: " .. _mob) or "SnD Rooms")
+    Theme.AddResizeTag(RL_WIN, 1, nil, nil,
+        "snd_rl_resize_dn", "snd_rl_resize_mv", "snd_rl_resize_up")
 
     -- Left of Window Dock's own button when there is one.
-    local right = RL_W - 3
+    local right = width - 3
     if type(WindowHotspotInfo) == "function" then
         local dock_left = tonumber(WindowHotspotInfo(RL_WIN, "0mwdock_" .. RL_WIN, 1))
         if dock_left and dock_left > 0 then right = dock_left - 3 end
@@ -167,11 +224,14 @@ end
 
 local function open()
     if not _created then
+        load_size()
         local sx = tonumber(GetInfo(281)) or 1920
         _winfo = movewindow.install(RL_WIN, miniwin.pos_top_left,
             miniwin.create_absolute_location, false, nil, nil,
-            { x = math.max(0, sx - RL_W - 40), y = 80 })
-        WindowCreate(RL_WIN, _winfo.window_left, _winfo.window_top, RL_W, 100,
+            { x = math.max(0, sx - _width - 40), y = 80 })
+        -- A place saved for a narrower window can hang off the right edge.
+        local left = math.max(0, math.min(_winfo.window_left, sx - _width))
+        WindowCreate(RL_WIN, left, _winfo.window_top, _width, 100,
             _winfo.window_mode, _winfo.window_flags, Theme.SECONDARY_BODY)
         _created = true
     end
@@ -194,9 +254,10 @@ function rooms_popup_set(mob, results)
     for _, v in ipairs(results) do
         local id = tonumber(v.rmid)
         if id then
-            _meta[id] = { name = v.name, pct = v.percentage, mz = v.mz == "yes" }
+            _meta[id] = { name = v.name, arid = v.arid, pct = v.percentage, mz = v.mz == "yes" }
         end
     end
+    fill_from_mapper()
     _scroll = 0
     local here = tonumber((gmcp("room.info.num")))
     if here and _meta[here] then visited_set()[here] = true end
@@ -279,13 +340,37 @@ function snd_rl_row_click(flags, hotspot_id)
     if index then goto_number(nil, nil, { index = index }) end
 end
 
+function snd_rl_resize_dn()
+    _drag_x, _drag_y = WindowInfo(RL_WIN, 17), WindowInfo(RL_WIN, 18)
+    _resized = false
+end
+
+function snd_rl_resize_mv()
+    if GetPluginVariable(PLUGIN_ID_LAYOUT, "lock_down_miniwindows") == "1" then return end
+    local x, y = WindowInfo(RL_WIN, 17), WindowInfo(RL_WIN, 18)
+    if x == _drag_x and y == _drag_y then return end
+    _resized = true
+    _width  = math.max(RL_MIN_W, _width + x - _drag_x)
+    _height = math.max(RL_MIN_H, (_height or WindowInfo(RL_WIN, 4)) + y - _drag_y)
+    _drag_x, _drag_y = x, y
+    draw(true)
+end
+
+function snd_rl_resize_up()
+    if not _resized then return end
+    SetVariable("snd_rl_w", tostring(_width))
+    SetVariable("snd_rl_h", tostring(_height))
+    draw(true)
+    SaveState()
+end
+
 function snd_rl_close_click()
     if _created then WindowShow(RL_WIN, false) end
 end
 
 function snd_rl_scroll(flags, hotspot_id)
     local step = bit.band(flags or 0, 0x100) ~= 0 and 3 or -3
-    local max = math.max(0, #rooms_popup_rows() - RL_MAX_ROWS)
+    local max = math.max(0, #rooms_popup_rows() - _shown)
     local to = math.max(0, math.min(max, _scroll + step))
     if to == _scroll then return end
     _scroll = to

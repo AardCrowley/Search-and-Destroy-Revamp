@@ -171,7 +171,18 @@ local SP_DEFS = {
     { cat = "Behavior",
       help = "xset smartscan",
       key = "scan_mode",             label = "Smartscan",                  type = "cycle",  is_global = false, default = "highlight",
-      values = { "highlight", "target", "window", "none" } },
+      values = { "highlight", "target", "none" } },
+    { cat = "Behavior",
+      help = "xset scanwin",
+      key = "scan_window",           label = "Scan Window",                type = "toggle", is_global = false, default = "off" },
+    { cat = "Behavior",
+      help = "xset scanhide",
+      key = "scan_hide",             label = "Hide Scan In Main Window",   type = "toggle", is_global = false, default = "off" },
+    { cat = "Behavior",
+      help = "xset scanremember",
+      key = "scan_remember",         label = "Remember Scan Target",       type = "toggle", is_global = false, default = "off" },
+    { cat = "Behavior",
+      key = "color_scan_target",     label = "Scan Highlight Color",      type = "color",  is_global = true,  default = "#5C4A00" },
     { cat = "Behavior",
       help = "xset scanplayers",
       key = "scan_players",          label = "Show Players on Scan",       type = "toggle", is_global = false, default = "on" },
@@ -276,7 +287,7 @@ local function sp_edit(def)
 
     if def.type == "color" then
         local cur = snd_get_setting(def.key, def.default or "")
-        if cur == "" then cur = "#FFFFFF" end
+        if cur == "" or cur == "off" then cur = "#FFFFFF" end
         -- ColourNameToRGB already answers in the order PickColour wants.
         local result = PickColour(ColourNameToRGB(cur))
         if result and result >= 0 then
@@ -306,6 +317,10 @@ local function sp_edit(def)
         if def.key == "rooms_window" and type(rooms_popup_refresh) == "function" then
             rooms_popup_refresh()
         end
+        if def.key == "scan_window" and new_val == "off"
+        and type(scan_popup_hide) == "function" then
+            scan_popup_hide()
+        end
         xg_draw_window()
         sp_draw()
 
@@ -320,10 +335,6 @@ local function sp_edit(def)
             end
         end
         snd_set_setting(def.key, next_val, def.is_global ~= false)
-        if def.key == "scan_mode" and next_val ~= "window"
-        and type(scan_popup_hide) == "function" then
-            scan_popup_hide()
-        end
         xg_draw_window()
         sp_draw()
     end
@@ -516,6 +527,8 @@ function sp_draw_if_open()
 end
 
 function sp_open()
+    -- Converts the old 'window' smartscan mode before its rows are read.
+    if type(scan_mode) == "function" then scan_mode() end
     if not _sp_created then
         local sx = tonumber(GetInfo(281)) or 1920
         local sy = tonumber(GetInfo(280)) or 1080

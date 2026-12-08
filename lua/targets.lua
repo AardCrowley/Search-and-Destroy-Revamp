@@ -2310,7 +2310,11 @@ function on_gq_info_parsed(pg)
             and type(xcp_clear_target) == "function" then
                 xcp_clear_target(false)
             end
-            history_start(HISTORY_TYPE_GQ)
+            -- Not after a reload: that would restart the row already open.
+            if snd_get_setting("gq_history_id", "-1") ~= pg.id then
+                history_start(HISTORY_TYPE_GQ)
+                snd_set_setting("gq_history_id", pg.id, false)
+            end
             gq_history_id = pg.id
         end
         gq_info_list   = pg.targets
@@ -2897,6 +2901,7 @@ end
 -- Called after a GQ mob kill.
 function gq_mob_killed()
     _kills.gq = _kills.gq + 1
+    if type(history_gq_kill) == "function" then history_gq_kill() end
     if type(xcp_mark_refresh_pending) == "function" then xcp_mark_refresh_pending("gq") end
     handle_mob_killed("gq")
     -- Slightly longer than the cp path to let the server finish the kill-confirmation message.

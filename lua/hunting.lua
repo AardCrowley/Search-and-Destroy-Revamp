@@ -191,6 +191,19 @@ function qw_match(name, line, wildcards)
                 if target.arid == zone and is_this(target.mob) then chosen = i; break end
             end
         end
+        if not chosen then
+            -- One row per mob: this area may be among its other candidates.
+            for i, target in ipairs(main_target_list) do
+                for k, alt in ipairs(target.alts or {}) do
+                    if alt.arid == zone and is_this(target.mob)
+                    and type(target_use_alt) == "function" and target_use_alt(i, k) then
+                        chosen = i
+                        break
+                    end
+                end
+                if chosen then break end
+            end
+        end
         if chosen then
             full_name = main_target_list[chosen].mob
             if type(mob_seen_alive) == "function" then mob_seen_alive(chosen) end
@@ -367,6 +380,7 @@ function quick_scan()
     end
     local kw = scan_mode() == "target" and has_target() and snd_target_keyword()
     Send(kw and ("scan " .. kw) or "scan")
+    if type(scan_sent_by_snd) == "function" then scan_sent_by_snd() end
 end
 
 function smart_scan()
@@ -379,6 +393,7 @@ function smart_scan()
         local kw = mode == "target" and snd_target_keyword()
         running_smart_scan = mode ~= "none"
         SendNoEcho(kw and ("scan " .. kw) or "scan")
+        if type(scan_sent_by_snd) == "function" then scan_sent_by_snd() end
     else
         quick_scan()
     end

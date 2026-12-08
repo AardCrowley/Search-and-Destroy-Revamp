@@ -1,5 +1,5 @@
 {
-  "version": "6.0.8",
+  "version": "6.0.9",
   "files": [
     {
       "file": "constants.lua",
@@ -8,8 +8,8 @@
     },
     {
       "file": "util.lua",
-      "hash": "d0d00b70",
-      "size": 27584
+      "hash": "e3b9950e",
+      "size": 27608
     },
     {
       "file": "db.lua",
@@ -48,8 +48,8 @@
     },
     {
       "file": "targets.lua",
-      "hash": "6506bb6a",
-      "size": 132891
+      "hash": "427e3ee8",
+      "size": 133188
     },
     {
       "file": "pathing.lua",
@@ -63,33 +63,33 @@
     },
     {
       "file": "navigation.lua",
-      "hash": "4c98a5a0",
-      "size": 86672
+      "hash": "a8c1e830",
+      "size": 87168
     },
     {
       "file": "hunting.lua",
-      "hash": "66825f28",
-      "size": 17027
+      "hash": "c0cbe6f8",
+      "size": 17726
     },
     {
       "file": "scanning.lua",
-      "hash": "af9e5958",
-      "size": 24900
+      "hash": "325fc962",
+      "size": 32794
     },
     {
       "file": "history.lua",
-      "hash": "49b2749a",
-      "size": 48173
+      "hash": "5a82df32",
+      "size": 51767
     },
     {
       "file": "window.lua",
-      "hash": "5fb5d9b2",
-      "size": 132045
+      "hash": "88d813b6",
+      "size": 132113
     },
     {
       "file": "settings_popup.lua",
-      "hash": "8ac6ab28",
-      "size": 30360
+      "hash": "081bb0b8",
+      "size": 31208
     },
     {
       "file": "history_popup.lua",
@@ -98,18 +98,18 @@
     },
     {
       "file": "rooms_popup.lua",
-      "hash": "ff3a74c8",
-      "size": 10671
+      "hash": "bfb8bc90",
+      "size": 13721
     },
     {
       "file": "scan_popup.lua",
-      "hash": "1979acb2",
-      "size": 3922
+      "hash": "ac4a63de",
+      "size": 11100
     },
     {
       "file": "help.lua",
-      "hash": "db919e98",
-      "size": 118674
+      "hash": "3d0dc718",
+      "size": 122044
     },
     {
       "file": "changelog.lua",

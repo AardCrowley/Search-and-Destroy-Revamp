@@ -605,7 +605,8 @@ local function draw_reward_summary(data, list_top, list_bot)
     if qp_total > 0 and y < list_bot then
         local qp_str = commas(qp_total)
         if (data.qp_bonus or 0) > 0 then
-            qp_str = qp_str .. "  (+" .. commas(data.qp_bonus) .. " daily bonus)"
+            local from = activity == "gq" and " from mobs)" or " daily bonus)"
+            qp_str = qp_str .. "  (+" .. commas(data.qp_bonus) .. from
         end
         local lw = WindowText(win, FONT_ID, "QP:     ", x, y, 0, 0, P.muted, false)
         WindowText(win, FONT_ID, qp_str, x + lw + 4, y, 0, 0, rgb(255, 204, 68), false)

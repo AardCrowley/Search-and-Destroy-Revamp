@@ -102,6 +102,7 @@ local function nx_arrival_action()
             return
         end
         SendNoEcho(action == "scan" and "scan" or "scan here")
+        if type(scan_sent_by_snd) == "function" then scan_sent_by_snd() end
     elseif action == "qs" then
         if type(quick_scan) == "function" then quick_scan() end
     end
@@ -1572,22 +1573,30 @@ function order_rooms(results, from, old_order)
             group[#group + 1] = results[i]
             i = i + 1
         end
+        -- A search that cannot find a room walks the whole map before saying
+        -- so, long enough to hold up typing: never ask about it twice.
+        local stranded = {}
         while #group > 0 do
             local ids = {}
             for _, v in ipairs(group) do ids[#ids + 1] = v.rmid end
             local dist = pathing_distances(cur, ids)
             local best, best_d
+            for k = #group, 1, -1 do
+                if not dist[tostring(group[k].rmid)] then
+                    table.insert(stranded, 1, table.remove(group, k))
+                end
+            end
             for k, v in ipairs(group) do
                 local d = dist[tostring(v.rmid)]
-                if d and (not best_d or d < best_d) then best, best_d = k, d end
+                if not best_d or d < best_d then best, best_d = k, d end
             end
-            if not best then
-                for _, v in ipairs(group) do out[#out + 1] = v end
-                break
+            if best then
+                cur = group[best].rmid
+                out[#out + 1] = table.remove(group, best)
             end
-            cur = group[best].rmid
-            out[#out + 1] = table.remove(group, best)
         end
+        table.sort(stranded, function(a, b) return a.rmid < b.rmid end)
+        for _, v in ipairs(stranded) do out[#out + 1] = v end
     end
     for k, v in ipairs(out) do results[k] = v end
     return results

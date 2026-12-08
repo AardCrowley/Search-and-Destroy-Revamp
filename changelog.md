@@ -1,3 +1,41 @@
+# v6.0.9
+
+## New
+
+- **The scan window is its own switch: `xset scanwin on|off`** (or "Scan Window"
+  in settings), and follows `xset smartscan`. It lists each direction with what
+  is there underneath, counts like entries (`x2`), shows flags in the game's
+  colors and doors, can be resized and scrolled, and clears when you leave the
+  room. Every scan opens it, saying "No targets visible." when there are none.
+- **`scan <name>` makes that name the target for the scan.** Partial words and
+  any capitals match: `scan shu` finds Shuazi and a shunned guy.
+- **`xset scanremember on`** makes a plain `scan` repeat the last name you
+  scanned for; **`scanclear`** forgets it.
+- **`xset scanhide on`** keeps scans out of the main window while the scan
+  window is on.
+- **`xset scancolor <color|default|off>`** sets the highlight behind targets.
+- **The room list window can be resized** and shows each room's area.
+
+## Changes
+
+- **Only `smartscan highlight` highlights.** `target` lists the matches plainly.
+- **Updates keep your own code changes.** Your edits are backed up and merged
+  with the new version; a function that cannot be merged is saved and you are
+  told. This takes effect from the update *after* this one, since this update is
+  run by your old version: if you have edited S&D's files, copy the plugin
+  folder first.
+
+## Bug Fixes
+
+- **Fixed: global quests were not recorded correctly.** Wins and finishes (a
+  finish after someone else won was counted as a failure), their rewards and the
+  QP for each mob are now recorded, including mob QP from a gquest you lose.
+  `gq info` no longer changes your campaign's reward figures, and reloading
+  during a gquest no longer restarts its record.
+- **Fixed: `qw` finding a mob in another of its possible areas** did not switch
+  the target to that area.
+- **Fixed: a short freeze after `qw`** when some same-named rooms had no path.
+
 # v6.0.8
 
 ## New

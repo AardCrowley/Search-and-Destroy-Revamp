@@ -75,7 +75,7 @@ end
 -- Routes subsequent reward trigger fires into GQ accumulators.
 function gq_reward_mode_on()
     reset_gq_rewards()
-    _gq_reward_mode = true
+    _gq_reward_mode, _gq_reward_closed = true, false
 end
 
 -- ─── HELPERS ──────────────────────────────────────────────────────────────────
@@ -198,7 +198,7 @@ function history_end(history_type, status)
         -- Find the most recent in-progress row for this type + character.
         local id = nil
         for row in db:nrows(
-            "SELECT id, start_time FROM history " ..
+            "SELECT id, start_time, qp_bonus FROM history " ..
             "WHERE char_id = " .. char_id ..
             " AND type = " .. history_type ..
             " AND status = " .. HISTORY_STATUS_IN_PROGRESS ..
@@ -206,6 +206,8 @@ function history_end(history_type, status)
         ) do
             id             = row.id
             row_start_time = tonumber(row.start_time)
+            -- A gquest's per-mob QP is already on the row.
+            if history_type == HISTORY_TYPE_GQ then qp_bonus = tonumber(row.qp_bonus) or 0 end
         end
 
         if not id then
@@ -339,6 +341,61 @@ function history_quest_end(status, qp, gold, pracs, trains, tp, details)
     end
 end
 
+-- ─── GQUEST LINES ─────────────────────────────────────────────────────────────
+-- A gquest pays QP for each mob, then 'Reward of N ... added.' on finishing.
+
+local _gq_kill_at, _gq_info_at = 0, 0
+
+function history_gq_kill()
+    _gq_kill_at = os.time()
+end
+
+-- "N quest points awarded.", just after a gquest mob dies. Written at once, so
+-- it survives a reload and a gquest that is then lost.
+function history_gq_mob_qp(name, line, wildcards)
+    local qp, char_id = tonumber(wildcards.qp), get_current_char_id()
+    if not qp or not char_id or os.time() - _gq_kill_at > 2 then return end
+    _gq_kill_at = 0
+    local db = db_open()
+    local ok, err = pcall(function()
+        dbcheck(db, db:exec(
+            "UPDATE history SET qp_bonus = qp_bonus + " .. qp ..
+            " WHERE char_id = " .. char_id .. " AND type = " .. HISTORY_TYPE_GQ ..
+            " AND status = " .. HISTORY_STATUS_IN_PROGRESS), "history_gq_mob_qp")
+    end)
+    db_close(db)
+    if not ok then ErrorNote("SnD: could not record gquest QP: " .. tostring(err)) end
+    history_quickstats_invalidate()
+end
+
+local _gq_reward_closed = false
+
+-- A campaign's rewards share the wording and can follow in the same burst.
+function history_gq_reward_stop()
+    _gq_reward_closed = true
+end
+
+function history_gq_reward(name, line, wildcards)
+    if not _gq_reward_mode or _gq_reward_closed then return end    -- a campaign's, say
+    local n = tonumber((tostring(wildcards.amount):gsub(",", "")))
+    local what = tostring(wildcards.what):lower()
+    if not n then return end
+    if     what:find("quest point")      then _gq_qp     = _gq_qp + n
+    elseif what:find("gold")             then _gq_gold   = _gq_gold + n
+    elseif what:find("trivia point")     then _gq_tp     = _gq_tp + n
+    elseif what:find("training session") then _gq_trains = _gq_trains + n
+    elseif what:find("practice")         then _gq_pracs  = _gq_pracs + n
+    end
+end
+
+-- 'gq info' and 'cp info' print the same reward block; these tell them apart.
+function history_gq_info_line() _gq_info_at = os.time() end
+function history_cp_info_line() _gq_info_at = 0 end
+
+local function in_gq_info()
+    return not _gq_reward_mode and os.time() - _gq_info_at <= 2
+end
+
 -- ─── REWARD TRIGGERS ─────────────────────────────────────────────────────────
 -- Called from XML trigger handlers; accumulate values for history_end().
 
@@ -348,6 +405,7 @@ end
 -- a GQ simultaneously.
 
 function trigger_campaign_rewards_qp(name, line, wildcards, style)
+    if in_gq_info() then return end
     if _gq_reward_mode then
         _gq_qp = tonumber(wildcards.qp) or 0
     else
@@ -366,6 +424,7 @@ function trigger_campaign_rewards_bonus_qp(name, line, wildcards, style)
 end
 
 function trigger_campaign_rewards_gold(name, line, wildcards, style)
+    if in_gq_info() then return end
     if _gq_reward_mode then
         _gq_gold = tonumber(wildcards.gold) or 0
     else
@@ -375,6 +434,7 @@ function trigger_campaign_rewards_gold(name, line, wildcards, style)
 end
 
 function trigger_campaign_rewards_trains(name, line, wildcards, style)
+    if in_gq_info() then return end
     if _gq_reward_mode then
         _gq_trains = tonumber(wildcards.train) or 0
     else
@@ -384,6 +444,7 @@ function trigger_campaign_rewards_trains(name, line, wildcards, style)
 end
 
 function trigger_campaign_rewards_practices(name, line, wildcards, style)
+    if in_gq_info() then return end
     if _gq_reward_mode then
         _gq_pracs = tonumber(wildcards.prac) or 0
     else
@@ -393,6 +454,7 @@ function trigger_campaign_rewards_practices(name, line, wildcards, style)
 end
 
 function trigger_campaign_rewards_tps(name, line, wildcards, style)
+    if in_gq_info() then return end
     if _gq_reward_mode then
         _gq_tp = tonumber(wildcards.tp) or 0
     else
@@ -723,7 +785,10 @@ function history_activity_panel(htype)
             for r in db:nrows(
                 "SELECT MIN(h.start_time) AS first, " ..
                 "TOTAL(" .. done .. ") AS done, TOTAL(" .. failed .. ") AS failed, " ..
-                "TOTAL(CASE WHEN " .. done .. " THEN h.qp_base + h.qp_bonus END) AS qp, " ..
+                -- A lost gquest still paid for each mob killed.
+                "TOTAL(CASE WHEN " .. done .. " OR h.type = " .. HISTORY_TYPE_GQ ..
+                " THEN h.qp_base + h.qp_bonus END) AS qp, " ..
+                "TOTAL(CASE WHEN " .. done .. " THEN h.qp_base + h.qp_bonus END) AS done_qp, " ..
                 "TOTAL(CASE WHEN " .. done .. " THEN h.gold_rewards END) AS gold, " ..
                 "TOTAL(CASE WHEN " .. done .. " THEN h.train_rewards END) AS trains, " ..
                 "TOTAL(CASE WHEN " .. done .. " THEN h.prac_rewards END) AS pracs, " ..
@@ -739,10 +804,10 @@ function history_activity_panel(htype)
                 first = r.first
                 for _, k in ipairs{ "done", "failed", "qp", "gold", "trains", "pracs", "tp",
                                     "total_secs", "avg_secs", "best_secs", "day_bonus",
-                                    "lucky", "bonus", "detail_since" } do
+                                    "lucky", "bonus", "detail_since", "done_qp" } do
                     into[k] = tonumber(r[k])
                 end
-                into.avg_qp = into.done > 0 and into.qp / into.done or nil
+                into.avg_qp = into.done > 0 and into.done_qp / into.done or nil
             end
             return first
         end
@@ -884,7 +949,15 @@ end
 -- ─── STATS BY LEVEL ──────────────────────────────────────────────────────────
 
 -- Print per-level duration statistics for history_type (completed rows only).
+-- Rows whose QP was really paid: completions, and lost gquests' mob kills.
+local function pays_qp()
+    return "(status = " .. HISTORY_STATUS_COMPLETE .. " OR (type = " .. HISTORY_TYPE_GQ ..
+           " AND status IN (" .. HISTORY_STATUS_FAILED .. ", " .. HISTORY_STATUS_TIMEOUT .. ")))"
+end
+
 function history_stats(history_type, range)
+    local PAYS_QP = pays_qp()
+    local DONE = "CASE WHEN status = " .. HISTORY_STATUS_COMPLETE .. " THEN "
     history_type = tonumber(history_type)
     local char_id = get_current_char_id()
     if not char_id then
@@ -905,15 +978,15 @@ function history_stats(history_type, range)
     local rows = {}
     for r in db:nrows(
         "SELECT level_taken, " ..
-        "MIN(end_time - start_time) AS min_dur, " ..
-        "ROUND(AVG(end_time - start_time)) AS avg_dur, " ..
-        "MAX(end_time - start_time) AS max_dur, " ..
-        "COUNT(*) AS total, " ..
-        "SUM(qp_base + qp_bonus) AS total_qp " ..
+        "MIN(" .. DONE .. "end_time - start_time END) AS min_dur, " ..
+        "ROUND(AVG(" .. DONE .. "end_time - start_time END)) AS avg_dur, " ..
+        "MAX(" .. DONE .. "end_time - start_time END) AS max_dur, " ..
+        "COUNT(" .. DONE .. "1 END) AS total, " ..
+        "SUM(CASE WHEN " .. PAYS_QP .. " THEN qp_base + qp_bonus END) AS total_qp " ..
         "FROM history " ..
         "WHERE char_id = " .. char_id ..
         " AND type = " .. history_type ..
-        " AND status = " .. HISTORY_STATUS_COMPLETE ..
+        " AND " .. PAYS_QP ..
         time_clause ..
         " GROUP BY level_taken " ..
         "ORDER BY level_taken"
@@ -946,9 +1019,9 @@ function history_stats(history_type, range)
         local line = string.format(
             "| %5d | %12s | %12s | %12s | %5d | %8d |",
             v.level_taken,
-            format_duration(v.min_dur),
-            format_duration(v.avg_dur),
-            format_duration(v.max_dur),
+            format_duration(v.min_dur or 0),
+            format_duration(v.avg_dur or 0),
+            format_duration(v.max_dur or 0),
             v.total,
             v.total_qp or 0
         )
@@ -973,21 +1046,23 @@ function history_stats_over_time(range)
         period_label = "Last 14 days"
     end
 
+    local PAYS_QP = pays_qp()
+    local DONE = "CASE WHEN status = " .. HISTORY_STATUS_COMPLETE .. " THEN "
     local db   = db_open()
     local rows = {}
     for r in db:nrows(
         "SELECT " ..
         "DATE(end_time, 'unixepoch', 'localtime') AS day, " ..
-        "COUNT(CASE WHEN type = " .. HISTORY_TYPE_QUEST .. " THEN 1 END) AS quests, " ..
-        "COUNT(CASE WHEN type = " .. HISTORY_TYPE_CP    .. " THEN 1 END) AS campaigns, " ..
-        "COUNT(CASE WHEN type = " .. HISTORY_TYPE_GQ    .. " THEN 1 END) AS gquests, " ..
+        "COUNT(" .. DONE .. "CASE WHEN type = " .. HISTORY_TYPE_QUEST .. " THEN 1 END END) AS quests, " ..
+        "COUNT(" .. DONE .. "CASE WHEN type = " .. HISTORY_TYPE_CP    .. " THEN 1 END END) AS campaigns, " ..
+        "COUNT(" .. DONE .. "CASE WHEN type = " .. HISTORY_TYPE_GQ    .. " THEN 1 END END) AS gquests, " ..
         "SUM(qp_base + qp_bonus) AS total_qp, " ..
-        "SUM(tp_rewards)         AS total_tp, " ..
-        "SUM(train_rewards)      AS total_tr, " ..
-        "SUM(prac_rewards)       AS total_pr, " ..
-        "SUM(gold_rewards)       AS total_gold " ..
+        "SUM(" .. DONE .. "tp_rewards END) AS total_tp, " ..
+        "SUM(" .. DONE .. "train_rewards END) AS total_tr, " ..
+        "SUM(" .. DONE .. "prac_rewards END) AS total_pr, " ..
+        "SUM(" .. DONE .. "gold_rewards END) AS total_gold " ..
         "FROM history " ..
-        "WHERE status = " .. HISTORY_STATUS_COMPLETE ..
+        "WHERE " .. PAYS_QP ..
         time_clause ..
         "GROUP BY day " ..
         "ORDER BY day DESC"
@@ -1079,8 +1154,7 @@ function session_summary()
         "COUNT(CASE WHEN type=" .. HISTORY_TYPE_GQ ..
             " AND status=" .. HISTORY_STATUS_COMPLETE .. " THEN 1 END) AS gquests_won, " ..
         "COUNT(CASE WHEN type=" .. HISTORY_TYPE_GQ .. " THEN 1 END) AS gquests_total, " ..
-        "SUM(CASE WHEN status=" .. HISTORY_STATUS_COMPLETE ..
-            " THEN qp_base+qp_bonus ELSE 0 END) AS total_qp, " ..
+        "SUM(CASE WHEN " .. pays_qp() .. " THEN qp_base+qp_bonus ELSE 0 END) AS total_qp, " ..
         "SUM(CASE WHEN status=" .. HISTORY_STATUS_COMPLETE ..
             " THEN tp_rewards ELSE 0 END) AS total_tp, " ..
         "SUM(CASE WHEN status=" .. HISTORY_STATUS_COMPLETE ..

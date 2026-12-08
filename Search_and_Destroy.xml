@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.0.8"
+SND_VERSION = "6.0.9"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -595,6 +595,7 @@ end
 
 function do_cp_complete(name, line, wildcards)
     DebugNote("Campaign complete")
+    if type(history_gq_reward_stop) == "function" then history_gq_reward_stop() end
     -- Delay by 0.5s to allow the daily-bonus trigger to fire first.
     DoAfterSpecial(0.5, [[ history_end(HISTORY_TYPE_CP, HISTORY_STATUS_COMPLETE) ]], 12)
     player_not_on_cp()
@@ -634,10 +635,23 @@ function _snd_forget_gq()
     gqid_joined, gqid_extended = "-1", "-1"
     snd_set_setting("gqid_joined",   "-1", false)
     snd_set_setting("gqid_extended", "-1", false)
+    snd_set_setting("gq_history_id", "-1", false)
+end
+
+-- Won, or finished after someone else did: wait for the reward lines.
+function gq_won()
+    if gqid_joined == "-1" or _gq_ending then return end
+    _gq_ending = true
+    gq_reward_mode_on()
+    DoAfterSpecial(0.75, "gq_end_won()", sendto.script)
+end
+
+function gq_finished()
+    gq_won()
 end
 
 function gq_end_won()
-    -- gq_reward_mode_on() was already called; rewards have been captured.
+    _gq_ending = false
     history_end(HISTORY_TYPE_GQ, HISTORY_STATUS_COMPLETE)
     gq_history_id = nil
     _snd_forget_gq()
@@ -741,10 +755,7 @@ function gqmsg_winner(name, line, wildcards)
     local you = gmcp("char.base.name")
     if (winner == you) then
         ColourNote("#FFFFFF", "", "\nA WINNER IS YOU\n")
-        -- Enable GQ reward mode so the reward triggers fill _gq_* accumulators.
-        -- Delay the history_end call by 0.75s to let the reward lines arrive first.
-        if type(gq_reward_mode_on) == "function" then gq_reward_mode_on() end
-        DoAfterSpecial(0.75, "gq_end_won()", sendto.script)
+        gq_won()
     elseif gqid_joined ~= "-1" then
         -- Someone else won; we're still in our GQ which may go to extended time.
         EnableTrigger("trg_gqmsg_extended_time", true)
@@ -761,7 +772,7 @@ end
 
 function gq_check_if_extended()
     EnableTrigger("trg_gqmsg_extended_time", false)
-    if (gqid_extended ~= gqid_joined) then
+    if (gqid_extended ~= gqid_joined) and not _gq_ending then
         gq_end_failed()
     end
 end
@@ -774,7 +785,7 @@ function gq_check_not_yet_started(name, line, wildcards)
 end
 
 function gq_ended(name, line, wildcards)
-    if gqid_joined == wildcards.gq_id then
+    if gqid_joined == wildcards.gq_id and not _gq_ending then
         if player_on_gq == "yes" then
             gq_end_timeout()
         else
@@ -1956,6 +1967,7 @@ end
 -- Watches for the command chosen with 'xset gqrefresh'. Must return true, or
 -- the command is not sent.
 function OnPluginSend(text)
+    if type(scan_typed) == "function" then scan_typed(text) end
     if type(maze_on_send) == "function" then
         local ok, err = pcall(maze_on_send, text)
         if not ok and type(DebugNote) == "function" then
@@ -3011,6 +3023,7 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
     local current = read_all(path)
     if same_text(current, page) then
         DebugNote("SnD: the plugin file is already this one.")
+        write_all(path .. ".orig", "wb", current)
         -- Already on disk but not running (another world updated it, or an
         -- earlier reload never happened): it still needs loading.
         local carried_now = page:match('SND_VERSION%s*=%s*"([^"]*)"')
@@ -3021,27 +3034,48 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
         return
     end
 
+    local orig = read_all(path .. ".orig")
+
+    local function install(release_base)
     ImportantNote("Updating from version ", pluginVer, " to ", upstream_version, ". Do not touch anything!")
-    -- Keep the file being replaced, so a bad release can be undone by hand.
-    -- Written aside first, so a failure also spares the previous backup.
+    local content = page
+    -- Keep the file being replaced, then carry the player's own changes over.
     if current then
-        local staged = path .. ".backup.new"
-        local ok = write_all(staged, "wb", current) and same_text(read_all(staged), current)
-        if ok then
-            os.remove(path .. ".backup")   -- Windows will not rename over a file
-            ok = os.rename(staged, path .. ".backup")
-        end
-        if not ok then
-            os.remove(staged)
+        if not snd_save_copy(path .. ".backup", current) then
             ErrorNote("SnD: could not back up the plugin file, so it was not replaced.")
             _snd_consume_pending_reload()
             return
+        end
+        if not snd_same_code(current, orig) and not snd_same_code(current, release_base) then
+            local base = snd_closest_base(current, { orig, release_base })
+            if not base then
+                ErrorNote("SnD: could not tell whether you had edited the plugin file.")
+                ErrorNote("SnD: your copy is saved as ", path, ".backup")
+            else
+                local merged, saved, broken = snd_merge_source(base, current, page, snd_plugin_loads)
+                content = merged
+                if #saved > 0 then
+                    local report, names = snd_unmerged_report("Search_and_Destroy.xml", saved)
+                    if not snd_save_copy(path .. ".user.lua", report) then
+                        ErrorNote("SnD: could not save your changes aside, so the plugin was not replaced.")
+                        _snd_consume_pending_reload()
+                        return
+                    end
+                    ErrorNote("SnD: could NOT merge your changes to the plugin file: ", names)
+                    ErrorNote("SnD: your version of them is saved in ", path, ".user.lua")
+                elseif broken then
+                    ErrorNote("SnD: could not merge the plugin file; your copy is saved as ", path, ".backup")
+                else
+                    InfoNote("SnD: your changes to the plugin file were kept.")
+                end
+            end
         end
     end
 
     -- Never reload on a write we could not make: that would restart the plugin
     -- expecting new code and get a cut-short or old file back.
-    if not (write_all(path, "w", page) and same_text(read_all(path), page)) then
+    if not (write_all(path, content:find("\r\n", 1, true) and "wb" or "w", content)
+            and same_text(read_all(path), content)) then
         ErrorNote("SnD: could not write the plugin file: ", tostring(path))
         if current then
             if write_all(path, "wb", current) and read_all(path) == current then
@@ -3054,6 +3088,8 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
         return
     end
 
+    write_all(path .. ".orig", "wb", page)
+
     -- The write below reloads, which covers the modules too.
     _snd_pending_module_reload = false
     if "" == GetAlphaOption("script_prefix") then
@@ -3064,6 +3100,16 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
             'DoAfterSpecial(1, "ReloadPlugin(\'' .. GetPluginID() .. '\')", sendto.script)'
     )
     ImportantNote("Update complete!")
+    end -- install
+
+    if current and not snd_same_code(current, orig) then
+        download_file(snd_raw_url("Search_and_Destroy.xml", "v" .. _snd_version_str()),
+            function(_, old, code)
+                install(code == 200 and old and #old > 0 and old or nil)
+            end)
+    else
+        install(nil)
+    end
 end -- end Update code
 
 function show_update_banner(upstream_version)
@@ -3658,7 +3704,7 @@ function consider_unkillable(name, line, wildcards, style)
     end
     local pad = string.rep(" ", math.max(0, 5 - tag_len))
     ColourTell("silver", "", pad)
-    ColourTell("silver", #tags > 0 and snd_get_setting("color_scan_target", "#5C4A00") or "",
+    ColourTell("silver", #tags > 0 and scan_highlight() or "",
                mob_name)
     NoteStyle(1)
     if name == "consider_shopkeeper" then
@@ -4725,250 +4771,506 @@ function _snd_bootstrap(on_complete)
     end
 end
 
--- ─── FUNCTION EXTRACTOR ───────────────────────────────────────────────────────
--- Extracts top-level Lua function definitions by scanning for `function` or
--- `local function` at column 0, capturing until a bare `end` at column 0.
--- Returns: { [funcname] = full_source_block_string }
--- Limitation: the closing `end` must be at column 0 (standard module style).
-local function _snd_extract_fns(src)
-    local fns = {}
-    local name, body = nil, nil
-    for raw in (src .. "\n"):gmatch("([^\n]*)\n") do
-        if not name then
-            local n = raw:match("^function%s+([%w_.:-]+)%s*%(")
-                   or raw:match("^local%s+function%s+([%w_]+)%s*%(")
-            if n then name = n; body = {raw} end
-        else
-            body[#body + 1] = raw
-            -- Column-0 `end` (with optional comment) closes the function.
-            if raw == "end" or raw:match("^end%s*%-%-") then
-                fns[name] = table.concat(body, "\n")
-                name = nil
-            end
-        end
-    end
-    return fns
+-- ─── PERSONAL-EDIT MERGE ──────────────────────────────────────────────────────
+-- A player's own code changes survive an update. It is a three-way merge by
+-- lines: base (what was installed), mine (on disk) and theirs (the update).
+-- A function with any part that cannot be merged is taken whole from the
+-- update, and the player's whole version of it is handed back to be saved.
+
+local function _snd_split(s)
+    local out = {}
+    s = s:gsub("\r\n", "\n")
+    if s ~= "" and s:sub(-1) ~= "\n" then s = s .. "\n" end
+    for line in s:gmatch("([^\n]*)\n") do out[#out + 1] = line end
+    return out
 end
 
--- ─── BLANK-LINE-INSENSITIVE COMPARISON ────────────────────────────────────────
--- Strips fully-blank (empty or whitespace-only) lines. Used only to decide
--- whether a user's local copy counts as "modified" -- an added/removed blank
--- line shouldn't trigger the merge machinery or a spurious backup.
-local function _snd_strip_blank_lines(s)
+-- The text of lines i..j with blank lines left out: what "unchanged" means.
+local function _snd_key(t, i, j)
     local out = {}
-    for line in (s .. "\n"):gmatch("([^\n]*)\n") do
-        if line:match("%S") then out[#out + 1] = line end
+    for k = i, j do
+        if t[k]:match("%S") then out[#out + 1] = t[k] end
     end
     return table.concat(out, "\n")
 end
 
--- ─── THREE-WAY MERGE ──────────────────────────────────────────────────────────
--- Given original (downloaded baseline), local (user's copy), and new (remote):
---
--- For each top-level function in local:
---   * Not in original → user ADDED it.
---       - Not in new remote → auto-append to new file (safe).
---       - Also in new remote → conflict; save to sidecar.
---   * In original but body differs → user MODIFIED it.
---       - New remote also changed it → conflict; save to sidecar.
---       - New remote removed it entirely → can't splice it back into its old
---         position; re-append your version instead of dropping it, and note
---         it for review (upstream considering it obsolete is worth knowing).
---       - New remote left it unchanged → your edit stays LIVE: spliced into
---         the merged file in place of upstream's (identical-to-original)
---         body, not reverted. Noted for visibility, not as a conflict.
---
--- Returns: merged_content (string), sidecar_content (string or nil)
-local function _snd_merge(orig_src, local_src, new_src)
-    local orig_fns  = _snd_extract_fns(orig_src  or "")
-    local local_fns = _snd_extract_fns(local_src or "")
-    local new_fns   = _snd_extract_fns(new_src   or "")
-
-    local merged    = new_src
-    local appended  = {}   -- safe-to-append user additions
-    local preserved = {}   -- user edits kept live (informational only)
-    local sidecar   = {}   -- conflicts / notes that need manual review
-
-    for fname, local_body in pairs(local_fns) do
-        if not orig_fns[fname] then
-            -- User added a brand-new function.
-            if not new_fns[fname] then
-                -- Upstream doesn't have it: safe to re-append.
-                appended[#appended + 1] = local_body
-            else
-                -- Upstream introduced the same name: conflict.
-                sidecar[#sidecar + 1] =
-                    "-- CONFLICT: upstream added '" .. fname ..
-                    "' — your version preserved below:\n" .. local_body
+-- Matching lines between a and b, as { index in a = index in b }. Lines that
+-- occur once on each side anchor the match; small stretches without any are
+-- matched by longest common subsequence.
+local function _snd_match(a, b)
+    local map = {}
+    local todo = { { 1, #a, 1, #b } }
+    while #todo > 0 do
+        local r = table.remove(todo)
+        local i1, i2, j1, j2 = r[1], r[2], r[3], r[4]
+        while i1 <= i2 and j1 <= j2 and a[i1] == b[j1] do
+            map[i1] = j1; i1, j1 = i1 + 1, j1 + 1
+        end
+        while i1 <= i2 and j1 <= j2 and a[i2] == b[j2] do
+            map[i2] = j2; i2, j2 = i2 - 1, j2 - 1
+        end
+        if i1 <= i2 and j1 <= j2 then
+            local ca, cb, at = {}, {}, {}
+            for i = i1, i2 do ca[a[i]] = (ca[a[i]] or 0) + 1 end
+            for j = j1, j2 do cb[b[j]] = (cb[b[j]] or 0) + 1; at[b[j]] = j end
+            -- Longest increasing run of the unique pairs.
+            local tails, link = {}, {}
+            for i = i1, i2 do
+                local line = a[i]
+                if ca[line] == 1 and cb[line] == 1 then
+                    local j, lo, hi = at[line], 1, #tails + 1
+                    while lo < hi do
+                        local mid = math.floor((lo + hi) / 2)
+                        if tails[mid].j < j then lo = mid + 1 else hi = mid end
+                    end
+                    local node = { i = i, j = j }
+                    link[node] = tails[lo - 1]
+                    tails[lo] = node
+                end
             end
-        elseif local_body ~= orig_fns[fname] then
-            -- User modified an existing function.
-            if new_fns[fname] == nil then
-                -- Upstream removed it entirely; can't splice back into a
-                -- position that no longer exists. Re-append rather than drop.
-                appended[#appended + 1] = local_body
-                sidecar[#sidecar + 1] =
-                    "-- NOTE: '" .. fname .. "' was removed upstream, but you had\n" ..
-                    "-- modified it locally. Your version was re-appended rather than\n" ..
-                    "-- dropped — review whether it's still needed:\n" .. local_body
-            elseif new_fns[fname] ~= orig_fns[fname] then
-                -- Upstream also changed it: genuine conflict.
-                sidecar[#sidecar + 1] =
-                    "-- CONFLICT: '" .. fname ..
-                    "' changed both locally and upstream — your version preserved below:\n" ..
-                    local_body
+            if #tails > 0 then
+                local node, pi, pj = tails[#tails], i2, j2
+                while node do
+                    map[node.i] = node.j
+                    todo[#todo + 1] = { node.i + 1, pi, node.j + 1, pj }
+                    pi, pj = node.i - 1, node.j - 1
+                    node = link[node]
+                end
+                todo[#todo + 1] = { i1, pi, j1, pj }
             else
-                -- Only you changed it; upstream left it alone. Keep your
-                -- version live by splicing it in place of upstream's
-                -- (identical-to-original) body in the new file.
-                local start_pos, end_pos = merged:find(new_fns[fname], 1, true)
-                if start_pos then
-                    merged = merged:sub(1, start_pos - 1) .. local_body .. merged:sub(end_pos + 1)
-                    preserved[#preserved + 1] = fname
-                else
-                    -- Couldn't locate the exact text to splice (shouldn't
-                    -- happen) -- fall back to a conflict rather than silently
-                    -- dropping the user's edit.
-                    sidecar[#sidecar + 1] =
-                        "-- CONFLICT: could not auto-preserve '" .. fname ..
-                        "' — your version preserved below:\n" .. local_body
+                local n, m = i2 - i1 + 1, j2 - j1 + 1
+                if n * m <= 1000000 then
+                    local len = {}
+                    for i = n + 1, 1, -1 do
+                        len[i] = {}
+                        for j = m + 1, 1, -1 do
+                            if i > n or j > m then len[i][j] = 0
+                            elseif a[i1 + i - 1] == b[j1 + j - 1] then
+                                len[i][j] = len[i + 1][j + 1] + 1
+                            else
+                                len[i][j] = math.max(len[i + 1][j], len[i][j + 1])
+                            end
+                        end
+                    end
+                    local i, j = 1, 1
+                    while i <= n and j <= m do
+                        if a[i1 + i - 1] == b[j1 + j - 1] then
+                            map[i1 + i - 1] = j1 + j - 1; i, j = i + 1, j + 1
+                        elseif len[i + 1][j] >= len[i][j + 1] then i = i + 1
+                        else j = j + 1 end
+                    end
                 end
             end
         end
-        -- Functions identical to original: nothing to do.
     end
-
-    if #appended > 0 then
-        merged = merged
-            .. "\n\n-- ─── USER ADDITIONS (preserved by snd update) "
-            .. string.rep("─", 27) .. "\n"
-            .. "-- These functions were added by you and are not part of the standard\n"
-            .. "-- module. They were automatically re-appended during this update.\n\n"
-            .. table.concat(appended, "\n\n")
-            .. "\n"
-    end
-
-    -- Build sidecar content (nil if nothing to report).
-    local sidecar_out = nil
-    if #sidecar > 0 or #preserved > 0 then
-        local parts = {}
-        if #preserved > 0 then
-            parts[#parts + 1] =
-                "-- The following function(s) were modified by you and upstream left them\n" ..
-                "-- unchanged, so your version was kept live in the updated file:\n" ..
-                "--   " .. table.concat(preserved, ", ")
-        end
-        if #sidecar > 0 then
-            parts[#parts + 1] =
-                "-- The following need your attention -- review and manually re-apply\n" ..
-                "-- any changes you want to keep:\n\n" ..
-                table.concat(sidecar, "\n\n")
-        end
-        sidecar_out = "-- " .. string.rep("─", 70) .. "\n"
-            .. "-- snd update merge report — Generated: " .. os.date() .. "\n"
-            .. "-- " .. string.rep("─", 70) .. "\n\n"
-            .. table.concat(parts, "\n\n")
-            .. "\n"
-    end
-
-    return merged, sidecar_out
+    return map
 end
 
--- ─── FILE UPDATE HELPER ───────────────────────────────────────────────────────
--- Applies new_content to fname, handling user modifications gracefully.
--- Returns a status string plus, for failure statuses, a detail message:
---   "new", "updated", "merged", "merged+sidecar", "force-updated"
---   "write-error"             — could not write to disk
---   "download-invalid", err   — the downloaded content itself isn't valid Lua
---   "merge-failed-validation", err — the merged result isn't valid Lua; the
---                                    user's existing working file was left
---                                    untouched (backup + sidecar still written)
-local function _snd_apply_update(fname, new_content, force)
-    local prod_path   = _snd_prod_base .. fname
-    local orig_path   = _snd_prod_base .. fname .. ".orig"
-    local backup_path = _snd_prod_base .. fname .. ".backup"
-    local sidecar_path = _snd_prod_base .. fname .. ".user.lua"
-
-    local local_content = _snd_read_file(prod_path)
-
-    -- Helper: write file + orig baseline + update hash.
-    local function commit(content)
-        if not _snd_write_file(prod_path, content)
-        or not _snd_write_file(orig_path, new_content) then
-            return false
+-- Top-level functions (those starting in column 0): { name, s, e }.
+local function _snd_functions(t)
+    local out, open = {}, nil
+    for i, line in ipairs(t) do
+        if not open then
+            local name = line:match("^function%s+([%w_.:]+)%s*%(")
+                or line:match("^local%s+function%s+([%w_]+)%s*%(")
+                or line:match("^([%w_.]+)%s*=%s*function%s*%(")
+                or line:match("^local%s+([%w_]+)%s*=%s*function%s*%(")
+            if name then
+                if line:match("[%s%)]end%s*$") then
+                    out[#out + 1] = { name = name, s = i, e = i }
+                else
+                    open = { name = name, s = i }
+                end
+            end
+        elseif line == "end" or line:match("^end[%s%)%,;]") then
+            open.e = i
+            out[#out + 1] = open
+            open = nil
         end
-        SetVariable(_snd_hash_key(fname), _snd_fnv1a(new_content))
+    end
+    return out
+end
+
+-- Functions touched by lines i..j. An empty range (j < i) is a deletion or an
+-- insertion point, and counts when it falls inside a function.
+local function _snd_touching(fns, i, j)
+    local out = {}
+    for _, f in ipairs(fns) do
+        if (j >= i and f.s <= j and f.e >= i) or (j < i and f.s < i and f.e >= i) then
+            out[#out + 1] = f
+        end
+    end
+    return out
+end
+
+local function _snd_chunks(base, mine, theirs)
+    local mm, tm = _snd_match(base, mine), _snd_match(base, theirs)
+    local out = {}
+    local o, a, b = 1, 1, 1
+    while o <= #base or a <= #mine or b <= #theirs do
+        if o <= #base and mm[o] == a and tm[o] == b then
+            out[#out + 1] = { stable = base[o] }
+            o, a, b = o + 1, a + 1, b + 1
+        else
+            local k = o
+            while k <= #base and not (mm[k] and tm[k] and mm[k] >= a and tm[k] >= b) do
+                k = k + 1
+            end
+            local na = k <= #base and mm[k] or #mine + 1
+            local nb = k <= #base and tm[k] or #theirs + 1
+            out[#out + 1] = { o1 = o, o2 = k - 1, a1 = a, a2 = na - 1,
+                              b1 = b, b2 = nb - 1 }
+            o, a, b = k, na, nb
+        end
+    end
+    return out
+end
+
+-- merged, saved = snd_merge_source(base, mine, theirs, valid)
+-- saved: list of { name = , text = } for every change of the player's that is
+-- NOT in merged. broken is true when the merge did not load, in which case
+-- merged is the update as published and saved holds all of their changes.
+function snd_merge_source(base_src, mine_src, theirs_src, valid)
+    local base, mine, theirs =
+        _snd_split(base_src), _snd_split(mine_src), _snd_split(theirs_src)
+    local mine_fns, base_fns, their_fns =
+        _snd_functions(mine), _snd_functions(base), _snd_functions(theirs)
+    local chunks = _snd_chunks(base, mine, theirs)
+
+    local in_base, in_theirs = {}, {}
+    for _, f in ipairs(base_fns) do in_base[f.name] = true end
+    for _, f in ipairs(their_fns) do in_theirs[f.name] = _snd_key(theirs, f.s, f.e) end
+
+    local bad = {}   -- player's functions that cannot be merged
+    -- Added by the player under a name the update also introduces.
+    for _, f in ipairs(mine_fns) do
+        if not in_base[f.name] and in_theirs[f.name]
+        and in_theirs[f.name] ~= _snd_key(mine, f.s, f.e) then
+            bad[f] = true
+        end
+    end
+
+    -- Two insertions at one spot can both stay when the player's is nothing
+    -- but whole functions and comments.
+    local function only_functions(i, j)
+        for k = i, j do
+            if mine[k]:match("%S") and not mine[k]:match("^%s*%-%-") then
+                local f = _snd_touching(mine_fns, k, k)[1]
+                if not f or f.s < i or f.e > j then return false end
+            end
+        end
         return true
     end
 
-    if not local_content then
-        -- File doesn't exist on disk; fresh download. Still validate --
-        -- a corrupt download must never be written as if it were good.
-        local chunk, err = loadstring(new_content)
-        if not chunk then return "download-invalid", err end
-        if not commit(new_content) then return "write-error" end
-        return "new"
-    end
-
-    -- Whether the user edited this file is decided against the .orig baseline
-    -- written when it was last downloaded -- that is exactly what the baseline
-    -- is for. It used to be decided against a hash kept in a plugin variable,
-    -- which meant a variable that failed to persist turned every shipped
-    -- module into an apparent user edit.
-    --
-    -- No baseline means the file was never downloaded by us: it shipped with
-    -- the release, or was copied in by hand. There is no edit to preserve, so
-    -- it is replaced outright rather than dragged through the merge.
-    local orig_content = _snd_read_file(orig_path)
-    if not orig_content then
-        local chunk, err = loadstring(new_content)
-        if not chunk then return "download-invalid", err end
-        if not commit(new_content) then return "write-error" end
-        return "updated"
-    end
-
-    -- Blank-line noise -- a trailing newline, an editor's extra blank line --
-    -- is not a modification worth protecting.
-    local user_has_changes =
-        _snd_strip_blank_lines(local_content) ~= _snd_strip_blank_lines(orig_content)
-
-    if not user_has_changes or force then
-        -- No real user changes (or force flag): straight overwrite.
-        local chunk, err = loadstring(new_content)
-        if not chunk then return "download-invalid", err end
-        -- Forcing over a file the user actually edited: keep their copy. The
-        -- merge path below always backs up before touching anything, and force
-        -- skipping that meant 'snd force update' discarded local edits with
-        -- nothing to recover them from.
-        if user_has_changes then
-            _snd_write_file(backup_path, local_content)
+    for _, c in ipairs(chunks) do
+        if not c.stable then
+            local was = _snd_key(base, c.o1, c.o2)
+            local my  = _snd_key(mine, c.a1, c.a2)
+            local new = _snd_key(theirs, c.b1, c.b2)
+            c.edited = my ~= was and my ~= new
+            if my == was then c.take = "theirs"
+            elseif new == was or my == new then c.take = "mine"
+            elseif was == "" and only_functions(c.a1, c.a2) then c.take = "both"
+            else
+                c.take = "theirs"
+                c.conflict = true
+                for _, f in ipairs(_snd_touching(mine_fns, c.a1, c.a2)) do bad[f] = true end
+            end
         end
-        if not commit(new_content) then return "write-error" end
-        return force and "force-updated" or "updated"
     end
 
-    -- User has local changes: attempt 3-way merge (may or may not conflict with upstream).
-    local merged, sidecar = _snd_merge(orig_content, local_content, new_content)
+    -- A dropped stretch takes every function it reaches with it, and so any
+    -- other stretch of the player's in those functions.
+    local function spread()
+    local grew = true
+    while grew do
+        grew = false
+        for _, c in ipairs(chunks) do
+            if c.edited then
+                local fns = _snd_touching(mine_fns, c.a1, c.a2)
+                local drop = c.conflict
+                for _, f in ipairs(fns) do drop = drop or bad[f] end
+                if drop then
+                    for _, f in ipairs(fns) do
+                        if not bad[f] then bad[f], grew = true, true end
+                    end
+                end
+            end
+        end
+    end
+    end -- spread
+    spread()
 
-    -- Back up the user's current version before touching anything.
-    _snd_write_file(backup_path, local_content)
-
-    -- Validate the merged result BEFORE ever overwriting the user's working
-    -- file. If it doesn't even parse, keep their file exactly as it was --
-    -- still write the sidecar (if any) so they can see what upstream wanted.
-    local chunk, err = loadstring(merged)
-    if not chunk then
-        if sidecar then _snd_write_file(sidecar_path, sidecar) end
-        return "merge-failed-validation", err
+    local function merge(all)
+        local out, saved, seen = {}, {}, {}
+        local function save(c)
+            local fns = _snd_touching(mine_fns, c.a1, c.a2)
+            for _, f in ipairs(fns) do
+                if not seen[f] then
+                    seen[f] = true
+                    saved[#saved + 1] = { name = f.name,
+                        text = table.concat(mine, "\n", f.s, f.e) }
+                end
+            end
+            local loose = #fns == 0 and _snd_key(mine, c.a1, c.a2) == ""
+            for k = c.a1, c.a2 do
+                if mine[k]:match("%S") and #_snd_touching(mine_fns, k, k) == 0 then
+                    loose = true
+                end
+            end
+            if loose then
+                local i, j = math.max(1, c.a1 - 3), math.min(#mine, math.max(c.a2, c.a1 - 1) + 3)
+                saved[#saved + 1] = { name = "line " .. c.a1,
+                    text = "-- your file, lines " .. i .. "-" .. j .. ":\n" ..
+                        table.concat(mine, "\n", i, j) }
+            end
+        end
+        local function emit(t, i, j)
+            for k = i, j do out[#out + 1] = t[k] end
+        end
+        for _, c in ipairs(chunks) do
+            if c.stable then
+                out[#out + 1] = c.stable
+            else
+                local drop = c.conflict or (all and c.edited)
+                if c.edited and not drop then
+                    for _, f in ipairs(_snd_touching(mine_fns, c.a1, c.a2)) do
+                        if bad[f] then drop = true end
+                    end
+                end
+                if drop then
+                    emit(theirs, c.b1, c.b2); save(c)
+                elseif c.take == "mine" then
+                    emit(mine, c.a1, c.a2)
+                elseif c.take == "both" then
+                    emit(theirs, c.b1, c.b2); emit(mine, c.a1, c.a2)
+                else
+                    emit(theirs, c.b1, c.b2)
+                end
+            end
+        end
+        local text = table.concat(out, "\n") .. "\n"
+        if mine_src:find("\r\n", 1, true) then text = text:gsub("\n", "\r\n") end
+        return text, saved
     end
 
-    if not commit(merged) then return "write-error" end
+    local merged, saved = merge(false)
 
-    if sidecar then
-        _snd_write_file(sidecar_path, sidecar)
-        return "merged+sidecar"
+    -- A function moved by the player and changed by the update would now be
+    -- there twice, the old copy winning. Count it as unmergeable instead.
+    local function counts(fns)
+        local n = {}
+        for _, f in ipairs(fns) do n[f.name] = (n[f.name] or 0) + 1 end
+        return n
     end
-    return "merged"
+    local have, want = counts(_snd_functions(_snd_split(merged))), counts(their_fns)
+    local doubled = false
+    for _, f in ipairs(mine_fns) do
+        if want[f.name] and (have[f.name] or 0) > want[f.name] and not bad[f] then
+            bad[f], doubled = true, true
+        end
+    end
+    if doubled then
+        spread()
+        merged, saved = merge(false)
+    end
+
+    if valid and not valid(merged) then
+        local _, everything = merge(true)
+        return theirs_src, everything, true
+    end
+    return merged, saved, false
+end
+
+-- Same code, blank lines and line endings aside.
+function snd_same_code(a, b)
+    if not a or not b then return false end
+    local x, y = _snd_split(a), _snd_split(b)
+    return _snd_key(x, 1, #x) == _snd_key(y, 1, #y)
+end
+
+-- Which of the possible originals is the player's file closest to? A .orig can
+-- be older than what was installed since (a release unzipped over it), and
+-- merging from that would count the release's own changes as the player's.
+function snd_closest_base(mine_src, candidates)
+    local mine, best, score = _snd_split(mine_src), nil, nil
+    for _, c in pairs(candidates) do
+        local t = _snd_split(c)
+        local same = 0
+        for _ in pairs(_snd_match(t, mine)) do same = same + 1 end
+        local differ = (#t - same) + (#mine - same)
+        if not score or differ < score then best, score = c, differ end
+    end
+    return best
+end
+
+-- Would this plugin file load? The script has to compile, and the XML around it
+-- has to be well formed: matching tags, no attribute twice on one tag, no two
+-- aliases, triggers or timers with one name. A line merge can break all three.
+function snd_plugin_loads(src)
+    if not src:sub(-200):find("</muclient>%s*$") then return false end
+    local script = src:match("<script>%s*<!%[CDATA%[(.-)%]%]>")
+    if script and not loadstring(script) then return false end
+
+    local stack, names, pos = {}, {}, 1
+    local function skip(from, closer)
+        local _, e = src:find(closer, from, true)
+        return e and e + 1
+    end
+    while pos do
+        local lt = src:find("<", pos, true)
+        if not lt then break end
+        if src:sub(lt, lt + 3) == "<!--" then pos = skip(lt + 4, "-->")
+        elseif src:sub(lt, lt + 8) == "<![CDATA[" then pos = skip(lt + 9, "]]" .. ">")
+        elseif src:sub(lt + 1, lt + 1) == "?" or src:sub(lt + 1, lt + 1) == "!" then
+            pos = skip(lt + 1, ">")
+        elseif src:sub(lt + 1, lt + 1) == "/" then
+            local name, e = src:match("^</([%w_:%.%-]+)%s*>()", lt)
+            if not name or table.remove(stack) ~= name then return false end
+            pos = e
+        else
+            local tag, at = src:match("^<([%w_:%.%-]+)()", lt)
+            if not tag then return false end
+            local seen = {}
+            while true do
+                local attr, quote, from = src:match("^%s+([%w_:%.%-]+)%s*=%s*([\"'])()", at)
+                if not attr then break end
+                local close = src:find(quote, from, true)
+                if not close or seen[attr] then return false end
+                seen[attr] = src:sub(from, close - 1)
+                at = close + 1
+            end
+            local empty, e = src:match("^%s*(/?)>()", at)
+            if not e then return false end
+            if (tag == "alias" or tag == "trigger" or tag == "timer")
+            and seen.name and seen.name ~= "" then
+                local key = tag .. "\0" .. seen.name:lower()
+                if names[key] then return false end
+                names[key] = true
+            end
+            if empty == "" then stack[#stack + 1] = tag end
+            pos = e
+        end
+        if not pos then return false end
+    end
+    return #stack == 0
+end
+
+-- Write a safety copy. An earlier, different copy at that name is kept under a
+-- dated name rather than overwritten. True only if the copy is on disk.
+function snd_save_copy(path, content)
+    local function read(p)
+        local f = io.open(p, "rb")
+        if not f then return nil end
+        local s = f:read("*a")
+        f:close()
+        return s
+    end
+    local old = read(path)
+    if old == content then return true end
+    if old then
+        local dated = path .. "." .. os.date("%Y%m%d-%H%M%S")
+        local name, n = dated, 1
+        while read(name) do n = n + 1; name = dated .. "-" .. n end
+        if not os.rename(path, name) then return false end
+    end
+    local f = io.open(path, "wb")
+    if not f then return false end
+    local wrote = f:write(content)
+    local closed = f:close()
+    return (wrote and closed and read(path) == content) and true or false
+end
+
+-- The report written beside a file when some changes could not be merged.
+function snd_unmerged_report(fname, saved)
+    local parts = {
+        "-- snd update, " .. os.date() .. "\n" ..
+        "-- Your changes to " .. fname .. " below could NOT be merged with the update.\n" ..
+        "-- The updated code is what runs now; re-apply what you want from here.\n" ..
+        "-- Your whole file as it was is in " .. fname .. ".backup." }
+    local names = {}
+    for _, s in ipairs(saved) do
+        parts[#parts + 1] = "-- CONFLICT: " .. s.name .. "\n" .. s.text
+        names[#names + 1] = s.name
+    end
+    return table.concat(parts, "\n\n") .. "\n", table.concat(names, ", ")
+end
+
+-- ─── FILE UPDATE HELPER ───────────────────────────────────────────────────────
+-- Applies new_content to fname without losing the player's own changes.
+-- release_base is this file as the installed release published it, or nil.
+-- Returns a status and, where there is something to say, a detail:
+--   "new", "updated"
+--   "merged"                 their changes are in the updated file
+--   "conflict", names        merged apart from those; saved in <file>.user.lua
+--   "unmerged", why          update installed; their copy is in <file>.backup
+--   "backup-failed"          no safety copy could be written; file untouched
+--   "write-error"
+--   "download-invalid", err  the download is not valid Lua; file untouched
+local function _snd_local_copy(fname)
+    local path = _snd_prod_base .. fname
+    local content = _snd_read_file(path)
+    if content then return content, _snd_read_file(path .. ".orig") end
+    path = _snd_legacy_base .. fname
+    return _snd_read_file(path), _snd_read_file(path .. ".orig")
+end
+
+-- Is the installed release's copy needed to tell what the player changed?
+local function _snd_needs_release_base(fname, new_content)
+    local mine, orig = _snd_local_copy(fname)
+    return mine ~= nil and not snd_same_code(mine, new_content)
+        and not snd_same_code(mine, orig)
+end
+
+local function _snd_apply_update(fname, new_content, force, release_base)
+    local prod_path = _snd_prod_base .. fname
+    _snd_ensure_dir()    -- an install still using the old folder has none yet
+    local chunk, err = loadstring(new_content)
+    if not chunk then return "download-invalid", err end
+
+    local mine, orig = _snd_local_copy(fname)
+
+    local function commit(content, status, detail)
+        if not _snd_write_file(prod_path, content)
+        or not _snd_write_file(prod_path .. ".orig", new_content) then
+            return "write-error"
+        end
+        SetVariable(_snd_hash_key(fname), _snd_fnv1a(new_content))
+        return status, detail
+    end
+
+    if not mine then return commit(new_content, "new") end
+    if snd_same_code(mine, new_content)
+    or snd_same_code(mine, orig)
+    or snd_same_code(mine, release_base) then
+        return commit(new_content, "updated")
+    end
+
+    if not snd_save_copy(prod_path .. ".backup", mine) then
+        return "backup-failed"
+    end
+    local base = snd_closest_base(mine, { orig, release_base })
+    if not base then
+        return commit(new_content, "unmerged",
+            "there is no original to compare your copy with")
+    end
+    if not loadstring(mine) then
+        return commit(new_content, "unmerged", "your copy did not load")
+    end
+
+    local merged, saved, broken = snd_merge_source(base, mine, new_content,
+        function(src) return loadstring(src) ~= nil end)
+    if #saved == 0 then
+        if broken then
+            return commit(new_content, "unmerged", "the merged file would not load")
+        end
+        return commit(merged, "merged")
+    end
+    local report, names = snd_unmerged_report(fname, saved)
+    if not snd_save_copy(prod_path .. ".user.lua", report) then
+        return "backup-failed"
+    end
+    return commit(merged, "conflict", names)
 end
 
 -- ─── SMART UPDATE ─────────────────────────────────────────────────────────────
@@ -4977,19 +5279,10 @@ end
 -- _snd_strip_blank_lines) -- only files with real edits go through the merge
 -- path below.
 -- For each changed file:
---   * No real local changes: straight overwrite.
---   * User modified the file: 3-way merge (see _snd_merge above).
---     - User-added functions that don't conflict: auto-appended to new file.
---     - User-modified functions upstream left alone: kept LIVE in the merged
---       file (not reverted), noted in <file>.user.lua for visibility.
---     - Genuine conflicts (changed on both sides, or upstream removed a
---       function you'd modified): your version preserved in <file>.user.lua
---       for manual review.
---     - Old local version: always backed up as <file>.backup first.
---     - The merged result is validated as loadable Lua before ever touching
---       the production file; if it doesn't parse, your existing file is left
---       untouched and the reason is reported.
--- force=true: skip conflict detection; always overwrite (still backs up first).
+--   * No changes of the player's: replaced.
+--   * Changed by the player: backed up, then merged (PERSONAL-EDIT MERGE).
+--     What cannot be merged is saved in <file>.user.lua and reported.
+-- force=true re-downloads files that already match; it merges the same way.
 function _snd_smart_update_from(force, ref, is_release)
     if not snd_async() then
         ColourNote("white", "red", "SnD: 'async' library not available.")
@@ -5094,28 +5387,22 @@ function _snd_smart_update_from(force, ref, is_release)
             local fname = entry.file
             snd_http_get(snd_raw_url("lua/" .. fname, ref),
             function(r, content, s)
+                local function finish()
                 completed = completed + 1
-
-                if s == 200 and content and #content > 0 then
-                    local result_status, result_detail = _snd_apply_update(fname, content, force)
-                    results[#results + 1] = {fname = fname, status = result_status, detail = result_detail}
-                else
-                    dl_failed[#dl_failed + 1] = fname .. " (HTTP " .. tostring(s) .. ")"
-                end
 
                 if completed == #to_download then
                     -- Report results.
-                    local plain, merged, sidecars, errors, merge_failed, dl_invalid =
+                    local plain, merged, conflicts, unmerged, errors, dl_invalid =
                         {}, {}, {}, {}, {}, {}
                     for _, r2 in ipairs(results) do
-                        if r2.status == "write-error" then
-                            errors[#errors + 1] = r2.fname
-                        elseif r2.status == "merge-failed-validation" then
-                            merge_failed[#merge_failed + 1] = r2
+                        if r2.status == "write-error" or r2.status == "backup-failed" then
+                            errors[#errors + 1] = r2.fname .. " (" .. r2.status .. ")"
                         elseif r2.status == "download-invalid" then
                             dl_invalid[#dl_invalid + 1] = r2
-                        elseif r2.status == "merged+sidecar" then
-                            sidecars[#sidecars + 1] = r2.fname
+                        elseif r2.status == "conflict" then
+                            conflicts[#conflicts + 1] = r2
+                        elseif r2.status == "unmerged" then
+                            unmerged[#unmerged + 1] = r2
                         elseif r2.status == "merged" then
                             merged[#merged + 1] = r2.fname
                         else
@@ -5129,30 +5416,20 @@ function _snd_smart_update_from(force, ref, is_release)
                     end
                     if #merged > 0 then
                         ColourNote("lime", "",
-                            "SnD: Merged (your changes preserved): " ..
+                            "SnD: Merged, your changes kept (old copy in <file>.backup): " ..
                             table.concat(merged, ", "))
                     end
-                    if #sidecars > 0 then
-                        ColourNote("yellow", "",
-                            "SnD: Merged with conflicts: " ..
-                            table.concat(sidecars, ", "))
-                        ColourNote("yellow", "",
-                            "SnD: Conflicting functions saved to <file>.user.lua —")
-                        ColourNote("yellow", "",
-                            "SnD: review and re-apply any changes you want to keep.")
-                        ColourNote("yellow", "",
-                            "SnD: Original local files backed up as <file>.backup.")
+                    for _, r2 in ipairs(conflicts) do
+                        ColourNote("white", "red", "SnD: Could NOT merge your changes to " ..
+                            r2.fname .. ": " .. r2.detail)
+                        ColourNote("yellow", "", "SnD:   your version of them is saved in " ..
+                            _snd_prod_base .. r2.fname .. ".user.lua")
                     end
-                    if #merge_failed > 0 then
-                        ColourNote("white", "red",
-                            "SnD: Merge failed for " .. #merge_failed ..
-                            " file(s) — your existing file(s) were left untouched:")
-                        for _, r2 in ipairs(merge_failed) do
-                            ColourNote("white", "red",
-                                "SnD:   " .. r2.fname .. " — " .. tostring(r2.detail))
-                        end
-                        ColourNote("yellow", "",
-                            "SnD: Upstream's intended changes were saved to <file>.user.lua for reference.")
+                    for _, r2 in ipairs(unmerged) do
+                        ColourNote("white", "red", "SnD: Could NOT merge " .. r2.fname ..
+                            ": " .. r2.detail .. ".")
+                        ColourNote("yellow", "", "SnD:   your copy is saved as " ..
+                            _snd_prod_base .. r2.fname .. ".backup")
                     end
                     if #dl_invalid > 0 then
                         ColourNote("white", "red",
@@ -5164,7 +5441,7 @@ function _snd_smart_update_from(force, ref, is_release)
                     end
                     if #errors > 0 then
                         ColourNote("white", "red",
-                            "SnD: Write errors: " .. table.concat(errors, ", "))
+                            "SnD: Not updated: " .. table.concat(errors, ", "))
                     end
                     if #dl_failed > 0 then
                         ColourNote("white", "red",
@@ -5174,7 +5451,7 @@ function _snd_smart_update_from(force, ref, is_release)
                     -- Not reloaded here: the plugin file is checked next, and
                     -- replacing it reloads by itself. Whichever path ends up
                     -- last does the single reload.
-                    local total_ok = #plain + #merged + #sidecars
+                    local total_ok = #plain + #merged + #conflicts + #unmerged
                     _snd_pending_module_reload = (total_ok > 0)
 
                     -- Modules are only half the plugin. The version banner
@@ -5185,6 +5462,26 @@ function _snd_smart_update_from(force, ref, is_release)
                     -- 'snd update', watch twenty modules download, reload, and
                     -- still be told an update was available, forever.
                     _snd_update_plugin_file_from(ref)
+                end
+                end -- finish
+
+                local function apply(release_base)
+                    local status, detail = _snd_apply_update(fname, content, force, release_base)
+                    results[#results + 1] = {fname = fname, status = status, detail = detail}
+                    finish()
+                end
+
+                if s ~= 200 or not content or #content == 0 then
+                    dl_failed[#dl_failed + 1] = fname .. " (HTTP " .. tostring(s) .. ")"
+                    finish()
+                elseif not _snd_needs_release_base(fname, content) then
+                    apply(nil)
+                elseif not snd_http_get(
+                    snd_raw_url("lua/" .. fname, "v" .. _snd_version_str()),
+                    function(_, old, code)
+                        apply(code == 200 and old and #old > 0 and old or nil)
+                    end) then
+                    apply(nil)
                 end
             end)
         end
@@ -5328,7 +5625,7 @@ local _snd_subroutines = {
     "cp_premonition_start", "cp_reroll_result_end", "cp_reroll_result_start", "do_cp_check", "do_cp_complete",
     "do_cp_info", "do_cp_quit", "do_gq_check", "do_gq_info",
     "do_xwhere", "echo_gqid_joined", "goto_next", "goto_number",
-    "goto_previous", "gq_check_not_yet_started", "gq_end_failed", "gq_ended",
+    "goto_previous", "gq_check_not_yet_started", "gq_ended",
     "gq_mob_killed", "gq_quit_handler", "gqmsg_completed_other", "gqmsg_declared",
     "gqmsg_extended_time", "gqmsg_joined", "gqmsg_started", "gqmsg_winner",
     "ht_abort", "ht_arg", "ht_complete", "ht_continue",
@@ -5345,7 +5642,7 @@ local _snd_subroutines = {
     "simulate_quest", "sndReload", "snd_debug_cmd", "snd_show_version",
     "sp_toggle", "spoof_level", "toggle_automatic_update_checking", "trigger_campaign_rewards_bonus_qp",
     "trigger_campaign_rewards_gold", "trigger_campaign_rewards_practices", "trigger_campaign_rewards_qp", "trigger_campaign_rewards_tps",
-    "trigger_campaign_rewards_trains", "trigger_damage_done", "trigger_quest_premonition", "trigger_receive_xp",
+    "trigger_campaign_rewards_trains", "trigger_damage_done", "gq_won", "gq_finished", "history_gq_reward", "history_gq_mob_qp", "history_gq_info_line", "history_cp_info_line", "trigger_quest_premonition", "trigger_receive_xp",
     "xcp_arg", "xcp_noarg", "xcp_set_action_mode", "xcp_toggle_quest_targeting",
     "xdb_clean", "xg_create_window", "xg_window_command", "xg_window_tabs_command", "xmap_rooms_linking_here",
     "xmapper_move", "xmark_list", "xmobdeaths_cmd", "xq_command",
@@ -5359,7 +5656,7 @@ local _snd_subroutines = {
     "xset_index_areas", "xset_index_resetlevels", "xset_level_area", "xset_level_area_reset", "xset_level_buffer",
     "xset_mark_current", "xset_mark_set", "xset_marks_delete", "xset_marks_edit",
     "xset_marks_list", "xset_marks_search", "xset_maze", "xset_maze_delete",
-    "xset_maze_list", "xset_smartscan", "xset_scan_players", "xset_room_window", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express",
+    "xset_maze_list", "xset_smartscan", "xset_scan_players", "xset_scan_window", "xset_scan_colour", "xset_scan_hide", "scan_command", "scan_clear", "xset_scan_remember", "xset_room_window", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express",
     "xset_mob_levelok", "xset_mob_noaction", "xset_mob_nohunt", "xset_mob_noscan",
     "xset_mob_nowhere", "xset_mob_tags", "xset_mob_unexpress", "xset_mob_unique",
     "xset_noexp_tnl", "xset_nx", "xset_pathing", "xset_pathing_express",
@@ -5412,7 +5709,7 @@ end
         <trigger match="^Global Quest: Global quest # (?<gq_id>\d{1,5}) for levels (?<min_lvl>\d{1,3}) to (?<max_lvl>\d{1,3})(?: - .*)? has now started\.$" script="gqmsg_started" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <!-- gq messages to only listen for when in a gquest -->
-        <trigger match="^You have finished this global quest\.$" script="gq_end_failed" name="trg_gq_finished_extended" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^You have finished this global quest\.$" script="gq_finished" name="trg_gq_finished_extended" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <trigger match="^The global quest has been won by (?<winner>[A-Z][A-Za-z]+) - \d*(?:1st|2nd|3rd|\dth) win\.$" script="gqmsg_winner" name="trg_gqmsg_winner" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
@@ -5426,6 +5723,11 @@ end
 
         <trigger match="^You are no longer part of Global Quest # (?<gq_id>\d{1,5}) and will be unable to rejoin\.$" script="gq_quit_handler" name="trg_gqmsg_quit" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
+        <trigger match="^You were the first to complete this quest!$" script="gq_won" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^\s*Reward of (?&lt;amount&gt;[\d,]+) (?&lt;what&gt;.+) added\.$" script="history_gq_reward" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^(?&lt;qp&gt;\d+) quest points? awarded\.$" script="history_gq_mob_qp" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^Quest Name\.+:\s*\[\s*Global quest" script="history_gq_info_line" enabled="y" regexp="y" sequence="1" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^Level Taken\.+:" script="history_cp_info_line" enabled="y" regexp="y" sequence="1" keep_evaluating="y" send_to="12"></trigger>
         <trigger match="^Congratulations, that was one of the GLOBAL QUEST mobs\!$" script="gq_mob_killed" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <trigger match="^You are not in a global quest\.$" script="player_not_on_gq" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
@@ -5575,6 +5877,8 @@ end
         <trigger match="^(\d )?(North|East|South|West|Up|Down) from here you see:$" script="scan_location_nearby_room" group="scan" enabled="n" regexp="y" sequence="100" omit_from_output="y" send_to="12"></trigger>
 
         <trigger match="^You see .+\.$" script="scan_door_nearby" group="scan" enabled="n" regexp="y" sequence="100" omit_from_output="y" send_to="12"></trigger>
+
+        <trigger match="^\s*$" group="scan" enabled="n" regexp="y" sequence="100" omit_from_output="y" send_to="12"></trigger>
 
         <trigger match="^Nothing to see around here, might as well move on\.$" script="scan_empty" group="scan" enabled="n" regexp="y" sequence="100" omit_from_output="y" send_to="12"></trigger>
 
@@ -5794,6 +6098,12 @@ end
 
         <alias match="^xset roomwin(?: (?<state>on|off))?$" script="xset_room_window" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset smartscan(?: (?<mode>\S+))?$" script="xset_smartscan" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset scanwin(?: (?<state>on|off))?$" script="xset_scan_window" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset (?:scancolor|scancolour)(?: (?<colour>.+))?$" script="xset_scan_colour" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset scanhide(?: (?<state>on|off))?$" script="xset_scan_hide" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset scanremember(?: (?<state>on|off))?$" script="xset_scan_remember" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^scan$" script="scan_command" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^scanclear$" script="scan_clear" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset scanplayers(?: (?<state>on|off))?$" script="xset_scan_players" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^mstep$" script="maze_step" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^mstop$" script="maze_stop_alias" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
