@@ -188,24 +188,56 @@ function mob_duplicates_get(mob_name, arid)
     return result
 end
 
--- Upsert a mob_duplicates row.  count is the number of distinct mobs with this
--- name in the area; levels is an integer array.
+-- Merge a mob_duplicates row with what is already stored.  count is the number
+-- of distinct mobs with this name in the area; levels is an integer array.
+-- Each 'mobdeaths here' lists only mobs killed since the monthly reset, so
+-- levels are unioned, and count is the smallest total both runs imply: each
+-- run's count plus the levels only the other run saw.
 function mob_duplicates_set(mob_name, arid, count, levels)
-    -- Encode levels array as a simple JSON array string.
-    local parts = {}
-    for _, v in ipairs(levels or {}) do parts[#parts+1] = tostring(math.floor(v)) end
-    local lvl_json = "[" .. table.concat(parts, ",") .. "]"
+    local new_set, new_count = {}, math.floor(tonumber(count) or 0)
+    for _, v in ipairs(levels or {}) do
+        local n = tonumber(v)
+        if n then new_set[math.floor(n)] = true end
+    end
 
     local db = db_open()
     local ok, err = pcall(function()
         execute_in_transaction(db, function(db)
+            local old_set, old_count = {}, 0
+            for row in db:nrows(
+                "SELECT count, levels FROM mob_duplicates " ..
+                "WHERE arid=" .. fixsql(arid) ..
+                " AND mob_name=" .. fixsql(mob_name:lower())
+            ) do
+                old_count = tonumber(row.count) or 0
+                local s = (row.levels or "[]"):match("^%[(.-)%]$") or ""
+                for n in s:gmatch("([^,]+)") do
+                    local v = tonumber(n)
+                    if v then old_set[math.floor(v)] = true end
+                end
+            end
+
+            local merged, only_new, only_old = {}, 0, 0
+            for v in pairs(new_set) do
+                merged[#merged+1] = v
+                if not old_set[v] then only_new = only_new + 1 end
+            end
+            for v in pairs(old_set) do
+                if not new_set[v] then
+                    merged[#merged+1] = v
+                    only_old = only_old + 1
+                end
+            end
+            table.sort(merged)
+            local merged_count = math.max(old_count + only_new, new_count + only_old)
+
             dbcheck(db, db:exec(
                 "INSERT OR REPLACE INTO mob_duplicates (arid, mob_name, count, levels) " ..
                 "VALUES (" ..
                 fixsql(arid) .. ", " ..
                 fixsql(mob_name:lower()) .. ", " ..
-                math.floor(count) .. ", " ..
-                fixsql(lvl_json) .. ")"
+                merged_count .. ", " ..
+                fixsql("[" .. table.concat(merged, ",") .. "]") .. ")"
             ), "mob_duplicates_set")
         end)
     end)
