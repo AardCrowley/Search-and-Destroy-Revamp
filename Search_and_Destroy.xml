@@ -761,28 +761,44 @@ function send_gq_check()
     do_gq_check()
 end
 
+-- A numbered gquest line that names another gquest: several run at once, at
+-- different levels, and the game announces all of them.
+local function gq_line_is_other(wildcards)
+    local id = wildcards and wildcards.gq_id
+    return id ~= nil and id ~= "" and id ~= gqid_joined
+end
+
+local _gq_winner_checked = nil
+
 function gqmsg_winner(name, line, wildcards)
-    -- "The global quest has been won by Name - Nth win." has no gq_id.
+    -- "Global Quest: Global Quest # N has been won by Name - Nth win.", or the
+    -- unnumbered "The global quest has been won by Name - Nth win.".
+    if gq_line_is_other(wildcards) then return end
     local winner = wildcards.winner
     local you = gmcp("char.base.name")
     if (winner == you) then
-        ColourNote("#FFFFFF", "", "\nA WINNER IS YOU\n")
+        if not _gq_ending then ColourNote("#FFFFFF", "", "\nA WINNER IS YOU\n") end
         gq_won()
-    elseif gqid_joined ~= "-1" then
+    elseif gqid_joined ~= "-1" and _gq_winner_checked ~= gqid_joined then
         -- Someone else won; we're still in our GQ which may go to extended time.
+        -- Both wordings can arrive for one win: check once.
+        _gq_winner_checked = gqid_joined
         EnableTrigger("trg_gqmsg_extended_time", true)
         DoAfterSpecial(0.5, "gq_check_if_extended()", sendto.script)
     end
 end
 
 function gqmsg_extended_time(name, line, wildcards)
-    -- "The global quest will go into extended time for N more minutes." has no gq_id.
+    -- "Global Quest: Global Quest # N will go into extended time for N more
+    -- minutes.", or the unnumbered "The global quest will go into extended time ...".
+    if gq_line_is_other(wildcards) then return end
     if gqid_joined ~= "-1" then
         gqid_extended = gqid_joined
     end
 end
 
 function gq_check_if_extended()
+    _gq_winner_checked = nil
     EnableTrigger("trg_gqmsg_extended_time", false)
     if (gqid_extended ~= gqid_joined) and not _gq_ending then
         gq_end_failed()
@@ -5733,13 +5749,13 @@ end
         <!-- gq messages to only listen for when in a gquest -->
         <trigger match="^You have finished this global quest\.$" script="gq_finished" name="trg_gq_finished_extended" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^The global quest has been won by (?<winner>[A-Z][A-Za-z]+) - \d*(?:1st|2nd|3rd|\dth) win\.$" script="gqmsg_winner" name="trg_gqmsg_winner" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^(?:The global quest|Global Quest: Global [Qq]uest # (?<gq_id>\d{1,5})) has been won by (?<winner>[A-Z][A-Za-z]+) - \d*(?:1st|2nd|3rd|\dth) win\.$" script="gqmsg_winner" name="trg_gqmsg_winner" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^The global quest will go into extended time for \d+ more minutes?\.$" script="gqmsg_extended_time" name="trg_gqmsg_extended_time" group="trg_gqmsg_ext" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^(?:The global quest|Global Quest: Global [Qq]uest # (?<gq_id>\d{1,5})) will go into extended time for \d+ more minutes?\.$" script="gqmsg_extended_time" name="trg_gqmsg_extended_time" group="trg_gqmsg_ext" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^Global Quest: (?:No active players remaining, )?Global [Qq]uest # (?<gq_id>\d{1,5})(?: \(extended\))? is now over\.$" script="gq_ended" name="trg_gqmsg_extended_end" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^Global Quest: (?:No active players remaining[.,] )?Global [Qq]uest # (?<gq_id>\d{1,5})(?: \(extended\))? is now over\.$" script="gq_ended" name="trg_gqmsg_extended_end" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^Global Quest: Global quest # (?<gq_id>\d{1,5}) has been cancelled due to lack of activity\.$" script="gq_ended" name="trg_gqmsg_extended_end2" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^Global Quest: Global quest # (?<gq_id>\d{1,5}) has been cancelled due to lack of (?:activity|participants)\.$" script="gq_ended" name="trg_gqmsg_extended_end2" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <trigger match="^Global Quest: (?<winner>\w+) has completed Global Quest # (?<gq_id>\d{1,5})\.$" script="gqmsg_completed_other" name="trg_gqmsg_completed_other" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
