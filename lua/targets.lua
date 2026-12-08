@@ -102,31 +102,36 @@ end
 
 -- ─── AREA-VS-ROOM DETECTION ───────────────────────────────────────────────────
 
--- Inspect a cp/gq check list and decide whether targets are identified by
+-- Inspect a cp/gq info list and decide whether targets are identified by
 -- area or room name.  Returns "area" | "room" | "none".
+--
+-- One location proves nothing: a room-name campaign lists a dead target's area
+-- instead of its room (help campaign), and a room can share an area's full
+-- name ("Unearthly Bonds").  So it is an area campaign only when most of the
+-- locations are area names; a lone area-named location in a room campaign is
+-- handled per target by build_room_targets.
 function area_room_type_check(list)
     if not list or #list == 0 then return "none" end
     if not mapper_db_file then return "none" end
     local db = sqlite3.open(mapper_db_file)
     if not db then return "none" end
 
-    local first = list[1]
-    local loc = first.loc or ""
-    -- Check if it's a known area name.
-    local found_area = false
-    for _ in db:nrows(
-        "SELECT uid FROM areas WHERE LOWER(name) = LOWER(" .. fixsql(loc) .. ") LIMIT 1"
-    ) do
-        found_area = true
+    local area_names = 0
+    for _, entry in ipairs(list) do
+        local loc = entry.loc or ""
+        local is_area = area_key_from_name(loc) ~= nil
+        if not is_area then
+            for _ in db:nrows(
+                "SELECT uid FROM areas WHERE LOWER(name) = LOWER(" .. fixsql(loc) .. ") LIMIT 1"
+            ) do
+                is_area = true
+            end
+        end
+        if is_area then area_names = area_names + 1 end
     end
     db:close()
 
-    if found_area then return "area" end
-
-    -- Fall back to areaNameXref lookup (built from areas table).
-    if area_key_from_name(loc) then return "area" end
-
-    return "room"
+    return (area_names * 2 > #list) and "area" or "room"
 end
 
 -- ─── PARSE TARGET LINE ────────────────────────────────────────────────────────
@@ -1549,24 +1554,23 @@ function build_room_targets(cp_gq)
                                  is_dead=dead, link_type="unknown", struck_all=true}
             end
         else
-            -- No room match. Fall back to area lookup if dead, else unknown.
-            if dead == "yes" then
-                local found_area = false
-                for row in mapdb:nrows(
-                    "SELECT uid AS arid FROM areas " ..
-                    "WHERE LOWER(name)=LOWER(" .. fixsql(v.loc) .. ") LIMIT 1"
-                ) do
-                    found_area = true
-                    high[#high+1] = {mob=v.mob, arid=row.arid, qty=v.qty,
-                                     is_dead="yes", link_type="area"}
-                end
-                if not found_area then
-                    high[#high+1] = {mob=v.mob, arid="-1", location=v.loc,
-                                     qty=v.qty, is_dead="yes", link_type="unknown"}
-                end
+            -- No room match. A room-name campaign lists a target's area instead
+            -- of its room while the target is dead (help campaign), and 'cp
+            -- info' does not say so; a location naming an area is that area.
+            local arid = nil
+            for row in mapdb:nrows(
+                "SELECT uid AS arid FROM areas " ..
+                "WHERE LOWER(name)=LOWER(" .. fixsql(v.loc) .. ") LIMIT 1"
+            ) do
+                arid = row.arid
+            end
+            arid = arid or area_key_from_name(v.loc)
+            if arid then
+                high[#high+1] = {mob=v.mob, arid=arid, qty=v.qty,
+                                 is_dead=dead, link_type="area"}
             else
                 high[#high+1] = {mob=v.mob, arid="-1", location=v.loc,
-                                  qty=v.qty, is_dead="no", link_type="unknown"}
+                                 qty=v.qty, is_dead=dead, link_type="unknown"}
             end
         end
     end
