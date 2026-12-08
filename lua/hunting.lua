@@ -426,7 +426,7 @@ function quick_kill(name, line, wildcards)
     for cmd in cmd_str:gmatch("[^;]+") do
         cmd = Trim(cmd)
         if cmd:match("%s+notarg$") then
-            Execute(cmd:gsub("%s+notarg$", ""))  -- "notarg" suffix = send command without target name
+            Execute((cmd:gsub("%s+notarg$", "")))  -- "notarg" suffix = send command without target name
         else
             Execute(cmd .. targ_name)
         end
