@@ -1978,18 +1978,23 @@ end
 -- their original colors intact.  Used when a capture that was hidden by
 -- omit_response_from_output turns out to contain output the player should see
 -- (e.g. "You are not currently on a campaign").
+-- With 'config echocommands' on, the capture also holds the game's
+-- "You entered: ..." echoes of the command and the closing echo tag; they
+-- are not output the player asked for, so they are not replayed.
 local function replay_captured_styles(captured_styles)
     for _, line_styles in ipairs(captured_styles) do
-        for _, run in ipairs(line_styles) do
-            if run.text then
-                ColourTell(
-                    RGBColourToName(run.textcolour),
-                    RGBColourToName(run.backcolour),
-                    run.text
-                )
+        if not styles_to_text(line_styles):match("^You entered: ") then
+            for _, run in ipairs(line_styles) do
+                if run.text then
+                    ColourTell(
+                        RGBColourToName(run.textcolour),
+                        RGBColourToName(run.backcolour),
+                        run.text
+                    )
+                end
             end
+            print("")
         end
-        print("")
     end
 end
 
