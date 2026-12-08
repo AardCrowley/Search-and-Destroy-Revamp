@@ -763,7 +763,7 @@ local TOPICS = {
         summary  = "Choose what S&D does with a scan.",
         sections = {
             {
-                text = "highlight (default): scan everything; targets are tagged and highlighted.  target: 'qs' and the smartscan arrival action scan for your current target only (no 'con' check for hidden mobs).  none: no tags, highlight, sounds or 'con' check.  A 'scan' you type yourself is never narrowed.  The setting is per character.",
+                text = "highlight (default): scan everything; targets are tagged and highlighted.  target: a scan sent for a target ('qs', the smartscan arrival action, or 'scan <name>') shows that target only, with no 'con' check for hidden mobs; a scan with no target is a normal scan.  none: no tags, highlight, sounds or 'con' check.  A plain 'scan' is never narrowed unless 'xset scanremember' is repeating a name.  The setting is per character.",
             },
         },
         see_also = { "qs", "xset nx" },
@@ -803,7 +803,7 @@ local TOPICS = {
         summary  = "Show each scan in a small window.",
         sections = {
             {
-                text = "Off by default.  It lists each direction with what is there underneath, counting like entries ('x2'), with flags in the colors the game sends, and can be resized from its corner and scrolled with the wheel.  Every scan opens it, and it clears when you leave the room you scanned from.  A word you type, as in 'scan shu', is the target for that scan: any word of a name that starts with it matches, whatever the capitals.  'scan' on its own looks for no particular one.  The window follows 'xset smartscan': with 'target' it lists only where your target is (every target, if none is chosen); with 'highlight' it lists everything, targets highlighted; with 'none' it lists everything plainly.  The setting is per character.",
+                text = "Off by default.  It lists each direction with what is there underneath, counting like entries ('x2'), with flags in the colors the game sends, and can be resized from its corner and scrolled with the wheel.  Every scan opens it, and it clears when you leave the room you scanned from.  A word you type, as in 'scan shu', is the target for that scan: any word of a name that starts with it matches, whatever the capitals.  'scan' on its own looks for no particular one.  The window follows 'xset smartscan': with 'target' a scan sent for a target lists only that target, and any other scan lists everything; with 'highlight' it lists everything, targets highlighted; with 'none' it lists everything plainly.  The setting is per character.",
             },
         },
         see_also = { "xset smartscan", "xset scancolor", "xset scanhide" },

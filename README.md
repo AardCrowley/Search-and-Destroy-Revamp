@@ -209,7 +209,7 @@ persistent.
 | `snd history` | Your recent campaigns, quests and global quests; add `win` for the statistics window |
 | `xset buttons` | Show or hide the row of command buttons under the title bar |
 | `xset maze ...` | Maze guidance: `guide`, `links`, `import`, `forget` |
-| `xset smartscan <target\|highlight\|none>` | What a scan does: your target only, highlight it, or nothing |
+| `xset smartscan <target\|highlight\|none>` | What a scan does: only the target it was sent for, highlight targets, or nothing |
 | `xset scanwin` | A window showing each scan, filtered and highlighted as `smartscan` says |
 | `xset scanremember` / `scanclear` | Have a plain `scan` repeat the last name you scanned for / forget it |
 | `xset scanhide` | Keep scans out of the main window while the scan window is on |

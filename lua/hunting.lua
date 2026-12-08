@@ -380,7 +380,7 @@ function quick_scan()
     end
     local kw = scan_mode() == "target" and has_target() and snd_target_keyword()
     Send(kw and ("scan " .. kw) or "scan")
-    if type(scan_sent_by_snd) == "function" then scan_sent_by_snd() end
+    if type(scan_sent_by_snd) == "function" then scan_sent_by_snd(kw) end
 end
 
 function smart_scan()
@@ -393,7 +393,7 @@ function smart_scan()
         local kw = mode == "target" and snd_target_keyword()
         running_smart_scan = mode ~= "none"
         SendNoEcho(kw and ("scan " .. kw) or "scan")
-        if type(scan_sent_by_snd) == "function" then scan_sent_by_snd() end
+        if type(scan_sent_by_snd) == "function" then scan_sent_by_snd(kw) end
     else
         quick_scan()
     end

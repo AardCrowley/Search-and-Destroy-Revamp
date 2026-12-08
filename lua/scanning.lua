@@ -75,9 +75,13 @@ function xset_scan_remember(name, line, wildcards)
     InfoNote("SnD: remember the scan target " .. state:upper())
 end
 
+local sent_name, sent_at     -- S&D's own scan went out with a name
+local targeted               -- this scan was sent for a name
+
 -- S&D's own scans pass through there too, and are not the player asking.
-function scan_sent_by_snd()
+function scan_sent_by_snd(keyword)
     typed_word = nil
+    sent_name, sent_at = keyword and true or false, os.time()
 end
 
 -- Every word asked for starts a word of the name: 'shu' finds 'Shuazi'.
@@ -231,6 +235,9 @@ function scan_start()
     local fresh = typed_word ~= nil and os.time() - typed_at <= 10
     scan_word = fresh and typed_word or nil
     scan_bare = fresh and typed_word == false
+    -- 'smartscan target' applies to these only; any other scan is a normal one.
+    targeted = scan_word ~= nil or (sent_name == true and os.time() - sent_at <= 10)
+    sent_name = nil
     -- Here, not when sent: S&D's own scans have been struck out by now.
     if scan_word and snd_get_setting("scan_remember", "off") == "on" then remembered = scan_word end
     typed_word = nil
@@ -274,7 +281,7 @@ function scan_end()
         found  = found or h.lit or false
     end
     local looking = running_smart_scan or scan_word
-                    or (scan_mode() == "target" and current_target and not scan_bare)
+                    or (scan_mode() == "target" and current_target and targeted)
     if not hidden and scan_mode() ~= "none" and (not anyone or (looking and not found)) then
         ColourNote(RGBColourToName(GetNormalColour(8)), "", "No targets visible.")
     end
@@ -283,7 +290,7 @@ function scan_end()
 
     if scan_window_on() and type(scan_popup_show) == "function" then
         local rows = scan_hits
-        if scan_mode() == "target" then
+        if scan_mode() == "target" and targeted then
             -- With a target, its locations only; without, every target seen.
             rows = {}
             for _, h in ipairs(scan_hits) do
@@ -302,7 +309,7 @@ function scan_end()
             play_target_found_sound()
         else
             -- A narrowed scan cannot be counted against the room.
-            if running_smart_scan and scan_mode() ~= "target"
+            if running_smart_scan and not (scan_mode() == "target" and targeted)
             and #scanned_mobs_here + players_here < mob_count_here then
                 InfoNote("SnD: Potential noscan mob. Running consider.")
                 consider_begin(true)

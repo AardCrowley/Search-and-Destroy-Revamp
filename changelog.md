@@ -1,3 +1,20 @@
+# v6.0.9.1
+
+## Bug Fixes
+
+- **Fixed: `smartscan target` narrowed scans that had no target.** It now applies
+  only when a scan is sent for a target (`scan <name>`, `qs`, or the smartscan
+  arrival action). A plain `scan` is a normal scan.
+
+With `xset smartscan target`:
+
+- `scan shu`, or `qs` with a target chosen, shows only that target.
+- `scan` on its own, or in a direction, shows everything there, even while you
+  have a target chosen. Targets are still tagged; only `highlight` mode lights
+  them up.
+- With `xset scanremember on`, a plain `scan` that repeats your last name counts
+  as scanning for it.
+
 # v6.0.9
 
 ## New
