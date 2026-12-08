@@ -433,8 +433,17 @@ function OnPluginBroadcast(msg, id, name, text)
             if type(quest_status_gmcp) == "function" then
                 quest_status_gmcp(gmcp("comm.quest"))
             end
-        elseif text == "config" then
+        elseif text == "config.noexp" then
+            -- The GMCP handler names the option in its broadcast ("config.noexp"); the
+            -- bare "config" this waited for never comes, so the game's setting was never
+            -- read and noexp_onoff was only this plugin's own guess, off after every load.
             noexp_onoff = (gmcp("config.noexp") == "YES") and "on" or "off"
+            -- Found on with nothing known yet about a new campaign: ask once, so the
+            -- automatic toggle decides on the game's answer and not on a default.
+            if noexp_onoff == "on" and not anex_cp_asked then
+                anex_cp_asked = true
+                if type(do_cp_check) == "function" then do_cp_check() end
+            end
             if type(xg_draw_window) == "function" then xg_draw_window() end
         end
     elseif id == _Z_ORDER_ID and msg == 996 and text == "re-register z" then
