@@ -79,9 +79,17 @@ end
 -- arrival.  Only xcp ever sets it, so plain 'nx' and 'go' are unaffected.
 local _xcp_arrival_fn = nil
 
+-- Return func when it is a function; nil means "no action".  Anything else is
+-- a caller's mistake: report it and treat it as no action.
+local function callback_or_nil(func, caller)
+    if func == nil or type(func) == "function" then return func end
+    ErrorNote("SnD: " .. caller .. " expected a function, got " .. type(func) .. "; ignored.")
+    return nil
+end
+
 -- Queue (fn) or clear (nil) the arrival action for the navigation now starting.
 function set_xcp_arrival_action(fn)
-    _xcp_arrival_fn = (type(fn) == "function") and fn or nil
+    _xcp_arrival_fn = callback_or_nil(fn, "set_xcp_arrival_action")
 end
 
 -- The 'xset nx' action: what to do on arriving anywhere at all.
@@ -251,7 +259,25 @@ end
 -- Send the mapper goto command.
 -- 'mapper goto' takes only a room id. Walking without portals is its own
 -- command, 'mapper walkto'; "run" is what goto already does.
+-- The last walk sent, so an 'nx' typed as it starts does not send it again.
+-- Once the character state says 'running', 'nx' is refused anyway.
+local WALK_START_SECS = 3
+local _walk_sent = {}
+
+local function walk_clock()
+    return type(maze_now) == "function" and maze_now() or os.time()
+end
+
+local function walk_just_sent(room)
+    if not _walk_sent.room or tonumber(room) ~= _walk_sent.room
+    or walk_clock() - _walk_sent.at >= WALK_START_SECS
+    or tonumber(room) == tonumber(gmcp("room.info.num")) then return false end
+    InfoNote("SnD: already on the way to room ", tostring(room), ".")
+    return true
+end
+
 function do_mapper_goto(rmid, speed)
+    _walk_sent = { room = tonumber(rmid), at = walk_clock() }
     if speed == "walk" then
         Execute("mapper walkto " .. rmid)
     else
@@ -497,7 +523,12 @@ end
 -- 'nx' and 'nx-': the mapper, unless the room is through a maze. Starting
 -- either way gives up whatever was being guided.
 local function walk_or_guide(room)
-    if type(maze_takeover) == "function" and maze_takeover(room) then return end
+    local before = _walk_sent
+    if type(maze_takeover) == "function" and maze_takeover(room) then
+        -- It may have walked to a maze entrance: that is still the walk to 'room'.
+        if _walk_sent ~= before then _walk_sent.room = tonumber(room) end
+        return
+    end
     do_mapper_goto(room)
 end
 
@@ -518,6 +549,7 @@ function goto_next(name, line, wildcards)
     gotoIndex = math.max(1, gotoIndex)
     local dest = gotoList[gotoIndex]
     if dest then
+        if walk_just_sent(dest) then return end
         InfoNote("SnD: nx — " .. gotoIndex .. " of " .. #gotoList)
         next_room = dest
         nx_arrival_xcp_action()
@@ -543,6 +575,7 @@ function goto_previous(name, line, wildcards)
     end
     local dest = gotoList[gotoIndex]
     if dest then
+        if walk_just_sent(dest) then return end
         InfoNote("SnD: nx- — " .. gotoIndex .. " of " .. #gotoList)
         next_room = dest
         nx_arrival_xcp_action()
@@ -1324,7 +1357,7 @@ end
 -- Run func() once we arrive in area arid.
 -- If already there, runs immediately; otherwise enables the EIA timer.
 function execute_in_area(arid, func)
-    local fn = type(func) == "function" and func or function() end
+    local fn = callback_or_nil(func, "execute_in_area") or function() end
     execute_in_area_tbl = {
         i=0, j=0, k=0, arid=arid, f=fn,
         stat=current_character_state
@@ -1389,7 +1422,7 @@ end
 -- ─── EXECUTE-IN-ROOM ─────────────────────────────────────────────────────────
 
 function execute_in_room(rmid, func)
-    local fn = type(func) == "function" and func or function() end
+    local fn = callback_or_nil(func, "execute_in_room") or function() end
     execute_in_room_tbl = {
         i=0, j=0, k=0, rmid=tostring(rmid), f=fn,
         stat=current_character_state
@@ -1939,6 +1972,23 @@ function xset_nx(name, line, wildcards)
     else
         UsageNote("SnD: Unknown nx action '" .. opt .. "'.")
         InfoNote("SnD: Options: " .. table.concat(NX_ORDER, ", "))
+    end
+end
+
+-- Alias handler: 'xset ascii [on|off]'.
+--
+-- Help, the changelog and messages use a few characters that not every font
+-- has: box-drawing rules, long dashes, arrows. A font without them shows
+-- boxes. On, S&D prints plain ASCII instead.
+function xset_ascii(name, line, wildcards)
+    local w   = (type(wildcards) == "table" and wildcards) or {}
+    local opt = Trim(tostring(w.state or w[1] or "")):lower()
+    if opt == "on" or opt == "off" then
+        snd_set_setting("ascii_text", opt, true)
+        InfoNote("SnD: plain ASCII text is now ", opt:upper(), ".")
+    else
+        InfoNote("SnD: plain ASCII text is ", snd_get_setting("ascii_text", "off"):upper(),
+                 ". Use 'xset ascii on' if rules and dashes show as boxes.")
     end
 end
 

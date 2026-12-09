@@ -183,11 +183,42 @@ local _debug_log_fh = nil
 -- regular_color  : hex foreground color for odd-indexed segments
 -- highlight_color: hex foreground color for even-indexed segments
 -- background     : optional hex background color (default "" = transparent)
+-- Plain-ASCII stand-ins for the few non-ASCII characters S&D prints. A font
+-- without the glyphs shows boxes in their place; 'xset ascii on' swaps them.
+local ASCII_SWAPS = {
+    { "\226\148\128", "-" },    -- light horizontal rule
+    { "\226\149\144", "=" },    -- heavy horizontal rule
+    { "\226\128\148", "-" },    -- em dash
+    { "\226\128\147", "-" },    -- en dash
+    { "\226\134\146", "->" },   -- right arrow
+    { "\226\128\166", "..." },  -- ellipsis
+    { "\194\183",     "." },     -- middle dot
+    { "\194\177",     "+/-" },   -- plus-minus
+    { "\226\128\162", "*" },    -- bullet
+    { "\226\128\152", "'" }, { "\226\128\153", "'" },
+    { "\226\128\156", '"' }, { "\226\128\157", '"' },
+}
+
+function snd_ascii(s)
+    s = tostring(s)
+    if not s:find("[\128-\255]") then return s end
+    for _, p in ipairs(ASCII_SWAPS) do s = s:gsub(p[1], p[2]) end
+    return s
+end
+
+-- The text as the player has asked to see it.
+function snd_text(s)
+    if type(snd_get_setting) == "function" and snd_get_setting("ascii_text", "off") == "on" then
+        return snd_ascii(s)
+    end
+    return s
+end
+
 function print_alternating_note(messages, regular_color, highlight_color, background)
     local current_color, other_color = regular_color, highlight_color
     background = background or ""
     for _, message in ipairs(messages) do
-        ColourTell(current_color, background, message)
+        ColourTell(current_color, background, snd_text(message))
         current_color, other_color = other_color, current_color
     end
     print("")

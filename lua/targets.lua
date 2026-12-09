@@ -102,31 +102,36 @@ end
 
 -- ─── AREA-VS-ROOM DETECTION ───────────────────────────────────────────────────
 
--- Inspect a cp/gq check list and decide whether targets are identified by
+-- Inspect a cp/gq info list and decide whether targets are identified by
 -- area or room name.  Returns "area" | "room" | "none".
+--
+-- One location proves nothing: a room-name campaign lists a dead target's area
+-- instead of its room (help campaign), and a room can share an area's full
+-- name ("Unearthly Bonds").  So it is an area campaign only when most of the
+-- locations are area names; a lone area-named location in a room campaign is
+-- handled per target by build_room_targets.
 function area_room_type_check(list)
     if not list or #list == 0 then return "none" end
     if not mapper_db_file then return "none" end
     local db = sqlite3.open(mapper_db_file)
     if not db then return "none" end
 
-    local first = list[1]
-    local loc = first.loc or ""
-    -- Check if it's a known area name.
-    local found_area = false
-    for _ in db:nrows(
-        "SELECT uid FROM areas WHERE LOWER(name) = LOWER(" .. fixsql(loc) .. ") LIMIT 1"
-    ) do
-        found_area = true
+    local area_names = 0
+    for _, entry in ipairs(list) do
+        local loc = entry.loc or ""
+        local is_area = area_key_from_name(loc) ~= nil
+        if not is_area then
+            for _ in db:nrows(
+                "SELECT uid FROM areas WHERE LOWER(name) = LOWER(" .. fixsql(loc) .. ") LIMIT 1"
+            ) do
+                is_area = true
+            end
+        end
+        if is_area then area_names = area_names + 1 end
     end
     db:close()
 
-    if found_area then return "area" end
-
-    -- Fall back to areaNameXref lookup (built from areas table).
-    if area_key_from_name(loc) then return "area" end
-
-    return "room"
+    return (area_names * 2 > #list) and "area" or "room"
 end
 
 -- ─── PARSE TARGET LINE ────────────────────────────────────────────────────────
@@ -1431,12 +1436,31 @@ function xset_area_edit_include(name, line, wildcards)
              range_text(mn, mx), ". Run 'cp check' or 'gq check' to rebuild the list.")
 end
 
+-- The levels an activity's targets are chosen for: a campaign's level taken,
+-- or a gquest's level range (its effective level when the range is unknown).
+-- Returns lo, hi, or nil when nothing is known yet.
+local function activity_level_range(cp_gq)
+    if cp_gq == "gq" then
+        local lo = tonumber(gq_info_minlvl) or 0
+        local hi = tonumber(gq_info_maxlvl) or 0
+        if lo > 0 and hi >= lo then return lo, hi end
+        local eff = tonumber(gq_info_efflvl) or 0
+        if eff > 0 then return eff, eff end
+        return nil
+    end
+    local level = tonumber(cp_info_level) or 0
+    if level > 0 then return level, level end
+    return nil
+end
+
 -- Build a target list using room-level lookups (room CP with live mobs).
 function build_room_targets(cp_gq)
     local list         = (cp_gq == "cp") and cp_check_list or gq_check_list
     local level_taken  = (cp_gq == "cp")
         and tonumber(cp_info_level)
         or  tonumber(gq_info_efflvl) or 0
+    -- A gquest's targets come from its whole level range, not its midpoint.
+    local level_lo, level_hi = activity_level_range(cp_gq)
 
     -- Zero is "we were never told", not "level zero".  The level comes from
     -- 'cp info' / 'gq info' and nothing else -- 'cp check' and 'gq check' do
@@ -1493,12 +1517,14 @@ function build_room_targets(cp_gq)
         ) do
             local lvl_min = 1
             local lvl_max = 201
+            local noquest = false
             -- Look up level range from areas table.
             for ar in snddb:nrows(
-                "SELECT minlvl, maxlvl FROM areas WHERE key=" .. fixsql(row.arid) .. " LIMIT 1"
+                "SELECT minlvl, maxlvl, noquest FROM areas WHERE key=" .. fixsql(row.arid) .. " LIMIT 1"
             ) do
                 lvl_min = ar.minlvl
                 lvl_max = ar.maxlvl
+                noquest = tonumber(ar.noquest) == 1
             end
             -- Apply per-area override if configured.
             local ov = level_overrides[row.arid]
@@ -1510,10 +1536,19 @@ function build_room_targets(cp_gq)
             -- otherwise level-90+ area) -- otherwise a genuinely-present room
             -- match gets silently discarded before we ever check the room name.
             local level_ok  = mob_has_tag(v.mob, row.arid, "levelok")
-            local included  = level_known
-                and area_includes_level(row.arid, level_taken, level_includes) or nil
-            if level_ok or included or not level_known
-            or (level_taken >= lvl_min and level_taken <= (lvl_max + lvl_buf)) then
+            local included  = nil
+            if level_known and level_lo then
+                for lvl = level_lo, math.min(level_hi, 300) do
+                    if area_includes_level(row.arid, lvl, level_includes) then included = true; break end
+                end
+            end
+            -- noquest areas (clan halls, unlevelled areas) never hold targets, as
+            -- 'xset area edit <key> noquest' says. The game never picks a target from
+            -- an area whose range starts above the level; the buffer allows mobs above
+            -- their area's range.
+            if not noquest
+            and (level_ok or included or not level_known or not level_lo
+                 or (level_hi >= lvl_min and level_lo <= (lvl_max + lvl_buf))) then
                 possibilities[#possibilities+1] = {
                     mob=v.mob, arid=row.arid,
                     roomid=tonumber(row.roomid), roomName=row.room_name,
@@ -1549,24 +1584,23 @@ function build_room_targets(cp_gq)
                                  is_dead=dead, link_type="unknown", struck_all=true}
             end
         else
-            -- No room match. Fall back to area lookup if dead, else unknown.
-            if dead == "yes" then
-                local found_area = false
-                for row in mapdb:nrows(
-                    "SELECT uid AS arid FROM areas " ..
-                    "WHERE LOWER(name)=LOWER(" .. fixsql(v.loc) .. ") LIMIT 1"
-                ) do
-                    found_area = true
-                    high[#high+1] = {mob=v.mob, arid=row.arid, qty=v.qty,
-                                     is_dead="yes", link_type="area"}
-                end
-                if not found_area then
-                    high[#high+1] = {mob=v.mob, arid="-1", location=v.loc,
-                                     qty=v.qty, is_dead="yes", link_type="unknown"}
-                end
+            -- No room match. A room-name campaign lists a target's area instead
+            -- of its room while the target is dead (help campaign), and 'cp
+            -- info' does not say so; a location naming an area is that area.
+            local arid = nil
+            for row in mapdb:nrows(
+                "SELECT uid AS arid FROM areas " ..
+                "WHERE LOWER(name)=LOWER(" .. fixsql(v.loc) .. ") LIMIT 1"
+            ) do
+                arid = row.arid
+            end
+            arid = arid or area_key_from_name(v.loc)
+            if arid then
+                high[#high+1] = {mob=v.mob, arid=arid, qty=v.qty,
+                                 is_dead=dead, link_type="area"}
             else
                 high[#high+1] = {mob=v.mob, arid="-1", location=v.loc,
-                                  qty=v.qty, is_dead="no", link_type="unknown"}
+                                 qty=v.qty, is_dead=dead, link_type="unknown"}
             end
         end
     end
@@ -1944,18 +1978,23 @@ end
 -- their original colors intact.  Used when a capture that was hidden by
 -- omit_response_from_output turns out to contain output the player should see
 -- (e.g. "You are not currently on a campaign").
+-- With 'config echocommands' on, the capture also holds the game's
+-- "You entered: ..." echoes of the command and the closing echo tag; they
+-- are not output the player asked for, so they are not replayed.
 local function replay_captured_styles(captured_styles)
     for _, line_styles in ipairs(captured_styles) do
-        for _, run in ipairs(line_styles) do
-            if run.text then
-                ColourTell(
-                    RGBColourToName(run.textcolour),
-                    RGBColourToName(run.backcolour),
-                    run.text
-                )
+        if not styles_to_text(line_styles):match("^You entered: ") then
+            for _, run in ipairs(line_styles) do
+                if run.text then
+                    ColourTell(
+                        RGBColourToName(run.textcolour),
+                        RGBColourToName(run.backcolour),
+                        run.text
+                    )
+                end
             end
+            print("")
         end
-        print("")
     end
 end
 
@@ -2165,6 +2204,12 @@ end
 
 function cp_check_end()
     player_on_cp    = "yes"
+    -- A reply with a kill list: on a campaign, so no new one yet.
+    if not anex_cp_known then
+        can_get_new_cp = "no"
+        anex_cp_known = true
+        if type(anex_status_update) == "function" then anex_status_update() end
+    end
     current_activity= "cp"
     local stale = _reply_stale
     local built = build_main_target_list("cp", area_room_type, not stale)
@@ -3019,6 +3064,10 @@ function quest_status_gmcp(q)
     local explicit_request = false
     local ready_transition = false
 
+    -- A daily blessing 'quest reset' clears the wait: you can quest again,
+    -- unless the game says there is still time to run.
+    local reset_ready = q.action == "reset" and (tonumber(quest_time) or 0) <= 0
+
     if q.action == "start" then
         history_start(HISTORY_TYPE_QUEST)
         quest_target = {
@@ -3059,7 +3108,11 @@ function quest_status_gmcp(q)
             lucky = bonus and (tonumber(q.lucky) or 0), bonus = bonus,
             target = was.mob, room = was.room, area = was.areaName,
         })
-        quest_target = {qstat = "1"}
+        quest_target = {qstat = reset_ready and "0" or "1"}
+        if reset_ready then
+            next_quest_time  = os.time()
+            ready_transition = true
+        end
         if type(xcp_clear_target) == "function" then xcp_clear_target(false) end
         if type(qw_reset)         == "function" then qw_reset(false)          end
 
@@ -3095,6 +3148,12 @@ function quest_status_gmcp(q)
     end
 
     if type(quest_timer_tick)    == "function" then quest_timer_tick() end
+
+    -- There are two resets: one leaves about a minute, a daily blessing token
+    -- leaves nothing. Ask the game which; its 'status' reply is the answer.
+    if q.action == "reset" and type(send_gmcp_packet) == "function" then
+        send_gmcp_packet("request quest")
+    end
 
     -- Reported by Selitos: the quest timer popping (the cooldown simply
     -- becoming ready again, with no action from the player) yanked the

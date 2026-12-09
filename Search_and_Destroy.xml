@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="iso-8859-1"?><!DOCTYPE muclient>
 <!-- Saved on Saturday, July 05, 2008, 4:46 PM -->
 <muclient>
-    <plugin version="6.0" name="Search_and_Destroy" id="30000000537461726C696E67" date_written="2018-12-31 23:00:00" author="Crowley" language="Lua" purpose="Safe, legal Search and Destroy" save_state="y" requires="4.90">
+    <plugin version="6.1" name="Search_and_Destroy" id="30000000537461726C696E67" date_written="2018-12-31 23:00:00" author="Crowley" language="Lua" purpose="Safe, legal Search and Destroy" save_state="y" requires="4.90">
         <description trim="n"></description>
     </plugin>
 
@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.0.9.2"
+SND_VERSION = "6.1.0"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -378,12 +378,7 @@ function OnPluginBroadcast(msg, id, name, text)
             current_character_state = gmcp("char.status.state")
             if type(gq_repeat_kill_resume) == "function" then gq_repeat_kill_resume() end
             if type(maze_on_state) == "function" then maze_on_state(current_character_state) end
-            local lvl = tonumber(gmcp("char.status.level"))
-            if lvl and lvl < 200 and anex_automatic_onoff == "on" then
-                if type(anex_check_tnl_silent) == "function" then
-                    anex_check_tnl_silent()
-                end
-            end
+            if type(anex_status_update) == "function" then anex_status_update() end
         elseif text == "char.base" then
             if type(resolve_pending_character) == "function" then
                 resolve_pending_character(gmcp("char.base.name"))
@@ -433,9 +428,9 @@ function OnPluginBroadcast(msg, id, name, text)
             if type(quest_status_gmcp) == "function" then
                 quest_status_gmcp(gmcp("comm.quest"))
             end
-        elseif text == "config" then
-            noexp_onoff = (gmcp("config.noexp") == "YES") and "on" or "off"
-            if type(xg_draw_window) == "function" then xg_draw_window() end
+        elseif text == "config.noexp" then
+            -- The GMCP handler names the option in its broadcast.
+            if type(anex_read_config) == "function" then anex_read_config() end
         end
     elseif id == _Z_ORDER_ID and msg == 996 and text == "re-register z" then
         if type(xg_create_window) == "function" then
@@ -474,6 +469,9 @@ function OnPluginDisable()
     end
     if type(xg_destroy_window) == "function" then
         xg_destroy_window()
+    end
+    if type(pathing_close_map_revision) == "function" then
+        pathing_close_map_revision()
     end
 end
 -- Alias handler: 'snd changelog [all|since <version>]'
@@ -544,6 +542,7 @@ function player_start_new_cp() -- called by line "good luck on your campaign" wh
 
     player_on_cp = "yes"
     can_get_new_cp = "no"
+    anex_cp_known = true
     local x = tonumber(gmcp("char.status.level"))
     cp_info_level = x
     if type(cp_set_deadline) == "function" then
@@ -572,11 +571,13 @@ end
 
 function player_level_up()
     can_get_new_cp = "yes"
+    anex_cp_known = true
     xg_draw_window()
 end
 
 function player_is_on_cp()
     player_on_cp = "yes"
+    anex_cp_known = true
 end
 
 -- 'cp check' only reports "You have completed N campaign(s) today" while the
@@ -611,12 +612,14 @@ end
 
 function cp_check_can_get_new_cp()
     can_get_new_cp = "yes"
+    anex_cp_known = true
     anex_can_get_new_cp()
     xg_draw_window()
 end
 
 function cp_check_cannot_get_new_cp()
     can_get_new_cp = "no"
+    anex_cp_known = true
     anex_must_level_new_cp()
     xg_draw_window()
 end
@@ -749,28 +752,44 @@ function send_gq_check()
     do_gq_check()
 end
 
+-- A numbered gquest line that names another gquest: several run at once, at
+-- different levels, and the game announces all of them.
+local function gq_line_is_other(wildcards)
+    local id = wildcards and wildcards.gq_id
+    return id ~= nil and id ~= "" and id ~= gqid_joined
+end
+
+local _gq_winner_checked = nil
+
 function gqmsg_winner(name, line, wildcards)
-    -- "The global quest has been won by Name - Nth win." has no gq_id.
+    -- "Global Quest: Global Quest # N has been won by Name - Nth win.", or the
+    -- unnumbered "The global quest has been won by Name - Nth win.".
+    if gq_line_is_other(wildcards) then return end
     local winner = wildcards.winner
     local you = gmcp("char.base.name")
     if (winner == you) then
-        ColourNote("#FFFFFF", "", "\nA WINNER IS YOU\n")
+        if not _gq_ending then ColourNote("#FFFFFF", "", "\nA WINNER IS YOU\n") end
         gq_won()
-    elseif gqid_joined ~= "-1" then
+    elseif gqid_joined ~= "-1" and _gq_winner_checked ~= gqid_joined then
         -- Someone else won; we're still in our GQ which may go to extended time.
+        -- Both wordings can arrive for one win: check once.
+        _gq_winner_checked = gqid_joined
         EnableTrigger("trg_gqmsg_extended_time", true)
         DoAfterSpecial(0.5, "gq_check_if_extended()", sendto.script)
     end
 end
 
 function gqmsg_extended_time(name, line, wildcards)
-    -- "The global quest will go into extended time for N more minutes." has no gq_id.
+    -- "Global Quest: Global Quest # N will go into extended time for N more
+    -- minutes.", or the unnumbered "The global quest will go into extended time ...".
+    if gq_line_is_other(wildcards) then return end
     if gqid_joined ~= "-1" then
         gqid_extended = gqid_joined
     end
 end
 
 function gq_check_if_extended()
+    _gq_winner_checked = nil
     EnableTrigger("trg_gqmsg_extended_time", false)
     if (gqid_extended ~= gqid_joined) and not _gq_ending then
         gq_end_failed()
@@ -985,6 +1004,7 @@ function xset_noexp_tnl(name, line, wildcards) -- called by alias: "xset noexp" 
             anex_tnl_cutoff = tonumber(set_tnl)
             snd_set_setting("anex_tnl_cutoff", tostring(anex_tnl_cutoff), false)
             InfoNote("\nSearch and Destroy: Auto 'noexp' now set to ", anex_tnl_cutoff, " TNL.\n")
+            anex_ask_cp()
         end
     else
         InfoNote("\nSearch and Destroy: 'noexp' is *manually* OFF.\nType 'noexp' again to turn it back on.")
@@ -1103,6 +1123,11 @@ function anex_mobdeath_xp2() -- called via timer set by function anex_mobdeath_x
 end
 
 function anex_check_tnl_silent() -- used by the window's clickable TNL cutoff changer
+    -- With a cutoff, do not guess: ask the game first. With none, noexp goes off.
+    if (anex_tnl_cutoff or 0) > 0 and not anex_cp_known then
+        anex_ask_cp()
+        return
+    end
     local tnl = tonumber(gmcp("char.status.tnl"))
     if (can_get_new_cp == "yes") then
         if (tnl < anex_tnl_cutoff) then
@@ -1119,6 +1144,33 @@ function anex_check_tnl_silent() -- used by the window's clickable TNL cutoff ch
             anex_set_noexp("off")
         end
     end
+end
+
+-- Every char.status: follow the TNL cutoff. Only for players who set one, and
+-- only once the game has said whether a new campaign can be taken: acting on
+-- the default would send 'config noexp off' unasked.
+function anex_status_update()
+    local lvl = tonumber(gmcp("char.status.level"))
+    if lvl and lvl < 200 and anex_automatic_onoff == "on"
+    and (anex_tnl_cutoff or 0) > 0 and anex_cp_known then
+        anex_check_tnl_silent()
+    end
+end
+
+-- noexp on, auto-noexp set, and nothing known about a new campaign: ask once.
+function anex_ask_cp()
+    if noexp_onoff == "on" and anex_automatic_onoff == "on" and (anex_tnl_cutoff or 0) > 0
+    and not anex_cp_known and not anex_cp_asked then
+        anex_cp_asked = true
+        if type(do_cp_check) == "function" then do_cp_check() end
+    end
+end
+
+-- The game's own noexp setting.
+function anex_read_config()
+    noexp_onoff = (gmcp("config.noexp") == "YES") and "on" or "off"
+    anex_ask_cp()
+    if type(xg_draw_window) == "function" then xg_draw_window() end
 end
 
 function anex_automatic_on() -- Noexp will toggle automatically according to the TNL setting.
@@ -2007,6 +2059,10 @@ function OnPluginClose()
     end
     if type(xg_destroy_window) == "function" then
         xg_destroy_window()
+    end
+    -- Release the mapper revision handle (pathing.lua).
+    if type(pathing_close_map_revision) == "function" then
+        pathing_close_map_revision()
     end
 end
 
@@ -4156,23 +4212,29 @@ end
 _mobdeaths_arid = nil   -- zone key captured at command time
 _mobdeaths_rows = {}    -- accumulated {mob, level} rows
 
+-- The zone key of the room we are standing in, or "" when unknown.
+local function mobdeaths_current_arid()
+    return (current_room and current_room.arid) or gmcp("room.info.zone") or ""
+end
+
 function xmobdeaths_cmd()
-    _mobdeaths_arid = (current_room and current_room.arid) or gmcp("room.info.zone") or ""
+    _mobdeaths_arid = mobdeaths_current_arid()
     if _mobdeaths_arid == "" then
         InfoNote("SnD: xmobdeaths — not in a known area (no GMCP room data).")
         return
     end
     _mobdeaths_rows = {}
-    -- Enable the capture group before sending so output is captured immediately.
-    EnableTrigger("trg_mobdeaths_line", true)
-    EnableTrigger("trg_mobdeaths_end",  true)
+    -- The header trigger arms the row capture; arming it here would also
+    -- catch a mobquests table (same row format) arriving first.
     Send("mobdeaths here")
     InfoNote("SnD: xmobdeaths — capturing output for " .. _mobdeaths_arid .. "...")
 end
 
 function mobdeaths_trigger_start()
-    -- Header line matched.  Reset rows in case this fires from a manual
-    -- 'mobdeaths here' run while the capture group is already active.
+    -- Header line matched, from xmobdeaths or a typed 'mobdeaths here'.  The
+    -- header says "Current Area", so the room we stand in names the area.
+    local arid = mobdeaths_current_arid()
+    if arid ~= "" then _mobdeaths_arid = arid end
     _mobdeaths_rows = {}
     EnableTrigger("trg_mobdeaths_line", true)
     EnableTrigger("trg_mobdeaths_end",  true)
@@ -5649,7 +5711,7 @@ local _snd_subroutines = {
     "xrt_noarg", "xrun_to_alias", "xset_area_delete", "xset_area_edit_difficulty", "xset_area_edit_include",
     "xset_area_edit_lock", "xset_area_edit_longrepop", "xset_area_edit_max", "xset_area_edit_min", "xset_area_edit_name",
     "xset_area_edit_noquest", "xset_area_edit_start", "xset_area_edit_vidblain", "xset_area_list",
-    "xset_area_list_unset", "xset_autonav", "xset_autoreload", "xset_cols",
+    "xset_area_list_unset", "ht_here", "xset_ascii", "xset_autonav", "xset_autoreload", "xset_cols",
     "xset_con_overwrite", "xset_cp_reroll",
     "xset_debug", "xset_express", "xset_gq_dead", "xset_gq_nearest", "xset_kill_check", "xset_gq_refresh", "xset_gqalias", "xset_cpalias", "xset_qw_notes", "xset_window_buttons",  "xset_import_area_vars", "xset_kw",
     "xset_kw_list", "xset_kw_fix", "xset_kw_restore",
@@ -5711,13 +5773,13 @@ end
         <!-- gq messages to only listen for when in a gquest -->
         <trigger match="^You have finished this global quest\.$" script="gq_finished" name="trg_gq_finished_extended" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^The global quest has been won by (?<winner>[A-Z][A-Za-z]+) - \d*(?:1st|2nd|3rd|\dth) win\.$" script="gqmsg_winner" name="trg_gqmsg_winner" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^(?:The global quest|Global Quest: Global [Qq]uest # (?<gq_id>\d{1,5})) has been won by (?<winner>[A-Z][A-Za-z]+) - \d*(?:1st|2nd|3rd|\dth) win\.$" script="gqmsg_winner" name="trg_gqmsg_winner" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^The global quest will go into extended time for \d+ more minutes?\.$" script="gqmsg_extended_time" name="trg_gqmsg_extended_time" group="trg_gqmsg_ext" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^(?:The global quest|Global Quest: Global [Qq]uest # (?<gq_id>\d{1,5})) will go into extended time for \d+ more minutes?\.$" script="gqmsg_extended_time" name="trg_gqmsg_extended_time" group="trg_gqmsg_ext" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^Global Quest: (?:No active players remaining, )?Global [Qq]uest # (?<gq_id>\d{1,5})(?: \(extended\))? is now over\.$" script="gq_ended" name="trg_gqmsg_extended_end" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^Global Quest: (?:No active players remaining[.,] )?Global [Qq]uest # (?<gq_id>\d{1,5})(?: \(extended\))? is now over\.$" script="gq_ended" name="trg_gqmsg_extended_end" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
-        <trigger match="^Global Quest: Global quest # (?<gq_id>\d{1,5}) has been cancelled due to lack of activity\.$" script="gq_ended" name="trg_gqmsg_extended_end2" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^Global Quest: Global quest # (?<gq_id>\d{1,5}) has been cancelled due to lack of (?:activity|participants)\.$" script="gq_ended" name="trg_gqmsg_extended_end2" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <trigger match="^Global Quest: (?<winner>\w+) has completed Global Quest # (?<gq_id>\d{1,5})\.$" script="gqmsg_completed_other" name="trg_gqmsg_completed_other" group="trg_gqmsg" enabled="n" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
@@ -5782,13 +5844,13 @@ end
         <trigger match="^There are too many doors and fences to see who is in this area\.$" script="qw_area_too_complex" name="trg_quick_where_too_complex" group="QuickWhere" enabled="n" regexp="y" sequence="50" keep_evaluating="y" send_to="12"></trigger>
 
         <!-- HUNT TRICK -->
-        <trigger match="^You are (?:almost )?certain that \w.+ is (?:north|south|east|west|up|down) from here\.|You are confident that \w.+ passed through here, heading (?:north|south|east|west|up|down)\.|The trail of \w.+ is confusing, but you're reasonably sure \w.+ headed (?:north|south|east|west|up|down)\.|There are traces of \w.+ having been here. Perhaps they lead (?:north|south|east|west|up|down)\?|You have no idea what you\'re doing\, but maybe \w.+ is (?:north|south|east|west|up|down)\?|You couldn\'t find a path to \w.+ from here\.|\w.+ is here\!$" script="ht_continue" name="trg_hunt_trick_continue_dir" group="HuntTrick" enabled="n" regexp="y" sequence="100"></trigger>
+        <trigger match="^You are (?:almost )?certain that \w.+ is (?:north|south|east|west|up|down) from here\.|You are confident that \w.+ passed through here, heading (?:north|south|east|west|up|down)\.|The trail of \w.+ is confusing, but you're reasonably sure \w.+ headed (?:north|south|east|west|up|down)\.|There are traces of \w.+ having been here. Perhaps they lead (?:north|south|east|west|up|down)\?|You have no idea what you\'re doing\, but maybe \w.+ is (?:north|south|east|west|up|down)\?|You couldn\'t find a path to \w.+ from here\.$" script="ht_continue" name="trg_hunt_trick_continue_dir" group="HuntTrick" enabled="n" regexp="y" sequence="100"></trigger>
 
         <trigger match="^You are (?:almost )?certain that \w.+ is through .+\.|You are confident that \w.+ passed through here, heading through .+\.|The trail of \w.+ is confusing, but you're reasonably sure \w.+ headed through .+\.|There are traces of \w.+ having been here\. Perhaps they lead through \w.+\?|You have no idea which way \w.+ went\.$" script="ht_continue" name="trg_hunt_trick_continue_portal" group="HuntTrick" enabled="n" regexp="y" sequence="100"></trigger>
 
         <trigger match="^You seem unable to hunt that target for some reason\.$" script="ht_complete" name="trg_hunt_trick_complete" group="HuntTrick" enabled="n" regexp="y" sequence="100"></trigger>
 
-        <trigger match="^\w.+ is here\!$" name="trg_hunt_trick_continue_2" group="HuntTrick" script="ht_continue" enabled="n" regexp="y" sequence="100"></trigger>
+        <trigger match="^\w.+ is here\!$" name="trg_hunt_trick_continue_2" group="HuntTrick" script="ht_here" enabled="n" regexp="y" sequence="100"></trigger>
 
         <trigger match="^No one in this area by the name '\w.+'\.$" name="trg_hunt_trick_fail" group="HuntTrick" script="ht_fail" enabled="n" regexp="y" sequence="100" keep_evaluating="y"></trigger>
 
@@ -6025,7 +6087,7 @@ end
         <alias match="^execsql (?<sql>.+)$" script="ExecSql" enabled="y" regexp="y" sequence="1" ignore_case="y" send_to="12"></alias>
 
         <!-- xmapper  -->
-        <alias match="^(?:xmap|xmapper) move (?<roomid>\d+|-1)(?: (?<speed>run|walk))?$" script="xmapper_move" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^(?:xmap|xmapper)(?: move)? (?<roomid>\d+|-1)(?: (?<speed>run|walk))?$" script="xmapper_move" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xm(?:\ {(?<mob>[^\}]+)\})? (?<loc>.+)$" script="map_area" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
@@ -6093,6 +6155,7 @@ end
 
 	<alias match="^xset express ?(?<state>on|off)? ?(?<min_kill>\d+)?$" script="xset_express" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12" > </alias>
 
+        <alias match="^xset ascii ?(?<state>on|off)?$" script="xset_ascii" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset autoreload ?(?<state>on|off)?$" script="xset_autoreload" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset autonav ?(?<state>on|off)?$" script="xset_autonav" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 

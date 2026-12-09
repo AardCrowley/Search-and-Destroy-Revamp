@@ -818,6 +818,38 @@ end
 
 -- A room destination in 'max' characters. The room name is what gets cut: the
 -- area is what says where you are going.
+-- Cut text to a width in pixels. A count of characters worked out from the
+-- width of a "W" gives a font with narrow letters less than half its column,
+-- so the text is measured as it will actually be drawn.
+function fit_text(win, font, text, avail_px)
+    text = tostring(text)
+    if WindowTextWidth(win, font, text) <= avail_px then return text end
+    local lo, hi = 0, #text            -- longest prefix that still fits with "..."
+    while lo < hi do
+        local mid = math.floor((lo + hi + 1) / 2)
+        if WindowTextWidth(win, font, text:sub(1, mid) .. "...") <= avail_px then
+            lo = mid
+        else
+            hi = mid - 1
+        end
+    end
+    return text:sub(1, lo) .. "..."
+end
+
+-- A room name cut to the width given, keeping " (area)" after it so the area
+-- is never the part that is lost.
+function xg_room_dest_px(win, font, room, area, avail_px)
+    local tail   = " (" .. tostring(area) .. ")"
+    local tail_w = WindowTextWidth(win, font, tail)
+    local whole  = tostring(room) .. tail
+    if WindowTextWidth(win, font, whole) <= avail_px then return whole end
+    -- No space even for that: cut the whole thing to fit.
+    if avail_px - tail_w < WindowTextWidth(win, font, "WWW...") then
+        return fit_text(win, font, whole, avail_px)
+    end
+    return fit_text(win, font, tostring(room), avail_px - tail_w) .. tail
+end
+
 function xg_room_dest(room, area, max)
     local tail = " (" .. tostring(area) .. ")"
     -- No space even for that: cut the whole thing to fit.
@@ -1049,7 +1081,6 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
     local is_dead       = entry.is_dead == "yes"
     local player_killed = entry.player_killed == true
     local qty           = tonumber(entry.qty) or 1
-    local char_w        = math.max(1, WindowTextWidth(win, FONT_ID, "W"))
 
     -- Computed here rather than beside the destination column, which is where
     -- it used to be: the mob column is drawn first, so an asterisk decided
@@ -1090,8 +1121,7 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
     local qty_sfx    = qty_suffix(entry, qty, player_killed)
     local sfx_w      = WindowTextWidth(win, FONT_ID, qty_sfx)
     local mob_avail  = c.after_mob - cx - sfx_w - 4
-    local mob_max_ch = math.max(4, math.floor(mob_avail / char_w))
-    local mob_str    = ellipsify(entry.mob or "?", mob_max_ch)
+    local mob_str    = fit_text(win, FONT_ID, entry.mob or "?", math.max(0, mob_avail))
 
     local mob_x0 = cx
     cx = cx + WindowText(win, FONT_ID, mob_str, cx, ty, 0, 0, clr, false)
@@ -1112,15 +1142,15 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
     -- inferred from a scan or hunt that quietly finds nothing.
     if c.kw then
         local kw_avail  = c.dest - c.kw - 4
-        local kw_max_ch = math.max(3, math.floor(kw_avail / char_w))
+        kw_avail = math.max(0, kw_avail)
         local kw_str    = entry.kw
         if type(kw_str) ~= "string" or kw_str == "" then
             -- Distinct from a keyword that is merely odd: there is none, and
             -- commands needing one will refuse rather than misfire.
-            WindowText(win, FONT_ID, ellipsify("(none)", kw_max_ch),
+            WindowText(win, FONT_ID, fit_text(win, FONT_ID, "(none)", kw_avail),
                        c.kw, ty, 0, 0, P.bad, false)
         else
-            WindowText(win, FONT_ID, ellipsify(kw_str, kw_max_ch),
+            WindowText(win, FONT_ID, fit_text(win, FONT_ID, kw_str, kw_avail),
                        c.kw, ty, 0, 0, rgb(185, 165, 225), false)
         end
     end
@@ -1161,10 +1191,10 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
         ax = ax + WindowTextWidth(win, FONT_ID, alt_label .. " ")
     end
     local dest_avail  = rx - ax - 4
-    local dest_max_ch = math.max(4, math.floor(dest_avail / char_w))
+    dest_avail = math.max(0, dest_avail)
     local dest_shown = room_row
-        and xg_room_dest(entry.roomName or "?", entry.arid or "?", dest_max_ch)
-        or ellipsify(dest_str, dest_max_ch)
+        and xg_room_dest_px(win, FONT_ID, entry.roomName or "?", entry.arid or "?", dest_avail)
+        or fit_text(win, FONT_ID, dest_str, dest_avail)
     ax = ax + WindowText(win, FONT_ID, dest_shown,
                          ax, ty, 0, 0, dest_clr, false)
 
@@ -1214,12 +1244,11 @@ local function draw_alt_row(entry, k, alt, index, row_x, row_y, row_h, row_right
     local ty = row_y + ROW_PAD
     local ec = P.muted
     WindowRectOp(win, 2, row_x + EDGE_W + 6, row_y + 1, row_x + EDGE_W + 8, row_y + row_h - 1, ec)
-    local char_w = math.max(1, WindowTextWidth(win, FONT_ID, "W"))
     local text = string.format("%s  %s  - %s", tostring(alt.arid or "?"),
                                tostring(alt.roomName or ""), tostring(alt.ev_text or ""))
     local avail = c.rx - c.mob - 14
     WindowText(win, FONT_ID, "-> ", c.mob, ty, 0, 0, P.muted, false)
-    WindowText(win, FONT_ID, ellipsify(text, math.max(8, math.floor(avail / char_w))),
+    WindowText(win, FONT_ID, fit_text(win, FONT_ID, text, math.max(0, avail)),
                c.mob + WindowTextWidth(win, FONT_ID, "-> "), ty, 0, 0, P.idle, false)
     local hs = "snd_alt_" .. index .. "_" .. k
     table.insert(_row_hotspot_ids, hs)

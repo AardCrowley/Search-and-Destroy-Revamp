@@ -1,3 +1,89 @@
+# v6.1.0
+
+## Bug Fixes
+
+- **Fixed: maze guidance ignored custom exits.** Where a custom exit in your
+  mapper (such as `camp`) is on the way, the guide now tells you to use it and
+  sends it for you, then carries on to the target. It is checked before the
+  room's normal directions.
+- **Fixed: a daily blessing quest reset left the quest tab saying you were
+  still waiting.** It now says you may quest again.
+- **Fixed: maze exit counts were never saved**, so you never saw "2 of 4
+  exits linked" and `mstep` could not tell when a room was finished. `xset maze
+  forget` now drops the counts too.
+- **Fixed: `nx` typed just as a walk started sent the same walk again.** It is
+  now ignored for a few seconds; `go` always sends.
+
+Fixes contributed in GitHub #25:
+
+- Gquests won by someone else, or canceled for too few players, are now
+  noticed.
+- A room campaign is no longer read as an area campaign because one target
+  shows an area name.
+- Room targets no longer point into noquest areas, and gquest targets across
+  the whole level range are listed.
+- Routes see map changes made since S&D loaded.
+- `mobdeaths here` typed by hand is stored, and new runs add to the levels
+  already known.
+- `cp check` and `gq check` no longer show stray "You entered:" lines.
+- noexp is read from the game after a load. Automatic noexp only acts when you
+  have set a TNL cutoff.
+- Mob names saved by S&D 5 with scan flags are cleaned once. Nothing is
+  deleted.
+- Rook Order leaders in Avian Kingdom are given their own names as keywords.
+- A callback that is not a function, passed to `execute_in_area`,
+  `execute_in_room` or `set_xcp_arrival_action`, is reported once instead of
+  silently doing nothing.
+- A quick-kill command ending in `notarg` passes `Execute` only the command.
+- The hunt trick, the stone giants and the keyword changes are under "Hunting
+  and keywords" below.
+## Notes
+
+- A custom exit has to be saved in your mapper for the guide to see it.
+- A custom exit that only leads a longer way round is not used.
+- It is sent only while you are standing and out of combat, and once per room;
+  after that, `mstep` or the command itself.
+- A custom exit with a `wait()` in it is not sent; S&D tells you the
+  `mapper goto` that runs it.
+- The other kind of quest reset leaves about a minute; that still counts down.
+  After any reset S&D asks the game how long is left.
+
+## Hunting and keywords
+
+- **Fixed: the hunt trick said "Hunt trick failed" when your target was in your
+  own room.** `hunt` answers "<mob> is here!" for every mob of that name in
+  the room, so a target standing among namesakes looked like all the others.
+  When the trick has run out of same-named mobs elsewhere, it now says the
+  target is very likely in this room, one of the N here. It is not certain, but
+  it is by far the likeliest. (From GitHub #25.)
+- **Fixed: the Mountains of Desolation stone giants shared one keyword.** Every
+  "a Stone giant <name>" was guessed as `stone <name>`, so targeting one found
+  whichever giant came first. They are now `giant girl`, `giant chef` and so
+  on. (From GitHub #25.)
+- **Changed: guessed keywords stop at a hyphen or apostrophe.** A con line
+  shows the name (`A Hairy Half-Griffon`), not the keywords, and each area's
+  builder wrote them their own way: `half-griffon`, `half griffon` or
+  `halfgriffon`. Keywords match by prefix, so `half` finds all three. A name
+  like `Dra'ork` gives `dra`. A one-letter first part (`t-rex`) keeps the whole
+  word. Keywords you set yourself are never touched. (From GitHub #25.)
+- **`xset kw fix` is retired.** It rewrote stored keywords into the whole
+  hyphenated word, which stops working for mobs whose builder left the hyphen
+  out, and it no longer runs on load. Keywords it already rewrote are left as
+  they are; a keyword that does not work is set with `xset kw`.
+
+## Window and commands
+
+- **Fixed: names were cut far too short in a font that is not fixed-width**
+  (GitHub #20). Mob names, keywords, destinations and the other areas of a
+  target were cut to a number of characters worked out from the width of a
+  "W", which in such a font left more than half the column empty. They are now
+  cut to the width they actually take.
+- **`xmap <roomID> [walk|run]` works without `move`** (GitHub #19). The old
+  `xmap move <roomID>` still works.
+- **New: `xset ascii on`** (GitHub #18). If your font lacks the lines, long
+  dashes and arrows S&D uses in help, the changelog and messages, and shows
+  boxes instead, this prints plain `-`, `=` and `->`. Off by default.
+
 # v6.0.9.2
 
 ## Bug Fixes

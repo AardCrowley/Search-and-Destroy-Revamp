@@ -37,8 +37,14 @@ local GMKW_OMIT = {
 
 local GMKW_AREA_FILTERS = {
     ["adaldar"]   = {{f = "^.*(el)vish (%a*%s?%a+)$",             g = "%1 %2"}},
+    -- "Cawl of the Rook Order": the leader's name, not "rook order", which
+    -- matches every "a rook of the Order" first.
+    ["avian"]     = {{f = "^(%a+) rook order$",                   g = "%1"}},
     ["bonds"]     = {{f = "^(.*[bgry]%a+) dragon$",               g = "%1"}},
     ["citadel"]   = {{f = "^([bgjlmsv]%a+) ([ap]r%a+[el]) .+$",  g = "%1 %2"}},
+    -- Every "a Stone giant <x>" would otherwise be "stone <x>", which finds
+    -- whichever giant comes first.
+    ["desolation"] = {{f = "^stone giant (.+)$",                  g = "giant %1"}},
     ["elemental"] = {
         {f = "^(%a+)%'(%a+) (%a+)$",          g = "%1'%2 %3"},
         {f = "^wandering (%a+)%'(%a+) (%a+)$", g = "%1'%2 %3"},
@@ -152,16 +158,17 @@ end
 --
 -- Algorithm:
 --   a. Detect proper nouns before lowercasing (mid-name capitals = proper).
---   b. Clean tokens: lowercase, strip trailing punctuation and possessives.
---      Hyphens and mid-word apostrophes are kept -- Aardwolf treats both as
---      literal, significant characters in a keyword, the same as any letter.
+--   b. Clean tokens: lowercase, strip trailing punctuation and possessives,
+--      and keep only the part of a word before its first hyphen or apostrophe
+--      (see the comment at that step).
 --   c. Remove stop-words (prepositions, articles, conjunctions).
 --   d. Apply area filter if present.
 --   e. Re-tokenise the filtered string (area filter may have changed the word set).
 --   f. For 1-2 remaining words: use all of them.
 --      For 3+ remaining words: the last, plus the best of the others (proper
 --      nouns first, then by length).
---   g. Truncate each chosen word to at most 7 characters, unless hyphenated.
+--   g. Truncate each chosen word to at most 7 characters, unless hyphenated
+--      (only a word whose first part is one letter, such as 't-rex', still is).
 --
 -- This is deterministic: the same input always produces the same output.
 -- The DB exception system handles mobs where the algorithm produces wrong results.
@@ -198,11 +205,19 @@ function gmkw_algorithm(s, zone, old_hyphens)
         w = string.gsub(w, "[,%.!%?;:%%]+$",   "")  -- trailing punctuation
         w = string.gsub(w, "^[%(%)%[%]\"\']+", "")  -- leading brackets/quotes
         w = string.gsub(w, "'s$",              "")  -- possessives
-        if old_hyphens then w = string.gsub(w, "%-", " ") end
-        -- Hyphens are kept intact: Aardwolf treats them as significant
-        -- characters in keywords (e.g. "yama-uba", "will-o-wisp") the same
-        -- way it treats apostrophes, so splitting on '-' can produce a
-        -- keyword the game won't match ("yama uba" instead of "yama-uba").
+        if old_hyphens then
+            w = string.gsub(w, "%-", " ")
+        else
+            -- Keep only the part before a hyphen or apostrophe. The area's
+            -- builder sets each mob's keywords, and builders write the same
+            -- name differently: "half-griffon", "half griffon" or
+            -- "halfgriffon" -- the con line shows the name, not the keywords.
+            -- Keywords match by prefix, so "half" matches all three, and
+            -- "dra" finds both "dra'ork" and "draork". A one-letter part
+            -- ("t-rex") keeps the whole word.
+            local head = w:match("^([^%-']+)[%-']")
+            if head and #head >= 2 then w = head end
+        end
         if #w > 0 then
             tokens[#tokens + 1] = {word = w, proper = is_proper[i]}
         end
@@ -330,8 +345,10 @@ end
 -- punctuation was never going to survive the word-selection either way, so
 -- there is nothing to prefer over what is already stored).
 --
--- Runs once, from init_plugin_after_load() in db.lua, gated by the
--- 'kw_hyphen_fix_applied' setting. 'xset kw fix' below re-runs it on demand.
+-- Retired: nothing calls it. A keyword with the hyphen ('half-griffon') matches
+-- only mobs whose builder keyworded them that way; one without it ('half
+-- griffon') only mobs whose builder did not. Neither is right for every mob,
+-- so a stored keyword, which may be the one that works, is no longer rewritten.
 
 local function _has_hyphen_or_apostrophe(s)
     return type(s) == "string" and s:find("[%-']") ~= nil
@@ -377,29 +394,12 @@ function fix_hyphenated_keywords()
     return changed, examined
 end
 
--- Alias handler: 'xset kw fix'
---
--- The startup pass runs once and stays quiet about mobs nobody has met yet.
--- This is the same repair, run on demand, so a keyword picked up later --
--- imported, or set by hand before this fix existed -- does not have to wait
--- for a fresh install to be looked at.
+-- Alias handler: 'xset kw fix', retired with the repair above. The alias stays
+-- so the command explains itself instead of reaching the game.
 function xset_kw_fix()
-    local changed, examined = fix_hyphenated_keywords()
-    if examined == 0 then
-        InfoNote("SnD: no stored keywords have a hyphen or apostrophe in the mob name.")
-        return
-    end
-    if #changed == 0 then
-        InfoNote(string.format(
-            "SnD: checked %d keyword(s) with a hyphen or apostrophe in the name -- " ..
-            "none needed fixing.", examined))
-        return
-    end
-    InfoNote(string.format("SnD: fixed %d of %d keyword(s):", #changed, examined))
-    for _, c in ipairs(changed) do
-        InfoNote(string.format("SnD:   %s (%s): '%s' -> '%s'",
-            c.mob, c.zone, c.from, c.to))
-    end
+    InfoNote("SnD: 'xset kw fix' is retired: whether a keyword needs the hyphen depends on how " ..
+             "the area's builder keyworded each mob, so stored keywords are left as they are. " ..
+             "Use 'xset kw <keyword>' on a target whose keyword does not work.")
 end
 
 -- ─── PUBLIC API ───────────────────────────────────────────────────────────────

@@ -12,6 +12,8 @@ the commands you know still work; almost everything behind them is new. See
 
 ## Contents
 
+**Broken after updating to 6.0.7?** [Here is how to fix it](#fixing-a-broken-607-install).
+
 - [What is Search & Destroy?](#what-is-search--destroy)
 - [Screenshots](#screenshots)
 - [Background](#background)
@@ -22,9 +24,11 @@ the commands you know still work; almost everything behind them is new. See
   - [Teaching it about the world](#teaching-it-about-the-world)
   - [Settings and housekeeping](#settings-and-housekeeping)
 - [What's new in v6](#whats-new-in-v6)
+  - [New in 6.1](#new-in-61)
   - [New in 6.0.9](#new-in-609)
 - [Updating](#updating)
 - [Credits](#credits)
+- [Fixing a broken 6.0.7 install](#fixing-a-broken-607-install)
 
 ---
 
@@ -45,6 +49,8 @@ lets you nominate one per area and remembers it.
 In short, it speeds up your quests, campaigns, and global quests. It is
 **not** a bot, whatever anyone tells you. It sends nothing you could not type
 yourself, and it never acts without you asking.
+
+[Back to contents](#contents)
 
 ---
 
@@ -152,6 +158,8 @@ goes there.
 
 </details>
 
+[Back to contents](#contents)
+
 ---
 
 ## Background
@@ -176,6 +184,8 @@ that Search & Destroy remained a legal script to use, it was asked that I take
 up the maintenance on it. So, here we are today, with further improvements to
 be made in the future.
 
+[Back to contents](#contents)
+
 ---
 
 ## Requirements
@@ -184,6 +194,8 @@ be made in the future.
   (`aardwolf_colors.lua`, `async`, `movewindow`, the theme system, and the
   GMCP mapper plugin all come from it). S&D reads the mapper's database to
   plan routes.
+
+[Back to contents](#contents)
 
 ---
 
@@ -219,6 +231,8 @@ finds modules there.
 
 Your data lives in `SnDdb.db`, alongside the mapper's own database. The mapper
 database is only ever read, never written.
+
+[Back to contents](#contents)
 
 ---
 
@@ -288,6 +302,8 @@ persistent.
 | `snd changelog` | See what changed since your version, or the full history |
 | `snd update` | Update to the latest version |
 
+[Back to contents](#contents)
+
 ---
 
 ## What's new in v6
@@ -320,6 +336,21 @@ The changes users notice most:
 For the full list — every feature, every fix — run `snd changelog` in-game or
 read [changelog.md](changelog.md).
 
+### New in 6.1
+
+* **Maze guidance uses custom exits.** If a custom exit in your mapper (such as
+  `camp`) is on the way to your target, S&D sends it for you and carries on.
+* **The hunt trick finds a target in your own room.** It now says the target is
+  very likely in the room instead of "Hunt trick failed".
+* **Better keyword guesses.** Names with a hyphen or apostrophe use the part
+  before it, which matches however the builder wrote them, and the Mountains of
+  Desolation stone giants no longer share one keyword. `xset kw fix` is retired.
+* **Names fit the column in any font**, not just fixed-width ones.
+* **`xset ascii on`** prints plain text if your font shows boxes for the lines
+  and dashes in help. **`xmap <roomID>`** works without `move`.
+* **Quest ready after a daily blessing reset**, gquests won by someone else are
+  noticed, and many smaller fixes from the community. See the changelog.
+
 ### New in 6.0.9
 
 * **A better scan window** (`xset scanwin on`): grouped by direction, like
@@ -328,6 +359,8 @@ read [changelog.md](changelog.md).
   last name on a plain `scan`.
 * **Updates keep your own code changes** (from the update after this one).
 * **Global quest statistics** are recorded correctly.
+
+[Back to contents](#contents)
 
 ---
 
@@ -341,6 +374,8 @@ you were running. `snd changelog` does the same on demand, `snd changelog all`
 shows the complete history, and `snd changelog since <version>` shows a
 specific range.
 
+[Back to contents](#contents)
+
 ---
 
 ## Credits
@@ -352,3 +387,20 @@ own versions along the way.
 Sound effects obtained from [zapsplat](https://www.zapsplat.com).
 
 Maintained by **Crowley**.
+
+[Back to contents](#contents)
+
+---
+
+## Fixing a broken 6.0.7 install
+
+Some people found S&D broken after updating to 6.0.7, and it could not repair itself. If that is you, a clean reinstall fixes it, and **your data is safe as long as you leave `SnDdb.db` alone**:
+
+1. In MUSHclient, close any world that has S&D loaded, or close MUSHclient.
+2. Delete S&D's own files from your `plugins` folder: `Search_and_Destroy.xml`, and the `snd_modules` and `sounds` folders beside it. **Do not delete `SnDdb.db`** (your marks, keywords, history and settings live there, alongside the mapper's own database).
+3. Download the latest archive from the **Releases** page, not *Code -> Download ZIP*, and extract it into the `plugins` folder as described under [Installing](#installing).
+4. Start MUSHclient and choose **File -> Plugins -> Add**, then select `Search_and_Destroy.xml`.
+
+From there `snd update` works as normal. If anything is still wrong, open an issue and say what S&D prints when it loads.
+
+[Back to contents](#contents)

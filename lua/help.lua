@@ -10,6 +10,11 @@
 
 -- ─── DISPLAY CONSTANTS ───────────────────────────────────────────────────────
 
+-- Output goes through snd_text, so 'xset ascii on' reaches every line.
+local _env = getfenv(1)
+local function ColourNote(fg, bg, text) return _env.ColourNote(fg, bg, _env.snd_text(text)) end
+local function ColourTell(fg, bg, text) return _env.ColourTell(fg, bg, _env.snd_text(text)) end
+
 local COL          = 76     -- content column width (fits 80-col terminal)
 
 -- Color palette (hex strings for ColourTell / ColourNote)
@@ -410,7 +415,7 @@ local TOPICS = {
         key      = "xmap",
         aliases  = { "xmapper", "xmapper move", "xmapper rlh", "xmap rlh" },
         category = "Navigation",
-        syntax   = { "xmap move <roomID> <walk|run>" },
+        syntax   = { "xmap [move] <roomID> [walk|run]" },
         summary  = "Move directly between rooms by room ID.",
         sections = {
             {
@@ -954,7 +959,7 @@ local TOPICS = {
             "xset kw <keyword>   (set keyword while on target)",
             "xset kw             (interactive keyword dialog)",
             "xset kw list [<area>]  (show the keywords you have stored)",
-            "xset kw fix         (re-check stored keywords for a lost - or ')",
+            "xset kw fix         (retired)",
             "xset kw restore     (put back missing built-in keywords; yours are kept)",
         },
         summary  = "Override a mob's target keyword when the default does not work.",
@@ -972,7 +977,7 @@ local TOPICS = {
             },
             {
                 heading = "fix",
-                text    = "Mob names with a hyphen or apostrophe ('half-griffon', 'y'atora') keep that character in the keyword -- Aardwolf treats it as literal, so dropping it produces a keyword the game will not match. Versions before this one sometimes dropped it anyway. This check runs once automatically after installing this version and corrects any it finds; 'xset kw fix' repeats the check by hand for anything stored since.",
+                text    = "Retired. Whether a keyword needs a hyphen or apostrophe depends on how the area's builder keyworded each mob ('half-griffon' or 'half griffon'), so S&D no longer rewrites stored keywords; for a guessed keyword it uses the part of the word before the hyphen or apostrophe, which matches every spelling. If a keyword does not work, set one with 'xset kw <keyword>' while the mob is your target.",
             },
             {
                 heading = "Who a keyword applies to",
@@ -1081,7 +1086,7 @@ local TOPICS = {
             },
             {
                 heading = "Guidance",
-                text    = "When S&D is about to walk somewhere the mapper has no path to, and what it has learned shows a way through a maze, it runs you to the maze and then tells you the next room at each step: 'go e' when the direction is known since the last repop, otherwise the directions not yet ruled out.  A wrong turn is not a problem: it works out the way again from where you are.  Once you are out the other side it carries on to the target.",
+                text    = "When S&D is about to walk somewhere the mapper has no path to, and what it has learned shows a way through a maze, it runs you to the maze and then tells you the next room at each step: 'go e' when the direction is known since the last repop, otherwise the directions not yet ruled out.  A custom exit in your mapper that continues the way comes first, and S&D sends that one for you (once per room, only while you are standing and out of combat).  A wrong turn is not a problem: it works out the way again from where you are.  Once you are out the other side it carries on to the target.",
             },
             {
                 heading = "Sharing",
@@ -1089,7 +1094,7 @@ local TOPICS = {
             },
             {
                 heading = "mstep",
-                text    = "Moves you exactly one room each time you use it: the known direction, or one not yet tried.  S&D never walks a maze by itself.  Click [mstep] under the guidance, or give mstep a macro key in MUSHclient.  With no guidance running, mstep explores the maze you are in, trying exits not yet tried.  S&D keeps how many exits each maze room has; when a room leads to that many different rooms, all its exits are linked, and mstep walks on through it to the nearest room that still has exits to learn.  If a move along a known direction lands in a different room than it did before, S&D takes it that the area repopped: it forgets every direction (the connections between rooms stay) and says so.  Each move says which two rooms it linked and how many of the room's exits are linked so far.  When every room it can reach is fully linked, S&D says so as soon as the move that links the last exit arrives (once per repop), and mstep then stays put until the area repops.",
+                text    = "Moves you exactly one room each time you use it: the known direction, or one not yet tried.  S&D does not walk a maze by itself, apart from sending a custom exit during guidance.  Click [mstep] under the guidance, or give mstep a macro key in MUSHclient.  With no guidance running, mstep explores the maze you are in, trying exits not yet tried.  S&D keeps how many exits each maze room has; when a room leads to that many different rooms, all its exits are linked, and mstep walks on through it to the nearest room that still has exits to learn.  If a move along a known direction lands in a different room than it did before, S&D takes it that the area repopped: it forgets every direction (the connections between rooms stay) and says so.  Each move says which two rooms it linked and how many of the room's exits are linked so far.  When every room it can reach is fully linked, S&D says so as soon as the move that links the last exit arrives (once per repop), and mstep then stays put until the area repops.",
             },
         },
         see_also = { "xset maze", "xset rlink" },
@@ -1384,6 +1389,23 @@ local TOPICS = {
             },
         },
         see_also = { "snd reload", "snd version", "snd changelog", "snd check_update" },
+    },
+
+    {
+        key      = "xset ascii",
+        aliases  = { "ascii" },
+        category = "System",
+        syntax   = {
+            "xset ascii            (show the current setting)",
+            "xset ascii on|off     (turn it on or off)",
+        },
+        summary  = "Plain ASCII instead of rules, long dashes and arrows.",
+        sections = {
+            {
+                text    = "Help, the changelog and some messages draw lines and dashes with characters that not every font has. If yours shows boxes or question marks in their place, turn this on and S&D prints plain ASCII instead: - and = for rules, - for dashes, -> for arrows. It is off by default.",
+            },
+        },
+        see_also = { "xset autoreload", "snd changelog" },
     },
 
     {

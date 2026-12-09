@@ -16,6 +16,11 @@
 
 local COL = 76      -- content width, matching the help system
 
+-- Output goes through snd_text, so 'xset ascii on' reaches every line.
+local _env = getfenv(1)
+local function ColourNote(fg, bg, text) return _env.ColourNote(fg, bg, _env.snd_text(text)) end
+local function ColourTell(fg, bg, text) return _env.ColourTell(fg, bg, _env.snd_text(text)) end
+
 -- The running version, as a string.
 --
 -- snd_version() lives in the plugin preamble and is the authority: MUSHclient

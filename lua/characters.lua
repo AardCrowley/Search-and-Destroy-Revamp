@@ -116,7 +116,11 @@ local function reload_character_state()
     today_cp_total, today_cp_superhero = nil, nil
     if type(history_reset_state) == "function" then history_reset_state() end
     if type(history_init_timing) == "function" then history_init_timing() end
+    -- The other character's noexp and campaign eligibility.
+    anex_cp_known, anex_cp_asked = false, false
+    can_get_new_cp, noexp_onoff = "no", "off"
     if type(init_xml_settings) == "function" then init_xml_settings() end
+    if type(send_gmcp_packet) == "function" then pcall(send_gmcp_packet, "config noexp") end
     if type(xg_draw_window) == "function" then xg_draw_window() end
 end
 

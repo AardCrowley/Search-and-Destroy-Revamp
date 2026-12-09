@@ -839,6 +839,37 @@ end
 
 -- ─── PLUGIN INIT ──────────────────────────────────────────────────────────────
 
+-- S&D 5 stored some sightings with scan flags in the mob name ("(f)(r) a
+-- horsefly"), so they never match a target. Strip them. Nothing is deleted:
+-- rows for other players, and rows whose plain name is already stored for the
+-- room, are left as they are. Returns how many names were cleaned.
+function clean_flagged_sightings()
+    local cleaned = 0
+    local db = db_open()
+    local ok, err = pcall(execute_in_transaction, db, function(d)
+        local flagged = {}
+        for row in d:nrows(
+            "SELECT id, mob FROM mob_sightings WHERE mob GLOB '(*' OR mob GLOB '[[]*'"
+        ) do
+            flagged[#flagged + 1] = row
+        end
+        for _, row in ipairs(flagged) do
+            local mob = strip_mob_flags(row.mob)
+            local flags = row.mob:sub(1, #row.mob - #mob):lower()
+            local player = flags:find("(p)", 1, true) or flags:find("(player)", 1, true)
+                or flags:find("(opk)", 1, true) or flags:find("(linkdead)", 1, true)
+            if not player and mob ~= row.mob then
+                dbcheck(d, d:exec("UPDATE OR IGNORE mob_sightings SET mob=" .. fixsql(mob) ..
+                    " WHERE id=" .. row.id), "strip sighting flags")
+                cleaned = cleaned + d:changes()
+            end
+        end
+    end)
+    db_close(db)
+    if not ok then error(err, 0) end
+    return cleaned
+end
+
 -- Called by the bootstrap loader after all modules have been dofile()'d.
 -- This is the real plugin initialization sequence.
 function init_plugin_after_load()
@@ -851,31 +882,26 @@ function init_plugin_after_load()
         return
     end
 
-    -- 1b. One-time repair of keywords fossilised by the pre-9472d6e bug that
-    --     dropped hyphens and apostrophes from mob names ('half-griffon' ->
-    --     'griffon'). Gated so it only ever does its scan once per install;
-    --     'xset kw fix' repeats it on demand. fix_hyphenated_keywords() is
-    --     defined in keywords.lua.
-    if type(snd_get_setting) == "function"
-    and snd_get_setting("kw_hyphen_fix_applied", "") == ""
-    and type(fix_hyphenated_keywords) == "function" then
-        local ok, changed = pcall(fix_hyphenated_keywords)
-        if ok then
-            if #changed > 0 then
-                InfoNote(string.format(
-                    "SnD: corrected %d stored keyword(s) that had lost a " ..
-                    "hyphen or apostrophe from the mob's name. Run 'xset kw " ..
-                    "list' to see them.", #changed))
-            end
-            snd_set_setting("kw_hyphen_fix_applied", "1", true)
-        else
-            ErrorNote("SnD: keyword repair pass failed: " .. tostring(changed))
-        end
-    end
+    -- 1b. The one-time keyword repair (fix_hyphenated_keywords) is retired: it
+    --     rewrote stored keywords into the whole hyphenated word, which matches
+    --     only mobs whose builder keyworded them with the hyphen.
 
     -- 2. Resolve character identity now that the characters table exists.
     --    init_current_character() is defined in characters.lua.
     init_current_character()
+
+    -- Once per install: names S&D 5 saved with scan flags in them.
+    if snd_get_setting("sightings_flag_cleanup_applied", "") == "" then
+        local ok, cleaned = pcall(clean_flagged_sightings)
+        if ok then
+            if cleaned > 0 then
+                InfoNote("SnD: removed scan flags from ", cleaned, " old mob sighting name(s).")
+            end
+            snd_set_setting("sightings_flag_cleanup_applied", "1", true)
+        else
+            ErrorNote("SnD: sighting cleanup failed: " .. tostring(cleaned))
+        end
+    end
 
     -- 3. Fetch area data if the areas table is empty (fresh install).
     --    fetch_areas_if_empty() is defined in areas.lua (async; returns immediately).

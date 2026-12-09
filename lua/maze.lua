@@ -59,14 +59,14 @@ local TABLE_SQL = "CREATE TABLE IF NOT EXISTS maze_links (" ..
 
 -- How many exits each maze room has. A room whose exits all lead somewhere
 -- known (as many distinct links as exits) has nothing left to learn.
-local ROOMS_SQL = "CREATE TABLE IF NOT EXISTS maze_rooms (" ..
+local ROOMS_SQL = "CREATE TABLE IF NOT EXISTS maze_room_exits (" ..
     "uid INTEGER PRIMARY KEY, area TEXT NOT NULL, exits INTEGER NOT NULL)"
 
 local function with_links_db(what, fn)
     local db = db_open()
     local ok, err = pcall(function()
         dbcheck(db, db:exec(TABLE_SQL), "maze_links: create")
-        dbcheck(db, db:exec(ROOMS_SQL), "maze_rooms: create")
+        dbcheck(db, db:exec(ROOMS_SQL), "maze_room_exits: create")
         fn(db)
     end)
     db_close(db)
@@ -95,7 +95,7 @@ local function area_exit_counts(area)
     if _exitn[area] then return _exitn[area] end
     local out = {}
     local ok = with_links_db("read exits", function(db)
-        for r in db:nrows("SELECT uid, exits FROM maze_rooms WHERE area = " .. fixsql(area)) do
+        for r in db:nrows("SELECT uid, exits FROM maze_room_exits WHERE area = " .. fixsql(area)) do
             out[tonumber(r.uid)] = tonumber(r.exits)
         end
     end)
@@ -110,8 +110,8 @@ local function record_exits(area, uid, n)
     if known[uid] == n then return end
     if with_links_db("save exits", function(db)
         dbcheck(db, db:exec(string.format(
-            "INSERT OR REPLACE INTO maze_rooms (uid, area, exits) VALUES (%d, %s, %d)",
-            uid, fixsql(area), n)), "maze_rooms: save")
+            "INSERT OR REPLACE INTO maze_room_exits (uid, area, exits) VALUES (%d, %s, %d)",
+            uid, fixsql(area), n)), "maze_room_exits: save")
     end) then
         known[uid] = n
     end
@@ -285,6 +285,7 @@ function maze_on_state(state)
     if _pending and not _pending.poisoned and tostring(state) ~= "3" then
         _pending = { poisoned = true, at = maze_now() }   -- a fight or stun can move you by itself
     end
+    if tostring(state) == "3" and maze_exit_waiting then maze_exit_waiting() end
 end
 
 local function snapshot(room)
@@ -299,7 +300,7 @@ end
 -- The target's area: the mapper's exits plus the learned connections.
 -- graph.next[from][to] = direction | true (learned);  graph.maze[uid] = true.
 local function load_graph(area)
-    local graph = { next = {}, prev = {}, maze = {}, name = {}, learned = {} }
+    local graph = { next = {}, prev = {}, maze = {}, name = {}, learned = {}, custom = {} }
     local function add(from, to, how)
         graph.next[from] = graph.next[from] or {}
         graph.prev[to]   = graph.prev[to] or {}
@@ -324,6 +325,10 @@ local function load_graph(area)
             local from, to = tonumber(r.f), tonumber(r.t)
             if from and to and to > 0 and (tonumber(r.lvl) or 0) <= level then
                 add(from, to, r.dir)
+                if not DIRECTIONS[r.dir] then      -- a custom exit: 'camp', 'enter hole'
+                    graph.custom[from] = graph.custom[from] or {}
+                    graph.custom[from][to] = r.dir
+                end
             end
         end
     end)
@@ -414,6 +419,20 @@ function advice(room)
                          room.rmid, function(at) return at == _trip.target end)
     if not path then return nil end
     local to = path[2]
+    -- Custom exits first: they are fixed, where a maze's directions move. One
+    -- is taken when it continues a way that is no longer than the shortest.
+    local custom, best = _trip.graph.custom[room.rmid] or {}, #path
+    local via, command
+    for dest, cmd in pairs(custom) do
+        local rest = dest == _trip.target and { dest } or
+            walk_to(function(at) return _trip.graph.next[at] or {} end,
+                    dest, function(at) return at == _trip.target end)
+        local n = rest and #rest + 1
+        if n and (n < best or (n == best and (not via or dest < via))) then
+            via, command, best = dest, cmd, n
+        end
+    end
+    if via then return via, { command }, true end
     for _, d in ipairs(DIR_ORDER) do
         if room.exits[d] ~= nil and dirs_of(_trip.area, room.rmid)[d] == to then
             return to, { d }, true
@@ -455,12 +474,67 @@ function maze_guide_now()
         local name = tostring(_trip.graph.name[to] or "?")
         if sure then
             InfoNote("SnD: maze: go ", dirs[1], " -> ", name, " (", to, ")")
+            -- A custom exit does not move with a repop, so S&D takes it for
+            -- you: once per room per walk, in case it throws you back.
+            if (_trip.graph.custom[_here.rmid] or {})[to] == dirs[1] then
+                if dirs[1]:find("wait(", 1, true) then
+                    InfoNote("SnD: maze: that exit has a wait in it, which only the mapper can run: ",
+                             "'mapper goto ", to, "'.")
+                else
+                    offer_exit()
+                end
+            end
         else
             InfoNote("SnD: maze: next is ", name, " (", to, "). Direction not known yet; try: ",
                      table.concat(dirs, " "))
         end
     end
     step_link()
+end
+
+-- The custom exit that is the next step from here, and where it leads.
+local function custom_step()
+    if not _trip or not _here then return nil end
+    local to, dirs = advice(_here)
+    local command = to and (_trip.graph.custom[_here.rmid] or {})[to]
+    if command and command == dirs[1] then return command, to end
+end
+
+-- A mapper custom exit separates commands with ';'.
+local function send_exit(command)
+    _mstep_sending = true
+    local ok, err = pcall(function()
+        for part in command:gmatch("[^;]+") do Execute(part) end
+    end)
+    _mstep_sending = false
+    _pending = nil                  -- not a plain direction: nothing to learn
+    if not ok then error(err, 0) end
+end
+
+function offer_exit()
+    DoAfterSpecial(0.3, string.format("maze_take_exit(%d, %d)", _here.rmid, _generation),
+                   sendto.script)
+end
+
+-- Sends the custom exit the guide named, if nothing has changed since.
+function maze_take_exit(rmid, generation)
+    if generation ~= _generation or not _trip or not _here or _here.rmid ~= rmid
+    or current_character_state ~= "3" or _trip.took[rmid] then return end
+    -- Already on its way (an mstep, or the last walk's): do not send it again.
+    if _stepped and _stepped.waiting and _stepped.from == rmid
+    and maze_now() - _stepped.at < PAIR_WINDOW then return end
+    local command = custom_step()
+    if not command or command:find("wait(", 1, true) then return end
+    _trip.took[rmid] = true
+    _stepped = { from = rmid, dir = command, at = maze_now(), waiting = true }
+    send_exit(command)
+end
+
+function maze_exit_waiting()
+    if _trip and _trip.entered and not _trip.took[_here.rmid] then
+        local command = custom_step()
+        if command and not command:find("wait(", 1, true) then offer_exit() end
+    end
 end
 
 local function end_trip()
@@ -678,7 +752,7 @@ function maze_takeover(rmid, arid, no_start)
     local entrance = guiding and find_entrance(graph, here, target)
     if entrance then
         _trip = { target = target, area = area, graph = graph, entered = false,
-                  started = maze_now() }
+                  started = maze_now(), took = {} }
         if entrance == here then
             _trip.entered = true
             InfoNote("SnD: maze: the way to room ", target, " is through this maze.")
@@ -771,7 +845,7 @@ function maze_step()
         InfoNote("SnD: mstep: one moment -- checking where that exit led.")
         return
     end
-    if next(_here.exits) == nil then
+    if next(_here.exits) == nil and not _trip then
         InfoNote("SnD: mstep: this room shows no exit to try.")
         return
     end
@@ -825,7 +899,14 @@ function maze_step()
             if d == _stepped.dir then dir = choices[i % #choices + 1] break end
         end
     end
+    local custom = _trip and (custom_step())
+    if custom == dir and dir:find("wait(", 1, true) then
+        InfoNote("SnD: mstep: that exit has a wait in it; use the mapper: 'mapper goto ",
+                 select(2, custom_step()), "'.")
+        return
+    end
     _stepped = { from = _here.rmid, dir = dir, at = now, waiting = true }
+    if custom == dir then send_exit(dir) return end
     _mstep_sending = true
     local ok, err = pcall(Execute, dir)
     _mstep_sending = false
@@ -965,9 +1046,13 @@ function xset_maze_forget()
         return
     end
     if with_links_db("forget", function(db)
-        dbcheck(db, db:exec("DELETE FROM maze_links WHERE area = " .. fixsql(area)), "maze_links: forget")
+        execute_in_transaction(db, function(db)
+            dbcheck(db, db:exec("DELETE FROM maze_links WHERE area = " .. fixsql(area)), "maze_links: forget")
+            dbcheck(db, db:exec("DELETE FROM maze_room_exits WHERE area = " .. fixsql(area)), "maze_room_exits: forget")
+        end)
     end) then
         _links[area], _dirs[area], _seen[area] = nil, nil, nil
+        _exitn[area], _done[area] = nil, nil
         end_trip()
         InfoNote("SnD: forgot the learned maze connections for ", area, ".")
     end

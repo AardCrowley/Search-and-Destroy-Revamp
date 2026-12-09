@@ -186,9 +186,10 @@ end
 -- 0.7s and drops each later traversal to ~0.02s.
 --
 -- Keyed by database path plus modification time when LuaFileSystem is present,
--- so a map updated mid-session is picked up automatically. Without lfs the
--- graph is held for the life of this Lua state; pathing_graph_invalidate()
--- forces a rebuild.
+-- and by the map revision below, so a map updated mid-session is picked up.
+-- The file time alone missed changes: without lfs the graph was held for the
+-- life of this Lua state, and the mapper's WAL commits leave the database file
+-- untouched until a checkpoint. pathing_graph_invalidate() forces a rebuild.
 local _graph      = nil   -- { [fromuid] = { touid, ... } }  (strings)
 local _graph_seed = nil   -- portal + recall destinations, together
 local _graph_key  = nil
@@ -240,15 +241,58 @@ function pathing_graph_invalidate()
     _graph, _graph_seed, _graph_key = nil, nil, nil
 end
 
+-- Map revision: SQLite's PRAGMA data_version changes whenever another
+-- connection (the mapper) commits to the database, including WAL commits and
+-- edits that leave its size unchanged, and not on a rollback. It is only
+-- comparable on one connection, so a read-only handle is kept open for it and
+-- closed by pathing_close_map_revision() when the plugin closes.
+local _rev_db, _rev_path, _rev_version, _rev_count = nil, nil, nil, 0
+
+function pathing_close_map_revision()
+    if _rev_db then pcall(function() _rev_db:close() end) end
+    _rev_db, _rev_path, _rev_version = nil, nil, nil
+end
+
+-- A number that changes with every commit to path, or nil when it cannot be
+-- read (the graph is then not kept).
+local function map_revision(path)
+    if _rev_path ~= path then
+        pathing_close_map_revision()
+        _rev_path = path
+    end
+    if not _rev_db then
+        _rev_db = sqlite3.open(path, sqlite3.OPEN_READONLY)
+        if not _rev_db then _rev_path = nil; return nil end
+    end
+    -- Read to the end: an unfinished statement holds a read transaction.
+    local ok, version = pcall(function()
+        local v
+        for row in _rev_db:nrows("PRAGMA data_version") do v = row.data_version end
+        return v
+    end)
+    if not ok or version == nil then
+        pathing_close_map_revision()
+        return nil
+    end
+    -- A new handle's first value is not comparable with the old one's.
+    if version ~= _rev_version then
+        _rev_version = version
+        _rev_count = _rev_count + 1
+    end
+    return _rev_count
+end
+
 local function exit_graph(shared_db)
     if not mapper_db_file or mapper_db_file == "" then return nil, nil end
 
     -- Level is part of the key: a level-up changes which exits are usable, so
-    -- the graph must be rebuilt rather than reused.
+    -- the graph must be rebuilt rather than reused. So is the map revision.
     local lvl, portal_lvl = player_exit_limits()
-    local key = graph_key(mapper_db_file) ..
-                "|lvl=" .. tostring(lvl) .. "|plvl=" .. tostring(portal_lvl)
-    if _graph and _graph_key == key then
+    local revision = map_revision(mapper_db_file)
+    local key = revision and (graph_key(mapper_db_file) ..
+                "|rev=" .. tostring(revision) ..
+                "|lvl=" .. tostring(lvl) .. "|plvl=" .. tostring(portal_lvl)) or nil
+    if _graph and key and _graph_key == key then
         return _graph, _graph_seed, _graph_pseed, _graph_rseed,
                _graph_noportal, _graph_norecall
     end

@@ -1,5 +1,5 @@
 {
-  "version": "6.0.9.2",
+  "version": "6.1.0",
   "files": [
     {
       "file": "constants.lua",
@@ -8,13 +8,13 @@
     },
     {
       "file": "util.lua",
-      "hash": "e3b9950e",
-      "size": 27608
+      "hash": "677affb6",
+      "size": 28729
     },
     {
       "file": "db.lua",
-      "hash": "1a548e8a",
-      "size": 40797
+      "hash": "4a50517e",
+      "size": 41872
     },
     {
       "file": "settings.lua",
@@ -23,8 +23,8 @@
     },
     {
       "file": "characters.lua",
-      "hash": "140d8310",
-      "size": 7916
+      "hash": "31e91c80",
+      "size": 8164
     },
     {
       "file": "areas.lua",
@@ -33,28 +33,28 @@
     },
     {
       "file": "maze.lua",
-      "hash": "85289a10",
-      "size": 38952
+      "hash": "781115ce",
+      "size": 42901
     },
     {
       "file": "mobs.lua",
-      "hash": "eb77871a",
-      "size": 23761
+      "hash": "97d50c00",
+      "size": 25114
     },
     {
       "file": "keywords.lua",
-      "hash": "a77c5304",
-      "size": 36633
+      "hash": "370a6a66",
+      "size": 37062
     },
     {
       "file": "targets.lua",
-      "hash": "427e3ee8",
-      "size": 133188
+      "hash": "50c07c54",
+      "size": 136121
     },
     {
       "file": "pathing.lua",
-      "hash": "acedf390",
-      "size": 68574
+      "hash": "5ced28f0",
+      "size": 70417
     },
     {
       "file": "express.lua",
@@ -63,13 +63,13 @@
     },
     {
       "file": "navigation.lua",
-      "hash": "d01c1bc8",
-      "size": 87328
+      "hash": "328dc208",
+      "size": 89453
     },
     {
       "file": "hunting.lua",
-      "hash": "c7fd1408",
-      "size": 17730
+      "hash": "a28fb442",
+      "size": 18587
     },
     {
       "file": "scanning.lua",
@@ -83,8 +83,8 @@
     },
     {
       "file": "window.lua",
-      "hash": "88d813b6",
-      "size": 132113
+      "hash": "53e293c6",
+      "size": 133286
     },
     {
       "file": "settings_popup.lua",
@@ -108,13 +108,13 @@
     },
     {
       "file": "help.lua",
-      "hash": "755d429e",
-      "size": 122100
+      "hash": "27cbf7b8",
+      "size": 123316
     },
     {
       "file": "changelog.lua",
-      "hash": "911a0590",
-      "size": 20961
+      "hash": "68788b30",
+      "size": 21250
     },
     {
       "file": "seed_data.lua",
