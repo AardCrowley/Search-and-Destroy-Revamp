@@ -10,6 +10,24 @@ the commands you know still work; almost everything behind them is new. See
 
 ---
 
+## Contents
+
+- [What is Search & Destroy?](#what-is-search--destroy)
+- [Screenshots](#screenshots)
+- [Background](#background)
+- [Requirements](#requirements)
+- [Installing](#installing)
+- [Getting started](#getting-started)
+  - [The commands you will use most](#the-commands-you-will-use-most)
+  - [Teaching it about the world](#teaching-it-about-the-world)
+  - [Settings and housekeeping](#settings-and-housekeeping)
+- [What's new in v6](#whats-new-in-v6)
+  - [New in 6.0.9](#new-in-609)
+- [Updating](#updating)
+- [Credits](#credits)
+
+---
+
 ## What is Search & Destroy?
 
 Search & Destroy is a quality-of-life tool. It uses the mapper plugin to get
@@ -34,13 +52,19 @@ yourself, and it never acts without you asking.
 
 These are drawn by the plugin's own window code from real data: a real
 campaign and real history from the author's databases. The global quest is
-sample rooms and mobs picked from the same database.
+sample rooms and mobs picked from the same database. Each picture is a
+thumbnail: click it to enlarge it in place, and click again to fold it away.
 
 **A campaign.** Hops from where you stand, the area's difficulty, the keyword
 that will be sent, and where each target is. A gold `*` marks an express
 target, one you reliably find in a room you have killed it in.
 
-![A campaign: 18 targets, hops, difficulty, keywords and areas](screenshots/campaign.png)
+<details>
+<summary><img src="screenshots/campaign.png" alt="A campaign: 18 targets, hops, difficulty, keywords and areas" width="240"><br><sub>A campaign: 18 targets, hops, difficulty, keywords and areas (click to enlarge)</sub></summary>
+
+<img src="screenshots/campaign.png" alt="A campaign: 18 targets, hops, difficulty, keywords and areas" width="100%">
+
+</details>
 
 **A global quest by room.** A room name can fit several areas. S&D takes the
 areas where that mob has been seen, killed or given a keyword, shows the best
@@ -48,40 +72,85 @@ as the row, and keeps the others behind **[+]**. Click it to open the list,
 click an area to go there, or right-click it and choose *Not this area
 (never)* to strike it off that mob for good (`xset mobarea`).
 
-![A global quest, with the other possible areas of one mob opened under its row](screenshots/gquest_areas.png)
+<details>
+<summary><img src="screenshots/gquest_areas.png" alt="A global quest, with the other possible areas of one mob opened under its row" width="240"><br><sub>A global quest, with the other possible areas of one mob opened under its row (click to enlarge)</sub></summary>
+
+<img src="screenshots/gquest_areas.png" alt="A global quest, with the other possible areas of one mob opened under its row" width="100%">
+
+</details>
 
 **Between campaigns** the tab shows your statistics tiles instead of an empty
 list. Click a section's name to roll it up, or choose what the main window
 shows in settings.
 
-![The campaign tab with no campaign: today's statistics](screenshots/campaign_idle.png)
+<details>
+<summary><img src="screenshots/campaign_idle.png" alt="The campaign tab with no campaign: today's statistics" width="240"><br><sub>The campaign tab with no campaign: today's statistics (click to enlarge)</sub></summary>
+
+<img src="screenshots/campaign_idle.png" alt="The campaign tab with no campaign: today's statistics" width="100%">
+
+</details>
 
 **The quest tab** shows the last quest and its rewards.
 
-![The quest tab: the last quest and its rewards](screenshots/quest.png)
+<details>
+<summary><img src="screenshots/quest.png" alt="The quest tab: the last quest and its rewards" width="240"><br><sub>The quest tab: the last quest and its rewards (click to enlarge)</sub></summary>
+
+<img src="screenshots/quest.png" alt="The quest tab: the last quest and its rewards" width="100%">
+
+</details>
 
 **The statistics window** (`snd stats win`, or the **hist** button) shows the
 same tiles in full, for each tab, even during a campaign.
 
-![The statistics window, campaign tab](screenshots/stats_window_cp.png)
-![The statistics window, quest tab](screenshots/stats_window_quest.png)
+<details>
+<summary><img src="screenshots/stats_window_cp.png" alt="The statistics window, campaign tab" width="240"><br><sub>The statistics window, campaign tab (click to enlarge)</sub></summary>
+
+<img src="screenshots/stats_window_cp.png" alt="The statistics window, campaign tab" width="100%">
+
+</details>
+<details>
+<summary><img src="screenshots/stats_window_quest.png" alt="The statistics window, quest tab" width="240"><br><sub>The statistics window, quest tab (click to enlarge)</sub></summary>
+
+<img src="screenshots/stats_window_quest.png" alt="The statistics window, quest tab" width="100%">
+
+</details>
 
 **The scan window** (`xset scanwin on`) lists the last scan by direction, with
 your targets highlighted. The mobs in this picture are sample ones.
 
-![The scan window: mobs listed under each direction](screenshots/scan_window.png)
+<details>
+<summary><img src="screenshots/scan_window.png" alt="The scan window: mobs listed under each direction" width="240"><br><sub>The scan window: mobs listed under each direction (click to enlarge)</sub></summary>
+
+<img src="screenshots/scan_window.png" alt="The scan window: mobs listed under each direction" width="100%">
+
+</details>
 
 **The room list window** (`xset roomwin on`): the rooms of the current search.
 `>` marks where you are headed, `+` where you have been, and clicking a room
 goes there.
 
-![The room list window](screenshots/room_window.png)
+<details>
+<summary><img src="screenshots/room_window.png" alt="The room list window" width="240"><br><sub>The room list window (click to enlarge)</sub></summary>
+
+<img src="screenshots/room_window.png" alt="The room list window" width="100%">
+
+</details>
 
 **Settings** (`snd settings`, or the `*` at the left of the title bar): colors and fonts, what the window shows, and a
 **help** link beside every switch.
 
-![The settings window: fonts and colors](screenshots/settings_window.png)
-![The settings window: display and behavior switches](screenshots/settings_display.png)
+<details>
+<summary><img src="screenshots/settings_window.png" alt="The settings window: fonts and colors" width="240"><br><sub>The settings window: fonts and colors (click to enlarge)</sub></summary>
+
+<img src="screenshots/settings_window.png" alt="The settings window: fonts and colors" width="100%">
+
+</details>
+<details>
+<summary><img src="screenshots/settings_display.png" alt="The settings window: display and behavior switches" width="240"><br><sub>The settings window: display and behavior switches (click to enlarge)</sub></summary>
+
+<img src="screenshots/settings_display.png" alt="The settings window: display and behavior switches" width="100%">
+
+</details>
 
 ---
 
