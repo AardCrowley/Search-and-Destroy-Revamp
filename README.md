@@ -338,6 +338,9 @@ read [changelog.md](changelog.md).
 
 ### New in 6.1
 
+* **Offline installs** (6.1.0.2): the release zip includes the base area list
+  and the one-time seed, so a sandboxed or offline MUSHclient no longer
+  starts with no areas or keywords.
 * **`%t` in `xset kk`** (6.1.0.1) places the target keyword with no quotes
   added, for aliases of your own that quote their argument:
   `xset kk 13 %t`.

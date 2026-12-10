@@ -703,16 +703,43 @@ end
 
 -- Callback fired by MUSHclient when the areas.json async request completes.
 -- Parses JSON and inserts rows into the areas table with source = 'json'.
-function areas_json_received(url, status, content)
+-- A copy shipped with the plugin, for installs that cannot reach GitHub
+-- (sandboxed clients, offline machines). Returns its text, or nil.
+local function read_local_areas_json()
+    local base = GetPluginInfo(GetPluginID(), 20)
+    if type(base) ~= "string" or base == "" then return nil end
+    for _, path in ipairs{ base .. "snd_modules/areas.json", base .. "areas.json" } do
+        local f = io.open(path, "rb")
+        if f then
+            local text = f:read("*a")
+            f:close()
+            if text and text ~= "" then return text, path end
+        end
+    end
+    return nil
+end
+
+function areas_json_received(url, status, content, from_local)
+    local reason
+    local data
     if status ~= 200 then
-        ErrorNote("SnD: Failed to fetch areas.json (HTTP " .. tostring(status) .. ")")
-        return
+        reason = "Failed to fetch areas.json (HTTP " .. tostring(status) .. ")"
+    else
+        local ok, decoded = pcall(json.decode, content)
+        if ok and type(decoded) == "table" then
+            data = decoded
+        else
+            reason = "Failed to parse areas.json: " .. tostring(decoded)
+        end
     end
 
-    local ok, data = pcall(json.decode, content)
-    if not ok or type(data) ~= "table" then
-        ErrorNote("SnD: Failed to parse areas.json: " .. tostring(data))
-        return
+    if not data then
+        ErrorNote("SnD: " .. reason)
+        if from_local then return end
+        local text, path = read_local_areas_json()
+        if not text then return end
+        InfoNote("SnD: Using the areas.json shipped with the plugin instead.")
+        return areas_json_received(path, 200, text, true)
     end
 
     local db = db_open()

@@ -1,3 +1,23 @@
+# v6.1.0.2
+
+## New
+
+- **Works offline and in sandboxes.** The release zip now includes
+  `areas.json` and `seed_data.lua` in `snd_modules/`. A fresh install that
+  cannot reach GitHub (a sandboxed MUSHclient, or no network) loads the
+  shipped base area list and starts with its areas and keywords instead of an
+  empty list. The download is still tried first, so a connected install gets
+  the current list; the shipped copy is used only when the download fails.
+
+Notes:
+
+- Existing installs are not affected: they already have their areas, and the
+  seed deletes itself once it has run.
+- Updating with `snd update` does not need the shipped copies, so the update
+  files themselves are unchanged apart from `areas.lua`.
+- If you place the files by hand, keep `areas.json` in `snd_modules/` (or
+  beside the plugin file) and it is found automatically.
+
 # v6.1.0.1
 
 ## New
