@@ -1,0 +1,38 @@
+name: Notify ntfy
+
+# Sends a push notification only when a new issue or pull request is opened.
+# pull_request_target is used so fork PRs can reach the secret; this workflow
+# never checks out or runs code from the PR, and passes text via env vars only.
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send ntfy notification
+        env:
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          NTFY_URL: https://ntfy.arcylix.net:18992/github-repo-alerts
+          KIND: ${{ github.event_name == 'issues' && 'Issue' || 'Pull request' }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          TITLE: ${{ github.event.issue.title || github.event.pull_request.title }}
+          URL: ${{ github.event.issue.html_url || github.event.pull_request.html_url }}
+          AUTHOR: ${{ github.event.sender.login }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$NTFY_TOKEN" ]; then echo "NTFY_TOKEN secret not set; skipping."; exit 0; fi
+          title=$(printf '%s' "New ${KIND}: ${REPO}#${NUMBER}" | tr -d '\r\n')
+          body=$(printf '%s\nby %s' "$TITLE" "$AUTHOR" | tr -d '\r')
+          curl -fsS --retry 3 \
+            -H "Authorization: Bearer ${NTFY_TOKEN}" \
+            -H "Title: ${title}" \
+            -H "Tags: github" \
+            -H "Priority: high" \
+            -H "Click: ${URL}" \
+            -d "$body" "$NTFY_URL"
