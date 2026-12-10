@@ -441,7 +441,11 @@ function quick_kill(name, line, wildcards)
     local cmd_str   = snd_get_setting("quick_kill_command", "k")
     for cmd in cmd_str:gmatch("[^;]+") do
         cmd = Trim(cmd)
-        if cmd:match("%s+notarg$") then
+        if cmd:find("%t", 1, true) then
+            -- %t: the keyword exactly where the player put it, no quotes
+            -- added, for an alias of their own that quotes its argument.
+            Execute((cmd:gsub("%%t", function() return kw end)))
+        elseif cmd:match("%s+notarg$") then
             Execute((cmd:gsub("%s+notarg$", "")))  -- "notarg" suffix = send command without target name
         else
             Execute(cmd .. targ_name)

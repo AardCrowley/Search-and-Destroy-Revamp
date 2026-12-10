@@ -338,6 +338,9 @@ read [changelog.md](changelog.md).
 
 ### New in 6.1
 
+* **`%t` in `xset kk`** (6.1.0.1) places the target keyword with no quotes
+  added, for aliases of your own that quote their argument:
+  `xset kk 13 %t`.
 * **Maze guidance uses custom exits.** If a custom exit in your mapper (such as
   `camp`) is on the way to your target, S&D sends it for you and carries on.
 * **The hunt trick finds a target in your own room.** It now says the target is

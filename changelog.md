@@ -1,3 +1,20 @@
+# v6.1.0.1
+
+## New
+
+- **`%t` in `xset kk`.** S&D sends the target in single quotes after each
+  kill command, so an alias of your own that already quotes its argument (such
+  as `13` = `cast 'web' '%1'`) got the target quoted twice. Put `%t` where the
+  keyword should go and nothing is added.
+
+Examples, with the target "missionary elven":
+
+- `xset kk 13 %t` sends `13 missionary elven`, and your alias adds its own
+  quotes.
+- `xset kk cast 'web' '%t'` sends `cast 'web' 'missionary elven'` directly.
+- A command without `%t` is sent as before, with the target in quotes.
+- `notarg` still sends a command with no target at all.
+
 # v6.1.0
 
 ## Bug Fixes

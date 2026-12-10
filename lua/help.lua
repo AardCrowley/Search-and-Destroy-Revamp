@@ -532,6 +532,10 @@ local TOPICS = {
                 heading = "notarg",
                 text    = "Append 'notarg' to any individual command to execute it without appending the target keyword.  Example: 'xset kk backstab;;spiral notarg' becomes 'backstab guard;spiral' when your target is 'guard'.",
             },
+            {
+                heading = "%t",
+                text    = "Put %t in a command to place the target keyword there yourself, with no quotes added. S&D normally sends the keyword in single quotes after each command, so an alias of your own that quotes its argument ('13' = cast 'web' '%1') ended up with the target quoted twice. With the target 'missionary elven', 'xset kk 13 %t' sends 13 missionary elven, and 'xset kk cast 'web' '%t'' sends cast 'web' 'missionary elven'.",
+            },
         },
         see_also = { "ht", "qw" },
     },
