@@ -1,5 +1,5 @@
 {
-  "version": "6.1.0.2",
+  "version": "6.2.0",
   "files": [
     {
       "file": "constants.lua",
@@ -8,8 +8,8 @@
     },
     {
       "file": "util.lua",
-      "hash": "677affb6",
-      "size": 28729
+      "hash": "13906892",
+      "size": 29622
     },
     {
       "file": "db.lua",
@@ -33,8 +33,8 @@
     },
     {
       "file": "maze.lua",
-      "hash": "781115ce",
-      "size": 42901
+      "hash": "250b2dc0",
+      "size": 54249
     },
     {
       "file": "mobs.lua",
@@ -48,13 +48,13 @@
     },
     {
       "file": "targets.lua",
-      "hash": "50c07c54",
-      "size": 136121
+      "hash": "4be531e8",
+      "size": 136780
     },
     {
       "file": "pathing.lua",
-      "hash": "5ced28f0",
-      "size": 70417
+      "hash": "a643e342",
+      "size": 73397
     },
     {
       "file": "express.lua",
@@ -63,13 +63,13 @@
     },
     {
       "file": "navigation.lua",
-      "hash": "328dc208",
-      "size": 89453
+      "hash": "2639a578",
+      "size": 90597
     },
     {
       "file": "hunting.lua",
-      "hash": "39439380",
-      "size": 18844
+      "hash": "456be4f0",
+      "size": 19004
     },
     {
       "file": "scanning.lua",
@@ -83,33 +83,33 @@
     },
     {
       "file": "window.lua",
-      "hash": "53e293c6",
-      "size": 133286
+      "hash": "0c164da6",
+      "size": 135113
     },
     {
       "file": "settings_popup.lua",
-      "hash": "081bb0b8",
-      "size": 31208
+      "hash": "747add1c",
+      "size": 31933
     },
     {
       "file": "history_popup.lua",
-      "hash": "5133fd9e",
-      "size": 11620
+      "hash": "475ed178",
+      "size": 12026
     },
     {
       "file": "rooms_popup.lua",
-      "hash": "bfb8bc90",
-      "size": 13721
+      "hash": "65cc6252",
+      "size": 15286
     },
     {
       "file": "scan_popup.lua",
-      "hash": "ac4a63de",
-      "size": 11100
+      "hash": "a73c1f8a",
+      "size": 12578
     },
     {
       "file": "help.lua",
-      "hash": "8ecb1398",
-      "size": 123819
+      "hash": "0152eb28",
+      "size": 125951
     },
     {
       "file": "changelog.lua",

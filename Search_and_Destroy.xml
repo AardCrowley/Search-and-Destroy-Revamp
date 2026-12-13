@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="iso-8859-1"?><!DOCTYPE muclient>
 <!-- Saved on Saturday, July 05, 2008, 4:46 PM -->
 <muclient>
-    <plugin version="6.1" name="Search_and_Destroy" id="30000000537461726C696E67" date_written="2018-12-31 23:00:00" author="Crowley" language="Lua" purpose="Safe, legal Search and Destroy" save_state="y" requires="4.90">
+    <plugin version="6.2" name="Search_and_Destroy" id="30000000537461726C696E67" date_written="2018-12-31 23:00:00" author="Crowley" language="Lua" purpose="Safe, legal Search and Destroy" save_state="y" requires="4.90">
         <description trim="n"></description>
     </plugin>
 
@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.1.0.2"
+SND_VERSION = "6.2.0"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -462,6 +462,12 @@ function OnPluginEnable()
 end
 
 function OnPluginDisable()
+    -- Before the windows go: a place moved to since the last state save.
+    if type(xg_save_window_state) == "function" then xg_save_window_state() end
+    if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
+    if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
+    if type(sp_save_state) == "function" then sp_save_state() end
+    if type(hp_save_state) == "function" then hp_save_state() end
     if type(rooms_popup_destroy) == "function" then rooms_popup_destroy() end
     if type(scan_popup_destroy) == "function" then scan_popup_destroy() end
     if type(InfoNote) == "function" then
@@ -798,7 +804,8 @@ end
 
 function gq_check_not_yet_started(name, line, wildcards)
     gqid_joined = wildcards[1]
-    player_is_on_gq()
+    gq_join_pending = true              -- joined; not on it until it starts
+    EnableTriggerGroup("trg_gqmsg", true)
     gqid_started = "-1"
     snd_set_setting("gqid_started", "-1", false)
 end
@@ -1989,6 +1996,7 @@ end
 
 function xmapper_move(name, line, wildcards)
     if type(maze_stop) == "function" then maze_stop(true) end
+    if type(alink_drop_capture) == "function" then alink_drop_capture() end
     local r = wildcards.roomid
     local s = wildcards.speed
     if (r == "-1") then
@@ -5523,7 +5531,15 @@ function _snd_smart_update_from(force, ref, is_release)
                     -- was never called from anywhere. So a user could run
                     -- 'snd update', watch twenty modules download, reload, and
                     -- still be told an update was available, forever.
-                    _snd_update_plugin_file_from(ref)
+                    if #dl_failed + #dl_invalid + #errors > 0 then
+                        -- A newer plugin file would stop 'snd update' looking
+                        -- again, and leave the old module in place for good.
+                        ColourNote("white", "red",
+                            "SnD: the plugin file was left as it is; run 'snd update' again.")
+                        _snd_consume_pending_reload()
+                    else
+                        _snd_update_plugin_file_from(ref)
+                    end
                 end
                 end -- finish
 
@@ -5706,7 +5722,7 @@ local _snd_subroutines = {
     "trigger_campaign_rewards_gold", "trigger_campaign_rewards_practices", "trigger_campaign_rewards_qp", "trigger_campaign_rewards_tps",
     "trigger_campaign_rewards_trains", "trigger_damage_done", "gq_won", "gq_finished", "history_gq_reward", "history_gq_mob_qp", "history_gq_info_line", "history_cp_info_line", "trigger_quest_premonition", "trigger_receive_xp",
     "xcp_arg", "xcp_noarg", "xcp_set_action_mode", "xcp_toggle_quest_targeting",
-    "xdb_clean", "xg_create_window", "xg_window_command", "xg_window_tabs_command", "xmap_rooms_linking_here",
+    "xdb_clean", "xg_window_command", "xg_window_tabs_command", "xmap_rooms_linking_here",
     "xmapper_move", "xmark_list", "xmobdeaths_cmd", "xq_command",
     "xrt_noarg", "xrun_to_alias", "xset_area_delete", "xset_area_edit_difficulty", "xset_area_edit_include",
     "xset_area_edit_lock", "xset_area_edit_longrepop", "xset_area_edit_max", "xset_area_edit_min", "xset_area_edit_name",
@@ -5718,7 +5734,7 @@ local _snd_subroutines = {
     "xset_index_areas", "xset_index_resetlevels", "xset_level_area", "xset_level_area_reset", "xset_level_buffer",
     "xset_mark_current", "xset_mark_set", "xset_marks_delete", "xset_marks_edit",
     "xset_marks_list", "xset_marks_search", "xset_maze", "xset_maze_delete",
-    "xset_maze_list", "xset_smartscan", "xset_scan_players", "xset_scan_window", "xset_scan_colour", "xset_scan_hide", "scan_command", "scan_clear", "xset_scan_remember", "xset_room_window", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express",
+    "xset_maze_list", "xset_smartscan", "xset_scan_players", "xset_scan_window", "xset_scan_colour", "xset_scan_hide", "scan_command", "scan_clear", "xset_scan_remember", "xset_room_window", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_alink", "xset_winreset", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express",
     "xset_mob_levelok", "xset_mob_noaction", "xset_mob_nohunt", "xset_mob_noscan",
     "xset_mob_nowhere", "xset_mob_tags", "xset_mob_unexpress", "xset_mob_unique",
     "xset_noexp_tnl", "xset_nx", "xset_pathing", "xset_pathing_express",
@@ -6177,6 +6193,7 @@ end
         <alias match="^xset maze import(?: (?<file>\S+))?$" script="xset_maze_import" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset maze export(?: (?<file>\S+))?$" script="xset_maze_export" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset maze forget$" script="xset_maze_forget" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset alink(?: (?<arg>.+))?$" script="xset_alink" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset maze$" script="xset_maze" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
@@ -6193,7 +6210,7 @@ end
             <send>Note("Line spacing is set automatically by the font — right-click the targets window title bar and choose 'Change Font'")</send>
         </alias>
 
-        <alias match="^xset winreset$" script="xg_create_window" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset winreset$" script="xset_winreset" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset (?:window|win) (?<onoff>on|off|show|hide|0|1|true|false|max(?:imize)?|expand|min(?:imize)?|collapse)$" script="xg_window_command" enabled="y" regexp="y" sequence="100"></alias>
 

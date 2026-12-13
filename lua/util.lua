@@ -692,11 +692,27 @@ function buffered_repaint()
 end
 
 function z_order_boost(win_id)
-    CallPlugin(PLUGIN_ID_Z_ORDER_MONITOR, "boostMe", win_id)
+    if CallPlugin then CallPlugin(PLUGIN_ID_Z_ORDER_MONITOR, "boostMe", win_id) end
 end
 
 function z_order_drop(win_id)
-    CallPlugin(PLUGIN_ID_Z_ORDER_MONITOR, "dropMe", win_id)
+    if CallPlugin then CallPlugin(PLUGIN_ID_Z_ORDER_MONITOR, "dropMe", win_id) end
+end
+
+-- The right-click menu every S&D window has: its own entries (label, function),
+-- then Bring To Front and Send To Back. False when it was not a right click.
+function snd_window_rclick(win_id, flags, own)
+    if bit.band(flags or 0, miniwin.hotspot_got_rh_mouse or 0x20) == 0 then return false end
+    local parts, run = {}, {}
+    for _, it in ipairs(own or {}) do
+        parts[#parts + 1], run[it[1]] = it[1], it[2]
+    end
+    if #parts > 0 then parts[#parts + 1] = "-" end
+    parts[#parts + 1], run["Bring To Front"] = "Bring To Front", function() z_order_boost(win_id) end
+    parts[#parts + 1], run["Send To Back"] = "Send To Back", function() z_order_drop(win_id) end
+    local pick = WindowMenu(win_id, WindowInfo(win_id, 14), WindowInfo(win_id, 15), table.concat(parts, "|"))
+    if run[pick] then run[pick]() end
+    return true
 end
 
 -- ─── SETTINGS SHIM ────────────────────────────────────────────────────────────

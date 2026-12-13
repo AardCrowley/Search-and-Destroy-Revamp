@@ -391,7 +391,7 @@ end
 --
 -- shared_db (optional): an already-open mapper handle, used only if the graph
 -- still needs building.
-local function bfs_from(start_room, stop_rooms, shared_db)
+local function bfs_from(start_room, stop_rooms, shared_db, extra)
     local sid      = tostring(start_room)
     local dist     = { [sid] = 0 }
     local visited  = 1
@@ -415,6 +415,17 @@ local function bfs_from(start_room, stop_rooms, shared_db)
 
     local adj, seed, pseed, rseed, noportal, norecall = exit_graph(shared_db)
     if not adj then return dist end
+    if extra then
+        -- A copy of just the rooms with extra ways out; the cached graph is left alone.
+        local merged = setmetatable({}, { __index = adj })
+        for from, list in pairs(extra) do
+            local out = {}
+            for _, to in ipairs(adj[from] or {}) do out[#out + 1] = to end
+            for _, to in ipairs(list) do out[#out + 1] = to end
+            merged[from] = out
+        end
+        adj = merged
+    end
     pseed    = pseed    or seed or {}
     rseed    = rseed    or {}
     noportal = noportal or {}
@@ -475,7 +486,7 @@ local function bfs_from(start_room, stop_rooms, shared_db)
             if a then
                 for j = 1, #a do
                     local tr = a[j]
-                    if not dist[tr] and tonumber(tr) then
+                    if not dist[tr] and (tonumber(tr) or tr:find("^nomap_")) then
                         dist[tr]              = depth
                         next_fr[#next_fr + 1] = tr
                         visited               = visited + 1
@@ -538,6 +549,56 @@ end
 function pathing_distances(from_room, rooms)
     if not tonumber(from_room) then return {} end
     return bfs_from(from_room, rooms)
+end
+
+-- ─── LINKED PATHS ────────────────────────────────────────────────────────────
+
+-- The ways between rooms that S&D knows and the mapper does not: action links
+-- and learned maze connections (one-way), room links (both ways).
+local function link_edges()
+    local edges, any = {}, false
+    local function add(from, to)
+        from, to = tostring(from), tostring(to)
+        edges[from] = edges[from] or {}
+        edges[from][#edges[from] + 1] = to
+        any = true
+    end
+    local db = db_open()
+    -- Each on its own: a table that does not exist yet must not hide the others.
+    pcall(function()
+        for r in db:nrows("SELECT fromuid, touid FROM action_links") do add(r.fromuid, r.touid) end
+    end)
+    pcall(function()
+        for r in db:nrows("SELECT fromuid, touid FROM maze_links") do add(r.fromuid, r.touid) end
+    end)
+    pcall(function()
+        for r in db:nrows("SELECT room1, room2 FROM room_links") do
+            add(r.room1, r.room2); add(r.room2, r.room1)
+        end
+    end)
+    db_close(db)
+    return any and edges or nil
+end
+
+-- Like pathing_distances, but also through the links. Not something the mapper
+-- can walk: it answers whether there is a way, and how long.
+function pathing_linked_distances(from_room, rooms)
+    if not tonumber(from_room) then return {} end
+    local edges = link_edges()
+    if not edges then return {} end
+    return bfs_from(from_room, rooms, nil, edges)
+end
+
+-- Can the mapper walk it at all?
+function pathing_walkable(from_room, to_room)
+    return bfs_from(from_room, { to_room })[tostring(to_room)] ~= nil
+end
+
+-- False when the map graph could not be read: nothing is then known to be
+-- unreachable.
+function pathing_ready()
+    local adj = exit_graph()
+    return adj ~= nil and next(adj) ~= nil
 end
 
 -- ─── MAPPER PATHFINDING BRIDGE ───────────────────────────────────────────────
@@ -1078,12 +1139,20 @@ function optimize_target_order(current_room)
     local findpath  = get_mapper_findpath()
     local hop_cache = {}
 
+    local linked, tried = {}, {}
     local function hops(a, b)
         local key = tostring(a) .. "|" .. tostring(b)
-        local c = hop_cache[key]
-        if c ~= nil then return c end
-        local h = hop_count(a, b, mapdb)
-        hop_cache[key] = h
+        local h = hop_cache[key]
+        if h == nil then
+            h = hop_count(a, b, mapdb)
+            hop_cache[key] = h
+        end
+        -- No mapper path: there may still be one through linked rooms.
+        if h >= UNREACHABLE and not tried[key] then
+            tried[key] = true
+            local d = pathing_linked_distances(a, { b })[tostring(b)]
+            if d then h, linked[key], hop_cache[key] = d, true, d end
+        end
         return h
     end
 
@@ -1396,12 +1465,14 @@ function optimize_target_order(current_room)
     for _, r in ipairs(routable) do
         local same_area = (r.entry.arid == prev_arid)
         if same_area and not r.is_express then
-            r.entry.path_hops = 0
+            r.entry.path_hops, r.entry.path_linked = 0, nil
         else
             if prev_room == cur_id then
                 r.entry.path_hops = r.cur_hops
+                r.entry.path_linked = linked[tostring(cur_id) .. "|" .. tostring(r.room)]
             else
                 r.entry.path_hops = hops(prev_room, r.room)
+                r.entry.path_linked = linked[tostring(prev_room) .. "|" .. tostring(r.room)]
             end
             if not same_area then prev_arid = r.entry.arid end
         end
@@ -1412,8 +1483,8 @@ function optimize_target_order(current_room)
         prev_room = r.arrive
     end
 
-    for _, entry in ipairs(no_path)           do entry.path_hops = nil end
-    for _, entry in ipairs(unlikely_deferred) do entry.path_hops = nil end
+    for _, entry in ipairs(no_path)           do entry.path_hops, entry.path_linked = nil, nil end
+    for _, entry in ipairs(unlikely_deferred) do entry.path_hops, entry.path_linked = nil, nil end
 
     -- ── Build final list ──────────────────────────────────────────────────────
     local new_list = {}

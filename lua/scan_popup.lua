@@ -4,11 +4,14 @@
 -- Dependencies: window.lua (xg_apply_fonts_to, xg_palette, xg_round_box).
 
 require "movewindow"
+require "scrollbar"
 
 local SC_WIN      = "snd_sc"
 local SC_W        = 340   -- default width
 local SC_MIN_W    = 220
 local SC_MIN_H    = 90
+local SC_SB_W = 10
+local _sb     = nil
 local SC_PAD      = 6
 local SC_INDENT   = 14
 local SC_MAX_ROWS = 20    -- lines shown before the player sizes the window
@@ -69,7 +72,8 @@ local function luminance(c)    -- 0xBBGGRR
 end
 
 -- jump: a new scan, so start where the first target is.
-local function draw(jump)
+local draw
+function draw(jump)
     local normal, bold, small = xg_apply_fonts_to(SC_WIN)
     local P = xg_palette()
     local lh = Theme.TextHeight(SC_WIN, normal)
@@ -117,15 +121,16 @@ local function draw(jump)
     WindowRectOp(SC_WIN, miniwin.rect_fill, 0, 0, width, height, P.bg)
 
     WindowDeleteHotspot(SC_WIN, SC_BODY_HS)
-    WindowAddHotspot(SC_WIN, SC_BODY_HS, 0, top, width, height, "", "", "", "", "",
+    WindowAddHotspot(SC_WIN, SC_BODY_HS, 0, top, width, height, "", "", "", "", "snd_sc_menu",
         "", miniwin.cursor_arrow or 0, 0)
     if WindowScrollwheelHandler then
         WindowScrollwheelHandler(SC_WIN, SC_BODY_HS, "snd_sc_scroll")
     end
 
+    local edge = width - (cut and SC_SB_W + 4 or 0)
     local y = top + 4
     if _total == 0 then
-        WindowText(SC_WIN, small, empty_note(), SC_PAD, y + 2, width - SC_PAD, 0, P.dim, false)
+        WindowText(SC_WIN, small, empty_note(), SC_PAD, y + 2, edge - SC_PAD, 0, P.dim, false)
         y = y + row_h
     end
     -- 'target' lists only targets, so there is nothing to pick out.
@@ -145,19 +150,19 @@ local function draw(jump)
     end
     for _, l in ipairs(view) do
         if l.note then
-            WindowText(SC_WIN, small, l.note, SC_PAD, y + 2, width - SC_PAD, 0, P.dim, false)
+            WindowText(SC_WIN, small, l.note, SC_PAD, y + 2, edge - SC_PAD, 0, P.dim, false)
         elseif l.heading then
-            WindowText(SC_WIN, bold, l.heading, SC_PAD, y + 2, width - SC_PAD, 0, P.muted, false)
+            WindowText(SC_WIN, bold, l.heading, SC_PAD, y + 2, edge - SC_PAD, 0, P.muted, false)
         else
             local ink, behind = P.text, nil
             if l.lit and colour then
                 local fill = ColourNameToRGB(colour)    -- 0xBBGGRR
-                WindowRectOp(SC_WIN, miniwin.rect_fill, 2, y, width - 2, y + row_h, fill)
+                WindowRectOp(SC_WIN, miniwin.rect_fill, 2, y, edge - 2, y + row_h, fill)
                 behind = luminance(fill)
                 ink = behind > 140 and 0x000000 or 0xFFFFFF
             end
             local x = SC_PAD + SC_INDENT
-            local right = width - SC_PAD
+            local right = edge - SC_PAD
             -- The count keeps its place when a long name is cut short.
             local many = l.count > 1 and (" x" .. l.count) or ""
             local room = right - (many ~= "" and WindowTextWidth(SC_WIN, normal, many) or 0)
@@ -186,8 +191,24 @@ local function draw(jump)
     end
     if cut then
         WindowText(SC_WIN, small, first .. "-" .. math.min(_total, _scroll + shown) .. " of " .. _total .. " - scroll", SC_PAD, y + 2,
-                   width - SC_PAD, 0, P.dim, false)
+                   edge - SC_PAD, 0, P.dim, false)
         y = y + row_h
+    end
+    if cut and ScrollBar then
+        local x = width - SC_SB_W - 3
+        -- Ending above the resize grip, which would otherwise lie under its arrow.
+        if not _sb then
+            _sb = ScrollBar.new(SC_WIN, "sc", x, top + 2, x + SC_SB_W, height - 17)
+            _sb:addUpdateCallback(nil, function(step) _scroll = step - 1; draw() end)
+        else
+            _sb:setRect(x, top + 2, x + SC_SB_W, height - 17)
+        end
+        _sb:setScroll(_scroll + 1, shown, _total, true)
+        _sb:draw(true)
+    elseif _sb then
+        _sb.keepscrolling = ""   -- a held arrow would draw it again
+        _sb:unInit()
+        _sb = nil
     end
     Theme.DressWindow(SC_WIN, normal, "SnD Scan")
     if Theme.AddResizeTag then
@@ -217,6 +238,7 @@ function snd_sc_scroll(flags)
     local to = math.max(0, math.min(_total - _shown, _scroll + step))
     if to == _scroll then return end
     _scroll = to
+    if _sb then _sb.step = to + 1 end
     draw()
 end
 
@@ -244,6 +266,16 @@ function snd_sc_resize_up()
     SaveState()
 end
 
+function snd_sc_menu(flags)
+    return type(snd_window_rclick) == "function" and snd_window_rclick(SC_WIN, flags)
+end
+
+function scan_popup_reset()
+    if not _created then return end
+    _winfo.window_left, _winfo.window_top = 0, 0
+    WindowPosition(SC_WIN, 0, 0, _winfo.window_mode, _winfo.window_flags)
+end
+
 -- hits: { { where = "2 North", mob = "...", text = "(I) ...", tag = "CP",
 -- lit = true }, ... } from one scan. Every scan opens the window, so an empty
 -- result is not mistaken for a broken window.
@@ -254,16 +286,21 @@ function scan_popup_show(hits)
         load_size()
         local sx = tonumber(GetInfo(281)) or 1920
         _winfo = movewindow.install(SC_WIN, miniwin.pos_top_left,
-            miniwin.create_absolute_location, false, nil, nil,
+            miniwin.create_absolute_location, false, nil, { mouseup = snd_sc_menu },
             { x = math.max(0, sx - _width - 40), y = 380 })
         -- A place saved for a narrower window can hang off the right edge.
         local left = math.max(0, math.min(_winfo.window_left, sx - _width))
-        WindowCreate(SC_WIN, left, _winfo.window_top, _width, 100,
+        local sy = tonumber(GetInfo(280)) or 1080
+        local top = math.max(0, math.min(_winfo.window_top, sy - SC_MIN_H))
+        _winfo.window_left, _winfo.window_top = left, top
+        WindowCreate(SC_WIN, left, top, _width, 100,
             _winfo.window_mode, _winfo.window_flags, Theme.SECONDARY_BODY)
         _created = true
     end
+    local was = is_shown()
     WindowShow(SC_WIN, true)
     draw(true)
+    if not was and type(z_order_boost) == "function" then z_order_boost(SC_WIN) end
 end
 
 function scan_popup_on_room(rmid)
@@ -279,7 +316,8 @@ function scan_popup_hide()
     if is_shown() then WindowShow(SC_WIN, false) end
 end
 
-function snd_sc_close_click()
+function snd_sc_close_click(flags)
+    if snd_sc_menu(flags) then return end
     scan_popup_hide()
 end
 
@@ -290,5 +328,5 @@ end
 function scan_popup_destroy()
     if not _created then return end
     if WindowInfo(SC_WIN, 1) then WindowDelete(SC_WIN) end
-    _created = false
+    _created, _sb = false, nil
 end

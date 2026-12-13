@@ -409,7 +409,7 @@ function sp_draw()
         if item.is_header then
             sp_round(SP_WIN, SP_PAD_LEFT, y + 1, row_right, y + lh - 1, P.panel, P.edge)
             WindowText(SP_WIN, SP_FONT_B, item.label, SP_PAD_LEFT + 6, ty, row_right - 4, 0, P.idle, false)
-            sp_add_hs(hs, 0, y, row_right, y + lh, "", "", miniwin.cursor_arrow)
+            sp_add_hs(hs, 0, y, row_right, y + lh, "snd_sp_menu", "", miniwin.cursor_arrow)
             WindowScrollwheelHandler(SP_WIN, hs, "snd_sp_scroll")
         else
             if (i % 2) == 0 then
@@ -466,7 +466,7 @@ function sp_draw()
     -- Tail: covers empty space below last row for scroll continuity.
     if y < content_bot then
         local hs = "sp_tail"
-        sp_add_hs(hs, 0, y, _sp_width, content_bot, "", "", miniwin.cursor_arrow)
+        sp_add_hs(hs, 0, y, _sp_width, content_bot, "snd_sp_menu", "", miniwin.cursor_arrow)
         WindowScrollwheelHandler(SP_WIN, hs, "snd_sp_scroll")
     end
 
@@ -487,6 +487,7 @@ function sp_draw()
         _sp_sb:setScroll(offset + 1, visible, #_sp_items, true)
         _sp_sb:draw(true)
     elseif _sp_sb then
+        _sp_sb.keepscrolling = ""
         _sp_sb:unInit()
         _sp_sb = nil
     end
@@ -540,7 +541,7 @@ function sp_open()
             SP_WIN,
             miniwin.pos_top_left,
             miniwin.create_absolute_location,
-            false, nil, nil,
+            false, nil, { mouseup = snd_sp_menu },
             { x = math.max(0, math.floor((sx - _sp_width)  / 2)),
               y = math.max(0, math.floor((sy - _sp_height) / 2)) }
         )
@@ -557,6 +558,7 @@ function sp_open()
     _sp_scroll = 0
     WindowShow(SP_WIN, true)
     sp_draw()
+    if type(z_order_boost) == "function" then z_order_boost(SP_WIN) end
 end
 
 function sp_close()
@@ -588,6 +590,16 @@ function sp_destroy()
     _sp_items   = {}
 end
 
+function sp_reset_position()
+    if not _sp_created then return end
+    _sp_winfo.window_left, _sp_winfo.window_top = 0, 0
+    WindowPosition(SP_WIN, 0, 0, _sp_winfo.window_mode, _sp_winfo.window_flags)
+end
+
+function snd_sp_menu(flags)
+    return type(snd_window_rclick) == "function" and snd_window_rclick(SP_WIN, flags)
+end
+
 -- ─── HOTSPOT CALLBACKS ───────────────────────────────────────────────────────
 
 function snd_sp_row_click(flags, hotspot_id)
@@ -595,19 +607,24 @@ function snd_sp_row_click(flags, hotspot_id)
     local idx = tonumber(hotspot_id:match("^sp_r(%d+)$"))
     if not idx then return end
     local item = _sp_items[idx]
+    if right and (not item or item.type ~= "color") then
+        snd_window_rclick(SP_WIN, flags)
+        return
+    end
     if not item or item.is_header then return end
     if right then
-        if item.type == "color" then
+        snd_window_rclick(SP_WIN, flags, { { "Back to default", function()
             snd_set_setting(item.key, item.default or "", item.is_global ~= false)
             xg_draw_window()
             sp_draw()
-        end
+        end } })
         return
     end
     sp_edit(item)
 end
 
 function snd_sp_help_click(flags, hotspot_id)
+    if snd_sp_menu(flags) then return end
     local item = _sp_items[tonumber(hotspot_id:match("^sp_h(%d+)$")) or 0]
     if item and item.help and type(onHelp) == "function" then
         onHelp(nil, nil, { search = item.help })
@@ -615,6 +632,7 @@ function snd_sp_help_click(flags, hotspot_id)
 end
 
 function snd_sp_close_btn(flags, hotspot_id)
+    if snd_sp_menu(flags) then return end
     sp_close()
 end
 

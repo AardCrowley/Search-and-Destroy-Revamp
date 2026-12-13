@@ -13,6 +13,8 @@
 local PAIR_WINDOW  = 5     -- seconds an arrival may follow its move
 local LOOP_WAIT    = 2     -- seconds a repeated room waits before it is a loop
 local ENTRY_LIMIT  = 120   -- seconds to reach the maze before the walk is dropped
+local RLINK_LIMIT  = 600   -- seconds a room link waits to be crossed by hand
+local ALINK_LIMIT  = 180   -- seconds 'xset alink' waits, and counts a link as just used
 
 local DIRECTIONS = {
     n = "n", north = "n", e = "e", east = "e", s = "s", south = "s",
@@ -38,6 +40,9 @@ local _stepped = nil      -- { from, dir }: the last mstep
 local _generation = 0     -- changes whenever guidance starts or stops
 local _links   = {}       -- [area] = { [from] = { [to] = true } }  (cache)
 local _trip    = nil      -- { target, area, graph, entered }
+local _atrip   = nil      -- a walk through an 'xset alink': { target, link, arrived, started }
+local _acap    = nil      -- 'xset alink <command>' waiting for the room it leads to: { from, command, at }
+local _alast   = nil      -- the last action link recorded or used: { from, to, at }
 local _done    = {}       -- [area] = true once "every exit linked" has been said (until a repop)
 local maze_all_linked      -- (room) -> true when nothing reachable has anything left to learn
 
@@ -531,35 +536,45 @@ function maze_take_exit(rmid, generation)
 end
 
 function maze_exit_waiting()
-    if _trip and _trip.entered and not _trip.took[_here.rmid] then
+    if _trip and _here and _trip.entered and not _trip.took[_here.rmid] then
         local command = custom_step()
         if command and not command:find("wait(", 1, true) then offer_exit() end
     end
 end
 
+local function drop_capture(why)
+    if not _acap then return end
+    InfoNote("SnD: alink: '", _acap.command, "' was not linked: ", why, ".")
+    _acap = nil
+end
+
 local function end_trip()
-    _trip, _generation = nil, _generation + 1
+    _trip, _atrip, _generation = nil, nil, _generation + 1
 end
 
 -- Disconnected, another character, or the target given up: nothing carries on.
 function maze_reset()
     end_trip()
     _pending, _stepped = nil, nil
+    _acap, _alast = nil, nil
 end
 
 function maze_stop(quiet)
     if _trip and not quiet then InfoNote("SnD: maze guidance stopped.") end
+    if _atrip and not quiet then InfoNote("SnD: alink: stopped; the walk is given up.") end
     end_trip()
 end
 
 -- Alias handler: 'mstop' (an alias passes arguments maze_stop does not take).
 function maze_stop_alias()
-    if not _trip then InfoNote("SnD: no maze guidance is running.") end
+    if _acap then InfoNote("SnD: alink: no longer waiting to link '", _acap.command, "'.") end
+    _acap = nil
+    if not _trip and not _atrip then InfoNote("SnD: no maze guidance is running.") end
     maze_stop()
 end
 
 function maze_trip_active()
-    return _trip ~= nil
+    return _trip ~= nil or _atrip ~= nil
 end
 
 -- Out of the maze: hand the rest of the way back to the mapper. Not if
@@ -568,13 +583,18 @@ function maze_continue(target, generation)
     if generation == _generation and type(do_mapper_goto) == "function" then do_mapper_goto(tostring(target)) end
 end
 
+-- The maze part of a walk is over; a link it was leading to carries on.
+local function end_maze()
+    _trip, _generation = nil, _generation + 1
+end
+
 local function follow_trip(room, moved)
     if not _trip.entered and maze_now() - _trip.started > ENTRY_LIMIT then
         end_trip()                       -- the run to the maze was given up
         return
     end
     if room.rmid == _trip.target then
-        end_trip()                       -- arrival itself is noticed elsewhere
+        end_maze()                       -- arrival itself is noticed elsewhere
         return
     end
     if room.arid ~= _trip.area then
@@ -593,7 +613,7 @@ local function follow_trip(room, moved)
     if mapper_reaches(room.rmid, _trip.target) then
         local target = _trip.target
         InfoNote("SnD: maze: you are through. Carrying on to room ", target, ".")
-        end_trip()
+        end_maze()
         DoAfterSpecial(0.5, string.format("maze_continue(%d, %d)", target, _generation),
                        sendto.script)
     elseif advice(room) then
@@ -605,10 +625,285 @@ local function follow_trip(room, moved)
     end
 end
 
+local function room_area(uid)
+    local area
+    if not mapper_db_file then return nil end
+    local mapdb = sqlite3.open(mapper_db_file)
+    pcall(function()
+        for r in mapdb:nrows("SELECT area FROM rooms WHERE uid = " .. fixsql(tostring(uid))) do
+            area = r.area
+        end
+    end)
+    mapdb:close()
+    return area
+end
+
+-- Is there a learned way through a maze from 'from' to 'to'?
+local function maze_reaches(from, to)
+    if not guide_on() then return false end
+    local area = room_area(to)
+    if not area then return false end
+    local graph = load_graph(area)
+    if next(graph.maze) == nil then return false end
+    local entrance = find_entrance(graph, from, to)
+    return entrance ~= nil, entrance, graph, area
+end
+
+-- Run to the maze (or start at once) and guide the walk to 'target'.
+local function start_maze(target, area, graph, here, entrance)
+    _trip = { target = target, area = area, graph = graph, entered = false,
+              started = maze_now(), took = {} }
+    if entrance == here then
+        _trip.entered = true
+        InfoNote("SnD: maze: the way to room ", target, " is through this maze.")
+        maze_guide_now()
+    else
+        InfoNote("SnD: maze: the mapper has no path to room ", target, ", but there is a way ",
+                 "through a maze. Running to ", tostring(graph.name[entrance] or "it"),
+                 " (", entrance, "); guidance starts there.")
+        do_mapper_goto(tostring(entrance))
+    end
+end
+
+-- ─── ACTION LINKS ('xset alink') ─────────────────────────────────────────────
+-- A one-way way between two rooms that needs something done by hand (a kill, a
+-- lever) which a custom exit cannot hold or time. Recorded by doing it once;
+-- afterwards S&D walks to the first room, says what to do, and carries on from
+-- the second. It never performs the action for you again.
+
+local ALINK_SQL = "CREATE TABLE IF NOT EXISTS action_links (" ..
+    "fromuid INTEGER NOT NULL, touid INTEGER NOT NULL, command TEXT NOT NULL, " ..
+    "PRIMARY KEY (fromuid, touid))"
+
+local function with_alinks(what, fn)
+    local db = db_open()
+    local ok, err = pcall(function()
+        dbcheck(db, db:exec(ALINK_SQL), "action_links: create")
+        fn(db)
+    end)
+    db_close(db)
+    if not ok then ErrorNote("SnD: alink " .. what .. " failed: " .. tostring(err)) end
+    return ok
+end
+
+local function all_alinks()
+    local out = {}
+    with_alinks("read", function(db)
+        for r in db:nrows("SELECT fromuid, touid, command FROM action_links ORDER BY fromuid, touid") do
+            out[#out + 1] = { from = tonumber(r.fromuid), to = tonumber(r.touid), command = r.command }
+        end
+    end)
+    return out
+end
+
+-- Action links, and room links in both directions (no command: nothing to do
+-- there but get across).
+local function all_hops()
+    local out = all_alinks()
+    local db = db_open()
+    pcall(function()                     -- the table may not exist yet
+        for r in db:nrows("SELECT room1, room2 FROM room_links ORDER BY room1, room2") do
+            local a, b = tonumber(r.room1), tonumber(r.room2)
+            out[#out + 1] = { from = a, to = b }
+            out[#out + 1] = { from = b, to = a }
+        end
+    end)
+    db_close(db)
+    return out
+end
+
+-- The first link to take from 'here' toward 'target', or nil. Works back from
+-- the target, so the shortest chain of links wins, then the nearest.
+local function plan_alink(here, target)
+    local left = all_hops()
+    if #left == 0 or type(pathing_distances) ~= "function" or mapper_reaches(here, target) then return nil end
+    local goals = { target }
+    while #goals > 0 do
+        local found, rest = {}, {}
+        for _, link in ipairs(left) do
+            local leads = false
+            for _, goal in ipairs(goals) do
+                if mapper_reaches(link.to, goal) or maze_reaches(link.to, goal) then leads = true break end
+            end
+            local into = leads and found or rest
+            into[#into + 1] = link
+        end
+        local best, best_d
+        goals = {}
+        for _, link in ipairs(found) do
+            local d = link.from == here and 0 or pathing_distances(here, { link.from })[tostring(link.from)]
+            if not d and maze_reaches(here, link.from) then d = 1e9 end
+            if d and (not best_d or d < best_d) then best, best_d = link, d end
+            goals[#goals + 1] = link.from
+        end
+        if best then return best end
+        left = rest
+    end
+end
+
+local function say_action()
+    local link = _atrip.link
+    _atrip.arrived, _atrip.since = true, maze_now()
+    if not link.command then
+        InfoNote("SnD: link: the mapper stops here. Make your way to room ", link.to,
+                 " yourself; the walk carries on when you enter it. ('mstop' gives up.)")
+        return
+    end
+    _alast = { from = link.from, to = link.to, at = maze_now() }
+    InfoNote("SnD: alink: do this yourself: ", link.command, "  -- the walk carries on when you reach room ",
+             link.to, ". ('mstop' gives up; 'xset alink delete' forgets this link.)")
+end
+
+local function alink_takeover(target)
+    local here = tonumber(gmcp("room.info.num"))
+    if not here or here == target then return false end
+    local link = plan_alink(here, target)
+    if not link then return false end
+    -- A learned maze route beats being told to cross a room link yourself.
+    if not link.command and maze_reaches(here, target) then return false end
+    _atrip = { target = target, link = link, started = maze_now() }
+    if link.from == here then
+        say_action()
+    else
+        InfoNote("SnD: link: the way to room ", target, " goes through a link. Running to room ", link.from, ".")
+        local through, entrance, graph, area = false, nil, nil, nil
+        if not mapper_reaches(here, link.from) then
+            through, entrance, graph, area = maze_reaches(here, link.from)
+        end
+        if through then start_maze(link.from, area, graph, here, entrance)
+        else do_mapper_goto(tostring(link.from)) end
+    end
+    return true
+end
+
+-- On the far side: the next link, or the mapper.
+function alink_continue(target, generation)
+    if generation ~= _generation then return end
+    if not maze_takeover(target) then do_mapper_goto(tostring(target)) end
+end
+
+-- For walks started without maze_takeover.
+function alink_drop_capture()
+    drop_capture("a new walk started first")
+end
+
+local function alink_on_room(uid)
+    if _acap and maze_now() - _acap.at > ALINK_LIMIT then drop_capture("no new room followed it") end
+    if _acap and uid ~= _acap.from then
+        local cap = _acap
+        _acap = nil
+        if with_alinks("save", function(db)
+            -- Recording the same action again replaces where it led before.
+            dbcheck(db, db:exec(string.format("DELETE FROM action_links WHERE fromuid = %d AND command = %s",
+                cap.from, fixsql(cap.command))), "action_links: replace")
+            dbcheck(db, db:exec(string.format(
+                "INSERT OR REPLACE INTO action_links (fromuid, touid, command) VALUES (%d, %d, %s)",
+                cap.from, uid, fixsql(cap.command))), "action_links: add")
+        end) then
+            _alast = { from = cap.from, to = uid, at = maze_now() }
+            InfoNote("SnD: alink: linked room ", cap.from, " -> ", uid, " by '", cap.command,
+                     "'. If that was not the way through, type 'xset alink delete'.")
+        end
+    end
+
+    local trip = _atrip
+    if not trip then return end
+    if not trip.arrived then
+        if uid == trip.link.from then say_action()
+        elseif uid == trip.target or (not _trip and maze_now() - trip.started > ENTRY_LIMIT) then end_trip() end
+        return
+    end
+    if not trip.link.command and not _trip and maze_now() - trip.since > RLINK_LIMIT then
+        InfoNote("SnD: link: gave up waiting for room ", trip.link.to, ". 'go' starts again.")
+        end_trip()
+        return
+    end
+    if uid == trip.link.from then return end
+    -- A room link is crossed by hand, through whatever rooms lie between.
+    if uid ~= trip.link.to and not trip.link.command then return end
+    if uid ~= trip.link.to then
+        InfoNote("SnD: alink: that led to room ", uid, ", not ", trip.link.to, " -- stopped. 'go' tries again.")
+        end_trip()
+        return
+    end
+    end_trip()
+    if uid ~= trip.target then
+        DoAfterSpecial(0.5, string.format("alink_continue(%d, %d)", trip.target, _generation), sendto.script)
+    end
+end
+
+local function alink_delete()
+    if _acap then
+        InfoNote("SnD: alink: no longer waiting to link '", _acap.command, "'. Nothing was saved.")
+        _acap = nil
+        return
+    end
+    local here, doomed = tonumber(gmcp("room.info.num")), {}
+    -- The one just recorded or used first: after it goes wrong you are no
+    -- longer where it starts, and the room you are in may have a good link.
+    if _alast and (here == _alast.to or maze_now() - _alast.at <= ALINK_LIMIT) then
+        doomed[1] = _alast
+    else
+        for _, link in ipairs(all_alinks()) do
+            if link.from == here then doomed[#doomed + 1] = link end
+        end
+    end
+    if #doomed == 0 then
+        InfoNote("SnD: alink: no link starts in this room.")
+        return
+    end
+    end_trip()
+    for _, link in ipairs(doomed) do
+        if with_alinks("delete", function(db)
+            dbcheck(db, db:exec(string.format("DELETE FROM action_links WHERE fromuid = %d AND touid = %d",
+                link.from, link.to)), "action_links: delete")
+        end) then
+            InfoNote("SnD: alink: removed the link ", link.from, " -> ", link.to, ".")
+        end
+    end
+    _alast = nil
+end
+
+-- Alias handler: 'xset alink [<command> | delete]'
+function xset_alink(name, line, wildcards)
+    local arg = Trim(wildcards.arg or "")
+    local here = tonumber(gmcp("room.info.num"))
+    if arg:lower() == "delete" then return alink_delete() end
+    if arg == "" then
+        local n = 0
+        for _, link in ipairs(all_alinks()) do
+            if link.from == here then
+                n = n + 1
+                InfoNote("SnD: alink: from here, '", link.command, "' leads to room ", link.to, ".")
+            end
+        end
+        if n == 0 then InfoNote("SnD: alink: no link starts in this room.") end
+        InfoNote("SnD: usage: xset alink <command>[;;<command>]  |  xset alink delete")
+        return
+    end
+    if not here or here <= 0 then
+        UsageNote("SnD: alink: this room has no room number, so it cannot be linked.")
+        return
+    end
+    end_trip()
+    _acap = { from = here, command = arg, at = maze_now() }
+    InfoNote("SnD: alink: the next room you reach will be linked to this one.")
+    send_exit(arg)
+end
+
 -- Every room.info from the game.
 function maze_on_room(current, previous)
     local room = snapshot(current)
-    if not room.rmid or room.rmid <= 0 then _here, _pending = nil, nil return end
+    if not room.rmid or room.rmid <= 0 then
+        drop_capture("it led to a room with no room number")
+        if _atrip and _atrip.arrived and _atrip.link.command then
+            InfoNote("SnD: alink: that led to a room with no room number -- stopped.")
+            end_trip()
+        end
+        _here, _pending = nil, nil
+        return
+    end
+    alink_on_room(room.rmid)
     local was, now = _here, maze_now()
     if _stepped then _stepped.waiting = false end
     _here = room
@@ -678,19 +973,6 @@ end
 
 -- ─── TAKING OVER A WALK ──────────────────────────────────────────────────────
 
-local function room_area(uid)
-    local area
-    if not mapper_db_file then return nil end
-    local mapdb = sqlite3.open(mapper_db_file)
-    pcall(function()
-        for r in mapdb:nrows("SELECT area FROM rooms WHERE uid = " .. fixsql(tostring(uid))) do
-            area = r.area
-        end
-    end)
-    mapdb:close()
-    return area
-end
-
 -- The marked maze start ('xset maze') to run to instead of 'target', or nil.
 --
 -- A player marks the start so one command gets them to the maze. It is used
@@ -736,6 +1018,8 @@ end
 function maze_takeover(rmid, arid, no_start)
     local target = tonumber(rmid)
     end_trip()                      -- a new walk replaces any guidance
+    drop_capture("a new walk started first")
+    if target and alink_takeover(target) then return true end
     if not target or type(pathing_distances) ~= "function" then return false end
     local here = tonumber(gmcp("room.info.num"))
     if not here or here == target then return false end
@@ -751,18 +1035,7 @@ function maze_takeover(rmid, arid, no_start)
     local guiding = guide_on() and not reaches
     local entrance = guiding and find_entrance(graph, here, target)
     if entrance then
-        _trip = { target = target, area = area, graph = graph, entered = false,
-                  started = maze_now(), took = {} }
-        if entrance == here then
-            _trip.entered = true
-            InfoNote("SnD: maze: the way to room ", target, " is through this maze.")
-            maze_guide_now()
-        else
-            InfoNote("SnD: maze: the mapper has no path to room ", target, ", but there is a way ",
-                     "through a maze. Running to ", tostring(graph.name[entrance] or "it"),
-                     " (", entrance, "); guidance starts there.")
-            do_mapper_goto(tostring(entrance))
-        end
+        start_maze(target, area, graph, here, entrance)
         return true
     end
 

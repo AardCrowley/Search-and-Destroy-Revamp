@@ -6,11 +6,14 @@
 -- navigation.lua (gotoList, goto_number).
 
 require "movewindow"
+require "scrollbar"
 
 local RL_WIN      = "snd_rl"
 local RL_W        = 480   -- default width
 local RL_MIN_W    = 300
 local RL_MIN_H    = 100
+local RL_SB_W = 10
+local _sb     = nil
 local RL_PAD      = 6
 local RL_MAX_ROWS = 18
 -- Hotspots are matched in name order: this one lies under the rows.
@@ -117,8 +120,19 @@ local function add_spot(id, x1, y1, x2, y2, up, tip, cursor)
     WindowScrollwheelHandler(RL_WIN, id, "snd_rl_scroll")
 end
 
+function snd_rl_menu(flags)
+    return type(snd_window_rclick) == "function" and snd_window_rclick(RL_WIN, flags)
+end
+
+function rooms_popup_reset()
+    if not _created then return end
+    _winfo.window_left, _winfo.window_top = 0, 0
+    WindowPosition(RL_WIN, 0, 0, _winfo.window_mode, _winfo.window_flags)
+end
+
 -- manual: the player scrolled, so do not pull the view back to the marker.
-local function draw(manual)
+local draw
+function draw(manual)
     if not _created then return end
     local normal, bold, small = xg_apply_fonts_to(RL_WIN)
     local P = xg_palette()
@@ -157,7 +171,9 @@ local function draw(manual)
     end
     _scroll = math.max(0, math.min(_scroll, #rows - shown))
 
-    add_spot(RL_BODY_HS, 0, top, width, height)
+    local cut = #rows > shown
+    local edge = width - (cut and RL_SB_W + 4 or 0)
+    add_spot(RL_BODY_HS, 0, top, edge, height, "snd_rl_menu")
     local y = top + 4
     if #rows == 0 then
         WindowText(RL_WIN, small, "No room list.", RL_PAD, y + 2, width - RL_PAD, 0, P.dim, false)
@@ -166,7 +182,7 @@ local function draw(manual)
     for k = _scroll + 1, _scroll + shown do
         local r = rows[k]
         if r.current then
-            xg_round_box(RL_WIN, RL_PAD - 2, y, width - RL_PAD + 2, y + row_h, P.sel, P.edge)
+            xg_round_box(RL_WIN, RL_PAD - 2, y, edge - RL_PAD + 2, y + row_h, P.sel, P.edge)
         end
         local font = r.current and bold or normal
         local colour = r.current and P.text or (r.visited and P.dim or P.text)
@@ -174,7 +190,7 @@ local function draw(manual)
         WindowText(RL_WIN, font, mark, RL_PAD + 2, y + 2, 0, 0,
                    r.visited and not r.current and P.good or colour, false)
         WindowText(RL_WIN, font, tostring(r.index), RL_PAD + 16, y + 2, 0, 0, colour, false)
-        local right = width - RL_PAD
+        local right = edge - RL_PAD
         if r.pct and r.pct > 0 then
             local pct = string.format("%.0f%%", r.pct * 100)
             right = right - WindowTextWidth(RL_WIN, font, pct)
@@ -190,9 +206,26 @@ local function draw(manual)
         end
         local name = (r.mz and "[MZ] " or "") .. strip_colours(r.name)
         WindowText(RL_WIN, font, name, RL_PAD + 42, y + 2, right - 6, 0, colour, false)
-        add_spot("snd_rl_row_" .. r.index, 0, y, width, y + row_h, "snd_rl_row_click",
+        add_spot("snd_rl_row_" .. r.index, 0, y, edge, y + row_h, "snd_rl_row_click",
                  "go " .. r.index, miniwin.cursor_hand)
         y = y + row_h
+    end
+
+    if cut and ScrollBar then
+        local x = width - RL_SB_W - 3
+        -- Ending above the resize grip, which would otherwise lie under its arrow.
+        if not _sb then
+            _sb = ScrollBar.new(RL_WIN, "rl", x, top + 2, x + RL_SB_W, height - 17)
+            _sb:addUpdateCallback(nil, function(step) _scroll = step - 1; draw(true) end)
+        else
+            _sb:setRect(x, top + 2, x + RL_SB_W, height - 17)
+        end
+        _sb:setScroll(_scroll + 1, shown, #rows, true)
+        _sb:draw(true)
+    elseif _sb then
+        _sb.keepscrolling = ""   -- a held arrow would draw it again
+        _sb:unInit()
+        _sb = nil
     end
 
     local legend = "> headed to   + visited"
@@ -227,16 +260,21 @@ local function open()
         load_size()
         local sx = tonumber(GetInfo(281)) or 1920
         _winfo = movewindow.install(RL_WIN, miniwin.pos_top_left,
-            miniwin.create_absolute_location, false, nil, nil,
+            miniwin.create_absolute_location, false, nil, { mouseup = snd_rl_menu },
             { x = math.max(0, sx - _width - 40), y = 80 })
         -- A place saved for a narrower window can hang off the right edge.
         local left = math.max(0, math.min(_winfo.window_left, sx - _width))
-        WindowCreate(RL_WIN, left, _winfo.window_top, _width, 100,
+        local sy = tonumber(GetInfo(280)) or 1080
+        local top = math.max(0, math.min(_winfo.window_top, sy - RL_MIN_H))
+        _winfo.window_left, _winfo.window_top = left, top
+        WindowCreate(RL_WIN, left, top, _width, 100,
             _winfo.window_mode, _winfo.window_flags, Theme.SECONDARY_BODY)
         _created = true
     end
+    local was = is_shown()
     WindowShow(RL_WIN, true)
     draw()
+    if not was and type(z_order_boost) == "function" then z_order_boost(RL_WIN) end
 end
 
 -- Redraw an open window; close it if it has been switched off in settings.
@@ -312,6 +350,7 @@ end
 function rooms_popup_destroy()
     if not _created then return end
     if WindowInfo(RL_WIN, 1) then WindowDelete(RL_WIN) end
+    _sb = nil
     _created, _spots = false, {}
 end
 
@@ -335,6 +374,7 @@ local function right_click(flags)
 end
 
 function snd_rl_row_click(flags, hotspot_id)
+    if snd_rl_menu(flags) then return end
     if right_click(flags) then return end
     local index = tostring(hotspot_id):match("^snd_rl_row_(%d+)$")
     if index then goto_number(nil, nil, { index = index }) end
@@ -364,7 +404,8 @@ function snd_rl_resize_up()
     SaveState()
 end
 
-function snd_rl_close_click()
+function snd_rl_close_click(flags)
+    if snd_rl_menu(flags) then return end
     if _created then WindowShow(RL_WIN, false) end
 end
 
@@ -374,5 +415,6 @@ function snd_rl_scroll(flags, hotspot_id)
     local to = math.max(0, math.min(max, _scroll + step))
     if to == _scroll then return end
     _scroll = to
+    if _sb then _sb.step = to + 1 end
     draw(true)
 end

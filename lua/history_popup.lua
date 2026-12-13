@@ -146,7 +146,7 @@ function hp_draw()
         y = y + blocks[i].h
     end
 
-    add_spot(HP_BODY_HS, 0, top, _hp_width - (need_sb and HP_SB_W + 6 or 0), bottom)
+    add_spot(HP_BODY_HS, 0, top, _hp_width - (need_sb and HP_SB_W + 6 or 0), bottom, "snd_hp_menu")
     for _, id in ipairs(spots) do _hp_spots[#_hp_spots + 1] = id end
     for _, id in ipairs(_hp_spots) do WindowScrollwheelHandler(HP_WIN, id, "snd_hp_scroll") end
 
@@ -166,6 +166,7 @@ function hp_draw()
         _hp_sb:setScroll(_hp_scroll + 1, math.max(1, #blocks - max_off), #blocks, true)
         _hp_sb:draw(true)
     elseif _hp_sb then
+        _hp_sb.keepscrolling = ""
         _hp_sb:unInit()
         _hp_sb = nil
     end
@@ -217,7 +218,7 @@ function hp_open(tab)
         _hp_width  = math.max(HP_MIN_W, tonumber(GetVariable("snd_hp_w")) or HP_DEF_W)
         _hp_height = math.max(HP_MIN_H, tonumber(GetVariable("snd_hp_h")) or HP_DEF_H)
         _hp_winfo = movewindow.install(HP_WIN, miniwin.pos_top_left,
-            miniwin.create_absolute_location, false, nil, nil,
+            miniwin.create_absolute_location, false, nil, { mouseup = snd_hp_menu },
             { x = math.max(0, math.floor((sx - _hp_width) / 2)),
               y = math.max(0, math.floor((sy - _hp_height) / 2)) })
         WindowCreate(HP_WIN, _hp_winfo.window_left, _hp_winfo.window_top,
@@ -229,6 +230,7 @@ function hp_open(tab)
     _hp_scroll = 0
     WindowShow(HP_WIN, true)
     hp_draw()
+    if type(z_order_boost) == "function" then z_order_boost(HP_WIN) end
 end
 
 function hp_close()
@@ -252,14 +254,20 @@ function hp_destroy()
     _hp_created, _hp_sb, _hp_spots = false, nil, {}
 end
 
--- ─── HOTSPOT CALLBACKS ───────────────────────────────────────────────────────
-
-local function right_click(flags)
-    return bit.band(flags or 0, miniwin.hotspot_got_rh_mouse or 0) ~= 0
+function hp_reset_position()
+    if not _hp_created then return end
+    _hp_winfo.window_left, _hp_winfo.window_top = 0, 0
+    WindowPosition(HP_WIN, 0, 0, _hp_winfo.window_mode, _hp_winfo.window_flags)
 end
 
+function snd_hp_menu(flags)
+    return type(snd_window_rclick) == "function" and snd_window_rclick(HP_WIN, flags)
+end
+
+-- ─── HOTSPOT CALLBACKS ───────────────────────────────────────────────────────
+
 function snd_hp_tab_click(flags, hotspot_id)
-    if right_click(flags) then return end
+    if snd_hp_menu(flags) then return end
     local key = tostring(hotspot_id):match("^snd_hp_tab_(%a+)$")
     if not key then return end
     _hp_tab, _hp_scroll = key, 0
@@ -267,7 +275,7 @@ function snd_hp_tab_click(flags, hotspot_id)
 end
 
 function snd_hp_reset_click(flags, hotspot_id)
-    if right_click(flags) then return end
+    if snd_hp_menu(flags) then return end
     if utils.msgbox("Start these totals again from now?\n\nNo history is deleted.",
                     "Search & Destroy", "yesno", "?", 2) ~= "yes" then
         return
@@ -277,7 +285,8 @@ function snd_hp_reset_click(flags, hotspot_id)
     hp_draw_if_open()
 end
 
-function snd_hp_close_click()
+function snd_hp_close_click(flags)
+    if snd_hp_menu(flags) then return end
     hp_close()
 end
 

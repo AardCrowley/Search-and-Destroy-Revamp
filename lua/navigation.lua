@@ -276,7 +276,28 @@ local function walk_just_sent(room)
     return true
 end
 
+-- True when the map graph says the mapper cannot get there. It would only print
+-- its "could not find a path" search, which reads as "there is no way" even when
+-- S&D knows one through links.
+local function held_back(rmid)
+    local here, to = tonumber(gmcp("room.info.num")), tonumber(rmid)
+    if not here or here <= 0 or not to or here == to then return false end
+    if type(pathing_ready) ~= "function" or not pathing_ready() then return false end
+    if pathing_walkable(here, to) then return false end
+    local d = pathing_linked_distances(here, { to })[tostring(to)]
+    InfoNote("SnD: no walkable path to room ", to, ".",
+             d and (" A path does exist through linked rooms (" .. d .. " hops); " ..
+                    "S&D has no way to walk all of it for you.") or "")
+    if type(Hyperlink) == "function" then
+        Hyperlink("mapper goto " .. to, "  [try the mapper anyway]", "Ask the mapper to walk there",
+                  "#00B4E0", "", false, true)
+        print("")
+    end
+    return true
+end
+
 function do_mapper_goto(rmid, speed)
+    if held_back(rmid) then return end
     _walk_sent = { room = tonumber(rmid), at = walk_clock() }
     if speed == "walk" then
         Execute("mapper walkto " .. rmid)
@@ -1484,6 +1505,7 @@ end
 -- ─── VIDBLAIN NAVIGATION ─────────────────────────────────────────────────────
 
 function vidblain_nav(rmid, arid, no_maze_start)
+    if type(alink_drop_capture) == "function" then alink_drop_capture() end
     vidblain_nav_tbl = {i=0, j=0, k=0, rmid=rmid, arid=arid, stat=current_character_state,
                         no_maze_start=no_maze_start}
     EnableTimer("execute_in_area_timer",  false)

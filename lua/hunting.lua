@@ -55,9 +55,11 @@ function qw_noarg()
         InfoNote("\nSnD: Quick-where has no target. Use 'xcp', 'qw <mob>', or 'ht <mob>'.\n")
         return
     end
-    if qw.exact then
+    -- By what is targeted now, not by how the last search was run.
+    if has_activity_target() then
         qw_exact(qw.index)
     else
+        qw.exact = false          -- or the old target's name is still matched
         do_quick_where(qw.index or 1, current_target.keyword)
     end
 end

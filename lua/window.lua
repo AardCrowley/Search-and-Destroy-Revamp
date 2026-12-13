@@ -872,7 +872,7 @@ end
 -- be seen rather than deduced from a command that quietly does nothing.
 LIST_COLUMNS = {
     { key = "hops", setting = "col_show_hops", label = "Hops", default = "on",
-      desc = "hops from the previous stop (needs route optimization)" },
+      desc = "hops from the previous stop, * through links (needs route optimization)" },
     { key = "diff", setting = "col_show_diff", label = "Diff", default = "on",
       desc = "difficulty of reaching the mob, 1-5" },
     { key = "kw",   setting = "col_show_kw",   label = "Kw",   default = "off",
@@ -1062,7 +1062,7 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
     -- Populated by optimize_target_order; nil when pathing did not run.
     local hops = entry.path_hops
     if c.hops and hops and hops < 99999 then
-        WindowText(win, FONT_ID, tostring(hops), c.hops, ty, 0, 0, P.idle, false)
+        WindowText(win, FONT_ID, tostring(hops) .. (entry.path_linked and "*" or ""), c.hops, ty, 0, 0, P.idle, false)
     elseif c.hops and hops then
         WindowText(win, FONT_ID, "?", c.hops, ty, 0, 0, P.dim, false)
     end
@@ -1261,6 +1261,7 @@ local function draw_alt_row(entry, k, alt, index, row_x, row_y, row_h, row_right
 end
 
 function snd_alt_toggle_click(flags, hotspot_id)
+    if snd_win_rclick(flags) then return end
     local idx = tonumber(tostring(hotspot_id):match("^snd_alt_toggle_(%d+)$"))
     if idx then Execute("xset mobarea toggle " .. idx) end
 end
@@ -1269,11 +1270,9 @@ function snd_alt_click(flags, hotspot_id)
     local idx, k = tostring(hotspot_id):match("^snd_alt_(%d+)_(%d+)$")
     if not idx then return end
     if bit.band(flags, miniwin.hotspot_got_rh_mouse) ~= 0 then
-        local result = WindowMenu(win, WindowInfo(win, 14), WindowInfo(win, 15),
-                                  "Not this area (never)")
-        if result == "Not this area (never)" then
+        snd_window_rclick(win, flags, { { "Not this area (never)", function()
             Execute("xset mobarea strike " .. idx .. " " .. k)
-        end
+        end } })
     else
         Execute("xset mobarea use " .. idx .. " " .. k)
     end
@@ -1763,7 +1762,7 @@ local function tiles_tab_height()
 end
 
 function snd_panel_head_click(flags, hotspot_id)
-    if bit.band(flags or 0, miniwin.hotspot_got_rh_mouse or 0) ~= 0 then return end
+    if snd_win_rclick(flags) then return end
     local section = tostring(hotspot_id):match("^snd_panel_head_(%a+)$")
     if not section then return end
     snd_set_setting(section_setting(_active_tab, section),
@@ -1772,6 +1771,7 @@ function snd_panel_head_click(flags, hotspot_id)
 end
 
 function snd_quest_reset_click(flags, hotspot_id)
+    if snd_win_rclick(flags) then return end
     if utils.msgbox("Start these totals again from now?\n\nNo history is deleted.",
                     "Search & Destroy", "yesno", "?", 2) ~= "yes" then
         return
@@ -2141,10 +2141,12 @@ end
 -- xg_draw_window() only shows the button at all on the cp/gq tabs, so
 -- reaching here with anything else would mean a stale hotspot; do nothing.
 function snd_settings_click(flags, hotspot_id)
+    if snd_win_rclick(flags) then return end
     if type(sp_toggle) == "function" then sp_toggle() else Execute("snd settings") end
 end
 
 function snd_info_reset_click(flags, hotspot_id)
+    if snd_win_rclick(flags) then return end
     if _active_tab == "cp" and type(do_cp_info) == "function" then
         do_cp_info()
     elseif _active_tab == "gq" and type(do_gq_info) == "function" then
@@ -2209,16 +2211,19 @@ local function announce_tnl_cutoff()
 end
 
 function snd_tnl_up_click(flags, hotspot_id)
+    if snd_win_rclick(flags) then return end
     set_tnl_cutoff((tonumber(anex_tnl_cutoff) or 0) + TNL_STEP)
     announce_tnl_cutoff()
 end
 
 function snd_tnl_down_click(flags, hotspot_id)
+    if snd_win_rclick(flags) then return end
     set_tnl_cutoff((tonumber(anex_tnl_cutoff) or 0) - TNL_STEP)
     announce_tnl_cutoff()
 end
 
 function snd_tnl_off_click(flags, hotspot_id)
+    if snd_win_rclick(flags) then return end
     set_tnl_cutoff(0)
     announce_tnl_cutoff()
 end
@@ -2375,6 +2380,10 @@ function snd_row_right_click_menu(idx)
         items[#items + 1] = { action = "reroll", label = "Reroll This Target (Premonition)" }
     end
 
+    items[#items + 1] = { action = "sep" }
+    items[#items + 1] = { action = "bring_front", label = "Bring To Front" }
+    items[#items + 1] = { action = "send_back",   label = "Send To Back" }
+
     local parts, label_map = {}, {}
     for _, it in ipairs(items) do
         if it.action == "sep" then parts[#parts + 1] = "-"
@@ -2385,6 +2394,8 @@ function snd_row_right_click_menu(idx)
                               table.concat(parts, "|"))
     if not result or result == "" then return end
     local action = label_map[result]
+    if action == "bring_front" then z_order_boost(win) return end
+    if action == "send_back" then z_order_drop(win) return end
 
     if     action == "unique_mob" then
         -- Only a mark: the list is neither rebuilt nor re-routed.
@@ -2470,6 +2481,10 @@ function snd_tab_right_click_menu(key)
     items[#items + 1] = { action = "font_pick",     label = "Change Font..." }
     items[#items + 1] = { action = "font_reset",    label = "Reset Font"     }
 
+    items[#items + 1] = { action = "sep" }
+    items[#items + 1] = { action = "bring_front", label = "Bring To Front" }
+    items[#items + 1] = { action = "send_back",   label = "Send To Back" }
+
     local parts     = {}
     local label_map = {}
     for _, it in ipairs(items) do
@@ -2486,6 +2501,8 @@ function snd_tab_right_click_menu(key)
     if not result or result == "" then return end
 
     local action = label_map[result]
+    if action == "bring_front" then z_order_boost(win) return end
+    if action == "send_back" then z_order_drop(win) return end
     if action == "toggle_tab" then
         snd_set_setting("tab_show_" .. key, is_tab_visible(key) and "off" or "on", false)
         ensure_active_tab_visible(); xg_draw_window()
@@ -2579,6 +2596,27 @@ function snd_win_mouse_up(flags, hotspot_id)
     return true
 end
 
+-- For hotspots with a job of their own: a right click opens the window's menu.
+function snd_win_rclick(flags)
+    if type(flags) ~= "number" or not miniwin.hotspot_got_rh_mouse
+    or bit.band(flags, miniwin.hotspot_got_rh_mouse) == 0 then return false end
+    snd_win_mouse_up(flags)
+    return true
+end
+
+local function to_front()
+    if type(z_order_boost) == "function" then z_order_boost(win) end
+end
+
+-- 'xset winreset': the main window anew, and the other windows to the corner.
+function xset_winreset()
+    xg_create_window()
+    if scan_popup_reset then scan_popup_reset() end
+    if rooms_popup_reset then rooms_popup_reset() end
+    if hp_reset_position then hp_reset_position() end
+    if sp_reset_position then sp_reset_position() end
+end
+
 -- ─── SHOW / HIDE ─────────────────────────────────────────────────────────────
 
 function xg_show_window()
@@ -2590,10 +2628,12 @@ function xg_show_window()
         xg_create_window()
     end
     WindowShow(win, true)
+    to_front()
     snd_set_setting("xgui_window_onoff", "on", false)
 end
 
-function xg_hide_window()
+function xg_hide_window(flags)
+    if snd_win_rclick(flags) then return end
     -- No existence guard: WindowShow on a deleted handle is already a no-op,
     -- and a guard here would only make "hide" depend on module-local state
     -- that nothing outside can observe.
@@ -2985,6 +3025,9 @@ function xg_create_window()
 
     WindowShow(win, snd_get_setting("xgui_window_onoff", "on") == "on")
     xg_draw_window()
+    if snd_get_setting("xgui_window_onoff", "on") == "on" and type(z_order_boost) == "function" then
+        z_order_boost(win)
+    end
     -- Now (quietly) so 'xset winreset' acts at once, and again after the
     -- output area has had time to reach its size.
     xg_check_window_position(true)

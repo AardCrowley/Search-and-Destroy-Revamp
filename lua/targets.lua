@@ -706,7 +706,7 @@ local function keep_previous_order(old)
     for i, e in ipairs(old or {}) do
         local k = row_key(e)
         places[k] = places[k] or {}
-        table.insert(places[k], { at = i, hops = e.path_hops })
+        table.insert(places[k], { at = i, hops = e.path_hops, linked = e.path_linked })
     end
     local used = {}
     for _, e in ipairs(main_target_list) do
@@ -714,7 +714,7 @@ local function keep_previous_order(old)
         local p = places[k] and places[k][(used[k] or 0) + 1]
         if not p then return false end
         used[k] = (used[k] or 0) + 1
-        e._was, e.path_hops = p.at, p.hops
+        e._was, e.path_hops, e.path_linked = p.at, p.hops, p.linked
     end
     table.sort(main_target_list, function(a, b) return a._was < b._was end)
     for _, e in ipairs(main_target_list) do e._was = nil end
@@ -1110,7 +1110,7 @@ function target_use_alt(n, k)
     if e.link_type == "unknown" then e.link_type = "room" end
     target_area_choice[tostring(e.mob):lower()] = e.arid
     if type(gmkw) == "function" then e.kw = gmkw(e.mob, e.arid) end
-    e.rlink_note, e.pinned_room, e.path_hops = nil, nil, nil
+    e.rlink_note, e.pinned_room, e.path_hops, e.path_linked = nil, nil, nil, nil
     local one = { e }
     for _, f in ipairs{ attach_priority_rooms, attach_difficulty, attach_tag_marks,
                         attach_room_link_notes } do
@@ -1766,7 +1766,7 @@ function print_target_links(list)
 
         -- Hop count from previous stop (set by optimize_target_order).
         if v.path_hops then
-            local hops_str = v.path_hops < 99999 and tostring(v.path_hops) or "?"
+            local hops_str = v.path_hops < 99999 and tostring(v.path_hops) .. (v.path_linked and "*" or "") or "?"
             ColourTell("#4488AA", bg, "  " .. hops_str .. "h")
         end
 
@@ -2407,13 +2407,16 @@ end
 -- Works regardless of 'nohelp' setting — no sentinel line required.
 function on_gq_check_captured(captured_styles, start_line, end_line)
     gq_check_list = {}
-    local not_on_gq = false
+    local not_on_gq, not_started = false, false
     for _, ls in ipairs(captured_styles) do
         local text = styles_to_text(ls)
 
         -- Detect "not in a global quest" — bail out cleanly.
         if text:match("You are not in a global quest") then
             not_on_gq = true
+        end
+        if text:match("^Global [Qq]uest # %d+ has not yet started") then
+            not_started = true
         end
 
         -- "You still have to kill N * mob name (location)"
@@ -2430,6 +2433,8 @@ function on_gq_check_captured(captured_styles, start_line, end_line)
     if not_on_gq then
         replay_captured_styles(captured_styles)
         player_not_on_gq()
+    elseif not_started then
+        replay_captured_styles(captured_styles)   -- joined, nothing to load yet
     else
         gq_check_end()
     end
@@ -2466,7 +2471,7 @@ function player_is_on_gq()
 end
 
 function player_not_on_gq()
-    target_area_choice = {}
+    if player_on_gq == "yes" and player_on_cp ~= "yes" then target_area_choice = {} end
     _unmatched_kill.gq = nil   -- a kill nothing could match belonged to the activity that ended
     player_on_gq = "no"
     gq_join_pending = false
@@ -2654,12 +2659,13 @@ function send_cp_reroll(display_index, entry)
 end
 
 function player_not_on_cp()
-    target_area_choice = {}
     _unmatched_kill.cp = nil   -- a kill nothing could match belonged to the activity that ended
     -- The game says this again in answer to every later check; only the first
     -- time is the end of a campaign.
     local was_cp = player_on_cp == "yes" or current_activity == "cp" or _list_activity == "cp"
     player_on_cp = "no"
+    -- Areas picked with 'xset mobarea use' belong to whatever is running.
+    if was_cp and player_on_gq ~= "yes" then target_area_choice = {} end
     if type(xcp_refresh_done) == "function" then xcp_refresh_done("cp") end
     if type(rooms_popup_end) == "function" then rooms_popup_end("cp") end
     if type(scan_popup_hide) == "function" then scan_popup_hide() end
@@ -3113,8 +3119,11 @@ function quest_status_gmcp(q)
             next_quest_time  = os.time()
             ready_transition = true
         end
-        if type(xcp_clear_target) == "function" then xcp_clear_target(false) end
-        if type(qw_reset)         == "function" then qw_reset(false)          end
+        -- Only the quest's own target: a campaign or gquest one stays.
+        if is_quest_mob_targeted() then
+            if type(xcp_clear_target) == "function" then xcp_clear_target(false) end
+            if type(qw_reset)         == "function" then qw_reset(false)          end
+        end
 
     elseif q.action == "ready" or q.action == "timeout" then
         quest_target     = {qstat = "0"}

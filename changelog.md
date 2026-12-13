@@ -1,3 +1,49 @@
+# v6.2.0
+
+## New
+
+- **Paths count every link.** Room links, action links and learned maze
+  connections are now part of routing. A link can be anywhere on the way, not
+  only at the target. At a room link S&D stops, asks you to get across, and
+  carries on when you enter the linked room, or gives up after ten minutes.
+  A hop count marked `*` goes through links.
+- **No more mapper "could not find a path" block** on walks S&D starts. When
+  the mapper has no path, S&D says so in one line, says if a path does exist
+  through linked rooms, and offers a link to try the mapper anyway.
+- **All windows** (main, settings, statistics, scan, room list) have Bring To
+  Front and Send To Back on right-click, open in front, have a close button
+  and scroll when the contents do not fit. `xset winreset` also moves the
+  scan and room list windows to the top left.
+- **Action links: `xset alink`.** For rooms the mapper cannot reach because
+  you have to do something first, such as a kill that a custom exit cannot
+  hold. Type `xset alink kill bob` where it is done: the command is sent once
+  and the next room you reach is linked. Later walks take you to that room,
+  tell you what to do (it is not sent for you), and carry on when you arrive.
+  `xset alink delete` cancels or removes a wrong one. Separate several
+  commands with `;;`. See `xhelp xset alink`.
+
+## Bug Fixes
+
+- **Quest end** no longer clears a campaign or gquest target you have set.
+- **`gq check` on a gquest that has not started** no longer marks you as
+  running it, and shows the game's reply.
+- **Bare `qw`** searches for what is targeted now, not in the style of the last
+  search.
+- **`xset mobarea use`** choices are no longer forgotten when the other
+  activity reports that it is not running.
+- **`snd update`** leaves the plugin file alone when a module failed to
+  download, so running it again finishes the job.
+- **Window positions** moved just before disabling the plugin are kept, the
+  scan and room windows stay on screen, and history and settings come to the
+  front each time you open them.
+- **Maze guidance** no longer raises a script error in a room with no number,
+  and routes through unnumbered rooms are recognized.
+
+## Notes
+
+- Action links are stored in your own database; nothing needs setting up.
+- Room links you already have are used by the new routing as they are.
+
 # v6.1.0.2
 
 ## New

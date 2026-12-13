@@ -208,7 +208,7 @@ local TOPICS = {
         sections = {
             {
                 heading = "When you need one",
-                text    = "Most areas need no rlink at all, including most maze areas — only when a campaign or gquest names a SPECIFIC room the mapper cannot route to (most often one behind or inside a maze; see 'xset maze') does routing need help. Without a link, S&D falls all the way back to the area's start room for that target. A link just pairs two rooms — order does not matter, and either one can be typed first. Whichever room S&D is actually trying to reach at the time, it looks up the other side of the pair and routes to that one by mapper distance first, then treats you as arrived at the target from there, on foot.",
+                text    = "Most areas need no rlink at all, including most maze areas — only when a campaign or gquest names a SPECIFIC room the mapper cannot route to (most often one behind or inside a maze; see 'xset maze') does routing need help. Without a link, S&D falls all the way back to the area's start room for that target. The link can be anywhere on the way: S&D walks to one side, tells you to get across, and carries on when you enter the other; a hop count marked * goes through links. A link just pairs two rooms — order does not matter, and either one can be typed first. Whichever room S&D is actually trying to reach at the time, it looks up the other side of the pair and routes to that one by mapper distance first, then treats you as arrived at the target from there, on foot.",
             },
             {
                 heading = "xset rlink",
@@ -1067,6 +1067,33 @@ local TOPICS = {
             },
         },
         see_also = { "xset mark", "xrt|xrun" },
+    },
+
+    {
+        key      = "xset alink",
+        aliases  = { "alink", "xset alink delete" },
+        category = "Area Management",
+        syntax   = {
+            "xset alink <command>[;;<command>]  (do it now, and link where it takes you)",
+            "xset alink                         (show the links from this room)",
+            "xset alink delete                  (cancel, or forget a wrong link)",
+        },
+        summary  = "One-way links through a step you have to do yourself, such as a kill.",
+        sections = {
+            {
+                heading = "Recording",
+                text    = "Stand where the action is done and type it after 'xset alink', for example 'xset alink kill bob'.  S&D sends the command this one time, and the next room you reach is linked to the one you were in.  Separate several commands with ';;' (MUSHclient splits a single ';' before S&D sees it), as in 'xset alink open gate;;kill bob'.  Links are one-way.  The recording is dropped if you start another walk, type 'mstop', land in a room with no number, or reach no new room within three minutes.",
+            },
+            {
+                heading = "Using",
+                text    = "When the mapper has no path to where S&D is taking you and a link leads there, S&D walks to the link's room and tells you what to do.  It does not send the command again: you do it.  Once you reach the linked room the walk carries on.  Ending up anywhere else, or 'mstop', gives the walk up.",
+            },
+            {
+                heading = "When it went wrong",
+                text    = "If you died, fled or were moved some other way while recording, type 'xset alink delete'.  It cancels a recording still waiting.  Otherwise it removes the link recorded or used in the last three minutes (or whose far room you are still in); failing that, the links starting in this room.",
+            },
+        },
+        see_also = { "xset maze", "xset rlink" },
     },
 
     {

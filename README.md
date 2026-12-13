@@ -24,6 +24,7 @@ the commands you know still work; almost everything behind them is new. See
   - [Teaching it about the world](#teaching-it-about-the-world)
   - [Settings and housekeeping](#settings-and-housekeeping)
 - [What's new in v6](#whats-new-in-v6)
+  - [New in 6.2](#new-in-62)
   - [New in 6.1](#new-in-61)
   - [New in 6.0.9](#new-in-609)
 - [Updating](#updating)
@@ -261,6 +262,7 @@ Everything below is documented there in more detail.
 | `xw <mob>` | Send a series of `where N.mob` commands to find every instance |
 | `kk` / `ak` / `qk` | Set or execute a quick-kill sequence on your current target |
 | `mstep` | Move one room through a maze S&D is guiding you through |
+| `xset alink <command>` | Link two rooms through a step you do yourself, such as a kill (`delete` undoes) |
 | `qs` | Scan for your target, the way `xset smartscan` says |
 
 ### Teaching it about the world
@@ -287,6 +289,7 @@ persistent.
 |---|---|
 | `snd settings` | Open the point-and-click settings window |
 | `xset win` | Show, hide, resize, or reset the miniwindow |
+| `xset winreset` | Put S&D's windows back at the top left |
 | `xset pathing` | Control campaign route optimization and express mob ordering |
 | `snd stats` | Per-level stats, a daily summary, or area kill counts; add `win` to open them in a window |
 | `snd history` | Your recent campaigns, quests and global quests; add `win` for the statistics window |
@@ -335,6 +338,26 @@ The changes users notice most:
 
 For the full list — every feature, every fix — run `snd changelog` in-game or
 read [changelog.md](changelog.md).
+
+### New in 6.2
+
+* **Paths through links.** Room links, action links and maze connections all
+  count in routes and hop counts. A hop count marked `*` goes through a link.
+  At a room link S&D stops, asks you to get across, and carries on when you
+  are through (it gives up after ten minutes).
+* **Action links.** `xset alink kill bob` records a one-way way through a room
+  that needs something done. Later walks stop there, tell you what to do (it
+  is not sent for you), and carry on once you are through.
+  `xset alink delete` removes a wrong one.
+* **No more mapper "could not find a path" block** on walks S&D starts. You
+  get one line, and a link to try the mapper anyway.
+* **Better windows.** Every window has Bring To Front / Send To Back on
+  right-click, opens in front and scrolls when needed. `xset winreset` brings
+  them back to the top left.
+* **Fixes.** A finished quest no longer clears your campaign or gquest target,
+  `gq check` before a gquest starts no longer counts you as running it, bare
+  `qw` searches for your current target, and `snd update` can be run again
+  after a failed download. The rest are in the changelog.
 
 ### New in 6.1
 
