@@ -1,3 +1,20 @@
+# v6.2.0.1
+
+## Changes
+
+- **`xcp` looks for a room first.** A target listed by area now goes to the
+  room its mob has been met in most, not just to the start of the area.
+- **No path, no dead stop.** When there is no path to the mob, S&D says so and
+  runs you to the start of its area, so you can find the mob from there.
+- **A target with no known location** no longer leaves the previous mob's
+  rooms loaded for `go` and `nx`.
+
+## Notes
+
+- The room is chosen from your own sightings and kills. A mob you have never
+  met has none yet, so S&D runs to the start of the area.
+- Linked rooms count as a path, as they did in 6.2.0.
+
 # v6.2.0
 
 ## New

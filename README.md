@@ -341,6 +341,8 @@ read [changelog.md](changelog.md).
 
 ### New in 6.2
 
+* **`xcp` finds the room** (6.2.0.1). It runs to where you have met the mob
+  most. With no path there, it says so and runs you to the start of the area.
 * **Paths through links.** Room links, action links and maze connections all
   count in routes and hop counts. A hop count marked `*` goes through a link.
   At a room link S&D stops, asks you to get across, and carries on when you

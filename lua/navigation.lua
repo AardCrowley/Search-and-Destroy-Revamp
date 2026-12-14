@@ -231,6 +231,7 @@ end
 -- speed: "walk" (no portals: mapper walkto) | nil / "run" (mapper goto)
 function goto_room_id(rmid, arid, speed, no_maze_start)
     -- A new walk: whatever was being guided is given up.
+    _by_hand = false
     if type(maze_stop) == "function" then maze_stop(true) end
     -- Do NOT fall back to the global 'speed' variable here.  The mapper plugin
     -- only accepts "mapper goto <roomid>" (no speed suffix); adding " run" breaks
@@ -253,7 +254,7 @@ function goto_room_id(rmid, arid, speed, no_maze_start)
         return
     end
 
-    do_mapper_goto(rmid, speed)
+    do_mapper_goto(rmid, speed, arid)
 end
 
 -- Send the mapper goto command.
@@ -276,6 +277,9 @@ local function walk_just_sent(room)
     return true
 end
 
+-- Set while the player has been left to walk there; no travel timeout then.
+local _by_hand = false
+
 -- True when the map graph says the mapper cannot get there. It would only print
 -- its "could not find a path" search, which reads as "there is no way" even when
 -- S&D knows one through links.
@@ -285,7 +289,7 @@ local function held_back(rmid)
     if type(pathing_ready) ~= "function" or not pathing_ready() then return false end
     if pathing_walkable(here, to) then return false end
     local d = pathing_linked_distances(here, { to })[tostring(to)]
-    InfoNote("SnD: no walkable path to room ", to, ".",
+    InfoNote("SnD: No path could be identified to room ", to, ".",
              d and (" A path does exist through linked rooms (" .. d .. " hops); " ..
                     "S&D has no way to walk all of it for you.") or "")
     if type(Hyperlink) == "function" then
@@ -296,8 +300,36 @@ local function held_back(rmid)
     return true
 end
 
-function do_mapper_goto(rmid, speed)
-    if held_back(rmid) then return end
+-- No path to where the mob should be: run to the start of its area and leave
+-- the rest to the player.
+local _falling_back = false
+local function fall_back_to_area(arid, rmid)
+    _by_hand = true
+    if _falling_back or not arid or arid == "" or arid == "-1" then return end
+    -- The unreachable room is the area start itself: nothing else to try.
+    if rmid and tonumber(rmid) == tonumber((get_start_room(arid, true))) then return end
+    if gmcp("room.info.zone") == arid then
+        InfoNote("SnD: You are already in ", arid, "; make your own way to the mob.")
+        return
+    end
+    InfoNote("SnD: Running to the start of ", arid, "; make your own way to the mob from there.")
+    _falling_back = true
+    local ok, err = pcall(xrun_to, arid, true)
+    _falling_back = false
+    _by_hand = true
+    if not ok then error(err, 0) end
+end
+
+local function no_path_to_mob(t)
+    InfoNote("SnD: No path could be identified for '", tostring(t.mob), "'.")
+    fall_back_to_area(t.arid)
+end
+
+function do_mapper_goto(rmid, speed, arid)
+    if held_back(rmid) then
+        fall_back_to_area(arid, rmid)
+        return
+    end
     _walk_sent = { room = tonumber(rmid), at = walk_clock() }
     if speed == "walk" then
         Execute("mapper walkto " .. rmid)
@@ -734,7 +766,9 @@ function gq_found_rooms(t)
     for _, r in ipairs(out) do wanted[#wanted + 1] = r.rmid end
     local dist = (type(pathing_distances) == "function" and #wanted > 0)
         and pathing_distances(gmcp("room.info.num"), wanted) or {}
-    for _, r in ipairs(out) do r.dist = dist[tostring(r.rmid)] or math.huge end
+    for _, r in ipairs(out) do
+        r.dist, r.weight = dist[tostring(r.rmid)] or math.huge, weight[r.rmid]
+    end
     table.sort(out, function(a, b)
         if a.dist ~= b.dist then return a.dist < b.dist end
         if weight[a.rmid] ~= weight[b.rmid] then return weight[a.rmid] > weight[b.rmid] end
@@ -743,7 +777,7 @@ function gq_found_rooms(t)
     return out
 end
 
-local function goto_found_room(t, rooms, arrival)
+local function goto_found_room(t, rooms, arrival, lead)
     local rid = rooms[1].rmid
     gotoList = { [0] = t.arid }
     for i, r in ipairs(rooms) do gotoList[i] = r.rmid end
@@ -751,8 +785,8 @@ local function goto_found_room(t, rooms, arrival)
     _room_list_for = t.mob
     if rooms_popup_list then rooms_popup_list(t.mob, rooms) end
 
-    InfoNote(string.format("SnD: closest room '%s' has been in is %s (%d). %s",
-        t.mob, tostring(rooms[1].name), rid,
+    InfoNote(string.format("SnD: %s room '%s' has been in is %s (%d). %s",
+        lead or "closest", t.mob, tostring(rooms[1].name), rid,
         #rooms > 1 and ("'nx' tries the other " .. (#rooms - 1) .. ".") or ""))
 
     -- Nothing "arrives" when you are already there.
@@ -1156,12 +1190,32 @@ function xcp_goto_target(index)
     elseif t.link_type == "area" then
         -- Area CP: go to area, then hunt/qw on arrival.  There is no room to
         -- arrive at, so this one waits on the zone instead.
-        if arrival then execute_in_area(t.arid, arrival) end
-        if gmcp("room.info.zone") ~= t.arid then
-            xrun_to(t.arid, true)
-        else
-            InfoNote("SnD: already in ", tostring(t.arid), ".")
+        -- The database may still know a room: the one it was met in most, among
+        -- those there is a way to.
+        local rooms = gq_found_rooms(t)
+        if #rooms > 0 then
+            -- 'dist' is the plain mapper path; a linked one is a path too.
+            local far = {}
+            for _, r in ipairs(rooms) do
+                if r.dist == math.huge then far[#far + 1] = r.rmid end
+            end
+            if #far > 0 and type(pathing_linked_distances) == "function" then
+                local d = pathing_linked_distances(gmcp("room.info.num"), far)
+                for _, r in ipairs(rooms) do
+                    if d[tostring(r.rmid)] then r.dist = d[tostring(r.rmid)] end
+                end
+            end
+            table.sort(rooms, function(a, b)
+                local ar, br = a.dist ~= math.huge, b.dist ~= math.huge
+                if ar ~= br then return ar end
+                if (a.weight or 0) ~= (b.weight or 0) then return (a.weight or 0) > (b.weight or 0) end
+                return a.rmid < b.rmid
+            end)
+            goto_found_room(t, rooms, arrival, "most likely")
+            return
         end
+        if arrival then execute_in_area(t.arid, arrival) end
+        no_path_to_mob(t)
 
     else
         -- Room CP: find all matching rooms, display list, and navigate to the
@@ -1205,6 +1259,9 @@ function xcp_goto_target(index)
                 goto_room_id(rid, t.arid)
             end
             next_room = rid
+        else
+            if arrival then execute_in_area(t.arid, arrival) end
+            no_path_to_mob(t)
         end
     end
 end
@@ -1290,7 +1347,10 @@ function xcp_arg(name, line, wildcards)
     elseif not index or index < 0 or index > #main_target_list then
         InfoNote("\nSnD: 'xcp' aborted — index " .. tostring(index) .. " out of range.\n")
     elseif main_target_list[index].link_type == "unknown" then
-        InfoNote("\nSnD: 'xcp' aborted — no mapper data for target #" .. index .. ".\n")
+        -- 'go' and 'nx' must not carry on with the last mob's rooms.
+        local t = main_target_list[index]
+        xcp_clear_target(true)
+        no_path_to_mob(t)
     else
         xcp_goto_target(index)
         if type(xg_draw_window) == "function" then xg_draw_window() end
@@ -1401,6 +1461,7 @@ function execute_in_area_tick()
 
     -- Walking a maze by hand takes as long as it takes.
     if type(maze_trip_active) == "function" and maze_trip_active() then eiat.i = 0 end
+    if _by_hand then eiat.i = 0 end
 
     if cur_zone ~= eiat.arid then
         eiat.i = eiat.i + 1
@@ -1465,6 +1526,7 @@ function execute_in_room_tick()
 
     -- Walking a maze by hand takes as long as it takes.
     if type(maze_trip_active) == "function" and maze_trip_active() then eirt.i = 0 end
+    if _by_hand then eirt.i = 0 end
 
     if cur_rm ~= eirt.rmid then
         eirt.i = eirt.i + 1
@@ -1537,7 +1599,7 @@ function vidblain_nav_tick()
                 EnableTimer("vidblain_nav_timer", false)
                 if not (type(maze_takeover) == "function"
                         and maze_takeover(vnt.rmid, vnt.arid, vnt.no_maze_start)) then
-                    do_mapper_goto(vnt.rmid, "walk")
+                    do_mapper_goto(vnt.rmid, "walk", vnt.arid)
                 end
                 execute_in_area(vnt.arid, execute_in_area_tbl.f)
                 vidblain_nav_tbl = {i=0, j=0, k=0, rmid="", arid="", stat=1}
