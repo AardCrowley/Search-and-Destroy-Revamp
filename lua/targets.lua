@@ -3053,6 +3053,66 @@ function mob_seen_alive(i)
     if type(xg_draw_window) == "function" then xg_draw_window() end
 end
 
+-- "10, 5" -> "10,5": the warning times, largest first; "" for none.
+function quest_warn_list(text)
+    local seen, out = {}, {}
+    for n in tostring(text or ""):gmatch("%d+") do
+        n = tonumber(n)
+        if n > 0 and not seen[n] then seen[n] = true; out[#out + 1] = n end
+    end
+    table.sort(out, function(a, b) return a > b end)
+    return table.concat(out, ",")
+end
+
+-- Warning times already given for the quest in hand.
+local _quest_warned = {}
+
+-- Called every second by quest_timer_tick. The quest timer runs until the
+-- quest is turned in, so this covers hunting and turning in alike.
+function quest_warning_tick()
+    local qstat = quest_target and tostring(quest_target.qstat)
+    if qstat ~= "2" and qstat ~= "3" then
+        _quest_warned = {}
+        return
+    end
+    if not next_quest_time then return end
+    local mins = math.ceil((next_quest_time - os.time()) / 60)
+    if mins <= 0 then return end
+
+    local due = false
+    for n in quest_warn_list(snd_get_setting("quest_warn_minutes", "")):gmatch("%d+") do
+        if mins <= tonumber(n) and not _quest_warned[n] then
+            _quest_warned[n], due = true, true
+        end
+    end
+    if not due then return end
+    ColourNote("orange", "", string.format("SnD: %d minute%s left on your quest%s.",
+        mins, mins == 1 and "" or "s", qstat == "3" and " -- turn it in!" or ""))
+    if type(play_quest_warning_sound) == "function" then play_quest_warning_sound() end
+end
+
+-- Gquests announced and not yet won or over, whoever's they are. One that is
+-- never heard to end is forgotten after an hour.
+local _gq_open = {}
+
+function gq_open_add(id, lo, hi)
+    if not tonumber(lo) or not tonumber(hi) then return end
+    _gq_open[tostring(id)] = { lo = tonumber(lo), hi = tonumber(hi), at = os.time() }
+end
+
+function gq_open_remove(id)
+    if id then _gq_open[tostring(id)] = nil end
+end
+
+function gq_open_in_range(level)
+    for _, g in pairs(_gq_open) do
+        if os.time() - g.at < 3600 and level >= g.lo and level <= g.hi then
+            return true
+        end
+    end
+    return false
+end
+
 -- Quest GMCP handler.
 function quest_status_gmcp(q)
     local quest_time = q.wait or q.timer
@@ -3075,6 +3135,7 @@ function quest_status_gmcp(q)
     local reset_ready = q.action == "reset" and (tonumber(quest_time) or 0) <= 0
 
     if q.action == "start" then
+        _quest_warned = {}
         history_start(HISTORY_TYPE_QUEST)
         quest_target = {
             qstat    = "2",
@@ -3095,6 +3156,19 @@ function quest_status_gmcp(q)
             room     = (q.room or ""):gsub("@[bcgmrwyBCDGMRWY]", ""),
         }
         target_quest_mob(true)
+
+    -- The reply to 'request quest' for a quest in hand whose mob is dead, or
+    -- gone: it names no mob, so take the one saved (a reload forgets it).
+    elseif q.action == "status" and (q.target == "killed" or q.target == "missing") then
+        if not quest_target.mob then
+            local function saved(k)
+                local v = snd_get_setting(k, "")
+                return v ~= "" and v or nil
+            end
+            quest_target.mob,  quest_target.arid = saved("qt_mob"), saved("qt_arid")
+            quest_target.room, quest_target.areaName = saved("qt_room"), saved("qt_areaName")
+        end
+        quest_target.qstat = q.target == "killed" and "3" or "2"
 
     elseif q.action == "killed" then
         quest_target.qstat = "3"

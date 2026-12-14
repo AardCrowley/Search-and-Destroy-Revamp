@@ -245,6 +245,23 @@ local TOPICS = {
     },
 
     {
+        key      = "tab status",
+        aliases  = { "status colors", "turn in", "quest warning" },
+        category = "Window & Display",
+        syntax   = { "snd settings  (Status, Quest Warning)" },
+        summary  = "Tab colors for what you can take, and quest time warnings.",
+        sections = {
+            {
+                text = "A tab takes the 'Can Take' color when you may take a quest or campaign, or join an announced gquest in your level range, and the 'Cannot Take' color when you may not.  A tab for something under way has neither.  The campaign tab stays plain until the game has said whether you can take one ('cp check'), and only gquests announced while S&D is loaded are known.",
+            },
+            {
+                text = "Once the quest mob is dead the tab reads 'Turn in quest!' with the time left.  'Tab Fade Over Last Minutes' fades it toward a warning color.  'Warn At Minutes Left' (such as 10,5) warns in the output, with a sound if 'xset sound' is on.",
+            },
+        },
+        see_also = { "snd settings", "window stats" },
+    },
+
+    {
         key      = "stats window",
         aliases  = { "snd stats win", "snd history win", "history window", "hist" },
         category = "Window & Display",

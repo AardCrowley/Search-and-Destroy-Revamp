@@ -24,6 +24,7 @@ the commands you know still work; almost everything behind them is new. See
   - [Teaching it about the world](#teaching-it-about-the-world)
   - [Settings and housekeeping](#settings-and-housekeeping)
 - [What's new in v6](#whats-new-in-v6)
+  - [New in 6.2.1](#new-in-621)
   - [New in 6.2](#new-in-62)
   - [New in 6.1](#new-in-61)
   - [New in 6.0.9](#new-in-609)
@@ -98,6 +99,8 @@ shows in settings.
 </details>
 
 **The quest tab** shows the last quest and its rewards.
+
+Once the quest mob is dead the tab reads **Turn in quest!** with the time left, in its own highlight. In `xset` settings you can also have it fade toward a warning color over the last minutes of a quest, and get a warning (with your own `.wav` if you like) at times you choose, such as `10,5`. The sound follows `xset sound`. Tabs are also tinted by whether you can take a quest, campaign or announced gquest (`xhelp tab status`).
 
 <details>
 <summary><img src="screenshots/quest.png" alt="The quest tab: the last quest and its rewards" width="240"><br><sub>The quest tab: the last quest and its rewards (click to enlarge)</sub></summary>
@@ -338,6 +341,15 @@ The changes users notice most:
 
 For the full list — every feature, every fix — run `snd changelog` in-game or
 read [changelog.md](changelog.md).
+
+### New in 6.2.1
+
+* **Turn in quest!** The quest tab says it once the mob is dead, with the time
+  left, in its own highlight.
+* **Tab status colors.** See at a glance whether you can take a quest,
+  campaign or announced gquest.
+* **Quest time warnings and fade.** Optional warnings at times you choose, with
+  your own sound, and a tab that changes color as time runs down.
 
 ### New in 6.2
 

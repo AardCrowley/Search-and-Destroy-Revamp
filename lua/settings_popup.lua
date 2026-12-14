@@ -61,6 +61,13 @@ local SP_DEFS = {
       key = "color_tab_gq",          label = "GQ Tab Line",                type = "color",  is_global = true, default = "" },
     { cat = "Colors -- Tabs",
       key = "color_tab_flash",       label = "Quest Ready Flash",          type = "color",  is_global = true, default = "#FFA500" },
+    { cat = "Status",
+      help = "tab status",
+      key = "tab_status",            label = "Tab Status Colors",          type = "toggle", is_global = true, default = "on" },
+    { cat = "Status",
+      key = "color_tabstate_ready",    label = "Can Take Quest / CP / GQ",   type = "color",  is_global = true, default = "#2E8B57" },
+    { cat = "Status",
+      key = "color_tabstate_blocked",  label = "Cannot Take",                type = "color",  is_global = true, default = "#4A3030" },
     { cat = "Colors -- Targets",
       key = "color_unique_tag",      label = "Unique Mob Mark",            type = "color",  is_global = true, default = "#FF66FF" },
     { cat = "Colors -- Targets",
@@ -77,6 +84,10 @@ local SP_DEFS = {
       key = "color_quest_available", label = "Quest Ready",                type = "color",  is_global = true, default = "#1E90FF" },
     { cat = "Colors -- Quest",
       key = "color_quest_complete",  label = "Quest Complete",             type = "color",  is_global = true, default = "#7CFC00" },
+    { cat = "Colors -- Quest",
+      key = "color_quest_turnin",    label = "Turn In Quest Tab",          type = "color",  is_global = true, default = "#FFD700" },
+    { cat = "Colors -- Quest",
+      key = "color_quest_urgent",    label = "Quest Time Running Out",     type = "color",  is_global = true, default = "#D00000" },
     { cat = "Colors -- Mob Search",
       key = "color_ms_mob",          label = "Mob Name",                   type = "color",  is_global = true, default = "#FFFFFF" },
     { cat = "Colors -- Mob Search",
@@ -189,6 +200,12 @@ local SP_DEFS = {
     { cat = "Behavior",
       help = "xset killcheck",
       key = "kill_check",            label = "Check After Each Kill",      type = "toggle", is_global = false, default = "on" },
+    { cat = "Quest Warning",
+      key = "quest_warn_minutes",    label = "Warn At Minutes Left",       type = "minutes", is_global = true, default = "" },
+    { cat = "Quest Warning",
+      key = "quest_warn_sound",      label = "Warning Sound (.wav)",       type = "sound",   is_global = true, default = "" },
+    { cat = "Quest Warning",
+      key = "quest_tab_gradient",    label = "Tab Fade Over Last Minutes", type = "span",    is_global = true, default = "" },
     { cat = "Global Quest",
       help = "xset gqnearest",
       key = "gq_nearest",            label = "GQ: Run to Nearest Room",    type = "toggle", is_global = false, default = "off" },
@@ -273,6 +290,15 @@ local function sp_display(def)
     elseif def.type == "color" then
         local v = snd_get_setting(def.key, def.default or "")
         return v ~= "" and v or (def.theme and "(theme)" or "(default)")
+    elseif def.type == "minutes" then
+        local v = snd_get_setting(def.key, "")
+        return v ~= "" and v or "Off"
+    elseif def.type == "span" then
+        local v = snd_get_setting(def.key, "")
+        return v ~= "" and v or "Off"
+    elseif def.type == "sound" then
+        local v = snd_get_setting(def.key, "")
+        return v ~= "" and (v:match("[^/\\]+$") or v) or "(default)"
     end
     return snd_get_setting(def.key, def.default or "")
 end
@@ -285,7 +311,46 @@ local function sp_edit(def)
         return
     end
 
-    if def.type == "color" then
+    if def.type == "minutes" then
+        if type(quest_warn_list) ~= "function" then
+            InfoNote("SnD: update the plugin's modules to set quest warnings.")
+            return
+        end
+        local typed = utils.inputbox(
+            "Warn when the quest has this many minutes left.\n" ..
+            "Separate several with commas, such as 10,5. Leave empty for none.",
+            "Search & Destroy", snd_get_setting(def.key, ""))
+        if typed == nil then return end   -- cancelled
+        local list = quest_warn_list(typed)
+        snd_set_setting(def.key, list, true)
+        if list ~= "" and snd_get_setting("sound_onoff", "off") ~= "on" then
+            InfoNote("SnD: sounds are off, so the warning is text only. ",
+                     "Type 'xset sound' to turn them on.")
+        end
+        sp_draw()
+
+    elseif def.type == "span" then
+        local typed = utils.inputbox(
+            "The quest tab fades toward the 'Quest Time Running Out' color\n" ..
+            "over this many minutes at the end of a quest, such as 20.\n" ..
+            "Leave empty for no fade.",
+            "Search & Destroy", snd_get_setting(def.key, ""))
+        if typed == nil then return end
+        local n = tonumber(typed:match("%d+")) or 0
+        snd_set_setting(def.key, n > 0 and tostring(n) or "", true)
+        xg_draw_window()
+        sp_draw()
+
+    elseif def.type == "sound" then
+        -- Cancel keeps the current file; right-click goes back to the default.
+        local path = utils.filepicker("Quest warning sound", nil, "wav",
+            { wav = "Sound files" }, false)
+        if not path then return end
+        snd_set_setting(def.key, path, true)
+        PlaySound(0, path)   -- so the choice can be heard
+        sp_draw()
+
+    elseif def.type == "color" then
         local cur = snd_get_setting(def.key, def.default or "")
         if cur == "" or cur == "off" then cur = "#FFFFFF" end
         -- ColourNameToRGB already answers in the order PickColour wants.
@@ -456,7 +521,9 @@ function sp_draw()
             end
             sp_add_hs(hs, SP_PAD_LEFT, y, click_right, y + lh,
                 "snd_sp_row_click", "Click to edit: " .. item.label ..
-                (item.type == "color" and "\nRight-click: back to the default" or ""),
+                ((item.type == "color" or item.type == "minutes" or item.type == "sound"
+                    or item.type == "span")
+                    and "\nRight-click: back to the default" or ""),
                 miniwin.cursor_hand)
             WindowScrollwheelHandler(SP_WIN, hs, "snd_sp_scroll")
         end
@@ -607,7 +674,9 @@ function snd_sp_row_click(flags, hotspot_id)
     local idx = tonumber(hotspot_id:match("^sp_r(%d+)$"))
     if not idx then return end
     local item = _sp_items[idx]
-    if right and (not item or item.type ~= "color") then
+    if right and (not item or (item.type ~= "color" and item.type ~= "minutes"
+                              and item.type ~= "span"
+                              and item.type ~= "sound")) then
         snd_window_rclick(SP_WIN, flags)
         return
     end

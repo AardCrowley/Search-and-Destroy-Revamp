@@ -661,7 +661,12 @@ local function tab_label(tab)
         local qstat = qt and tostring(qt.qstat or "1") or "1"
         if     qstat == "0" then return "QST ready"
         elseif qstat == "2" then return "QST"
-        elseif qstat == "3" then return "QST done!"
+        elseif qstat == "3" then
+            local nqt = type(next_quest_time) == "number" and next_quest_time or nil
+            local mins = nqt and math.ceil((nqt - os.time()) / 60) or 0
+            local left = mins > 0 and (" " .. mins .. "m") or ""
+            -- Longest first; draw_tab_bar takes the first that fits.
+            return "Turn in quest!" .. left, "Turn in!" .. left, "Turn in!"
         else
             local nqt = type(next_quest_time) == "number" and next_quest_time or nil
             if nqt then
@@ -671,6 +676,70 @@ local function tab_label(tab)
             end
             return "QST"
         end
+    end
+end
+
+-- A share t (0 to 1) of the way from one color to another.
+local function blend(from, to, t)
+    local out, place = 0, 1
+    for _ = 1, 3 do
+        local a = math.floor(from / place) % 256
+        local b = math.floor(to / place) % 256
+        out, place = out + math.floor(a + (b - a) * t + 0.5) * place, place * 256
+    end
+    return out
+end
+
+-- The quest tab's highlight, or nil for a plain tab whose color is 'base'.
+-- A quest to turn in is highlighted; with the time gradient on, the tab also
+-- fades toward the urgent color over the last so many minutes of the quest.
+local function quest_tab_fill(base)
+    local qt = type(quest_target) == "table" and quest_target or nil
+    local qstat = qt and tostring(qt.qstat)
+    if qstat ~= "2" and qstat ~= "3" then return nil end
+    local fill
+    if qstat == "3" then
+        fill = ColourNameToRGB(snd_get_setting("color_quest_turnin", "#FFD700"))
+    end
+    local span = tonumber(snd_get_setting("quest_tab_gradient", "")) or 0
+    if span <= 0 or type(next_quest_time) ~= "number" then return fill end
+    local t = 1 - (next_quest_time - os.time()) / (span * 60)
+    if t <= 0 then return fill end
+    return blend(fill or base,
+        ColourNameToRGB(snd_get_setting("color_quest_urgent", "#D00000")),
+        math.min(1, t))
+end
+
+-- Can the player take what this tab is about? "ready", "blocked", or nil when
+-- they are already on it or S&D cannot tell.
+local function tab_status(key)
+    if key == "quest" then
+        local qstat = type(quest_target) == "table" and tostring(quest_target.qstat)
+        if qstat == "0" then return "ready" end
+        if qstat ~= "1" then return nil end
+        if type(next_quest_time) == "number" and next_quest_time <= os.time() then
+            return "ready"
+        end
+        return "blocked"
+    elseif key == "cp" then
+        if player_on_cp == "yes" or not anex_cp_known then return nil end
+        return can_get_new_cp == "yes" and "ready" or "blocked"
+    end
+    if player_on_gq == "yes" or gq_join_pending then return nil end
+    -- An older plugin file records no gquests: that is not "cannot join".
+    if type(gqmsg_closed) ~= "function" then return nil end
+    local level = type(gmcp) == "function" and tonumber(gmcp("char.status.level"))
+    if not level or type(gq_open_in_range) ~= "function" then return nil end
+    return gq_open_in_range(level) and "ready" or "blocked"
+end
+
+local function status_fill(key)
+    if snd_get_setting("tab_status", "on") ~= "on" then return nil end
+    local status = tab_status(key)
+    if status == "ready" then
+        return ColourNameToRGB(snd_get_setting("color_tabstate_ready", "#2E8B57"))
+    elseif status == "blocked" then
+        return ColourNameToRGB(snd_get_setting("color_tabstate_blocked", "#4A3030"))
     end
 end
 
@@ -704,23 +773,35 @@ local function draw_tab_bar(tab_top, tab_bot)
 
         local edge = active and accent_col(tab.key)
                              or setting_col("color_accent2", P.edge)
+        -- A tab filled with a highlight: flashing, or a quest to turn in.
+        local fill
         if flashing then
-            WindowRectOp(win, 2, tx1 + 2, y1 + 1, tx2 - 2, y2 - 1,
-                ColourNameToRGB(snd_get_setting("color_tab_flash", "#FFA500")))
+            fill = ColourNameToRGB(snd_get_setting("color_tab_flash", "#FFA500"))
+        else
+            if tab.key == "quest" then
+                fill = quest_tab_fill(active and P.sel or P.panel)
+            end
+            fill = fill or status_fill(tab.key)
+        end
+        if fill then
+            WindowRectOp(win, 2, tx1 + 2, y1 + 1, tx2 - 2, y2 - 1, fill)
             xg_round_box(win, tx1, y1, tx2, y2, P.bg, edge, 1)
         else
             xg_round_box(win, tx1, y1, tx2, y2, active and P.sel or P.panel, edge)
         end
 
         local font  = active and FONT_B or FONT_ID
-        local label = tab_label(tab)
+        local label, shorter, shortest = tab_label(tab)
         local tw    = WindowTextWidth(win, font, label)
+        for _, s in ipairs({ shorter, shortest }) do
+            if tw <= tx2 - tx1 - 7 then break end
+            label, tw = s, WindowTextWidth(win, font, s)
+        end
         local tx    = tx1 + math.max(4, math.floor((tx2 - tx1 - tw) / 2))
         local ty    = y1 + math.max(0, math.floor((y2 - y1 - lh) / 2))
         local fg    = active and P.text or P.muted
-        if flashing then
-            local flash = ColourNameToRGB(snd_get_setting("color_tab_flash", "#FFA500"))
-            fg = (brightness(tonumber(flash) or 0xFFFFFF) > 110) and rgb(0, 0, 0) or rgb(255, 255, 255)
+        if fill then
+            fg = (brightness(tonumber(fill) or 0xFFFFFF) > 110) and rgb(0, 0, 0) or rgb(255, 255, 255)
         end
         WindowText(win, font, label, tx, ty, tx2 - 3, 0, fg, false)
 

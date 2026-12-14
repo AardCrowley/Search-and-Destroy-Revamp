@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.0.1"
+SND_VERSION = "6.2.1.0"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -376,6 +376,11 @@ function OnPluginBroadcast(msg, id, name, text)
     if id == _GMCP_HANDLER_ID then
         if text == "char.status" then
             current_character_state = gmcp("char.status.state")
+            local cs = current_character_state
+            if _snd_ask_quest and (cs == "3" or cs == "8" or cs == "9" or cs == "11") then
+                _snd_ask_quest = false
+                send_gmcp_packet("request quest")
+            end
             if type(gq_repeat_kill_resume) == "function" then gq_repeat_kill_resume() end
             if type(maze_on_state) == "function" then maze_on_state(current_character_state) end
             if type(anex_status_update) == "function" then anex_status_update() end
@@ -684,7 +689,12 @@ end
 function gq_quit_handler(name, line, wildcards)
     -- Always live, so a gquest joined but not started can be left: check whose.
     local id = wildcards and wildcards.gq_id
-    if id and id ~= gqid_joined then return end
+    -- A quit gquest cannot be rejoined.
+    if type(gq_open_remove) == "function" then gq_open_remove(id or gqid_joined) end
+    if id and id ~= gqid_joined then
+        if type(xg_draw_window) == "function" then xg_draw_window() end
+        return
+    end
     if player_on_gq == "yes" then
         history_end(HISTORY_TYPE_GQ, HISTORY_STATUS_FAILED)
     end
@@ -719,6 +729,18 @@ function gqmsg_declared(name, line, wildcards)
     -- Informational only; player decides whether to join.
     DebugNote("GQ declared: #", wildcards.gq_id,
               " levels ", wildcards.min_lvl, "-", wildcards.max_lvl)
+    if type(gq_open_add) == "function" then
+        gq_open_add(wildcards.gq_id, wildcards.min_lvl, wildcards.max_lvl)
+        xg_draw_window()
+    end
+end
+
+-- Any gquest that is won, over or cancelled can no longer be joined.
+function gqmsg_closed(name, line, wildcards)
+    if type(gq_open_remove) == "function" then
+        gq_open_remove(wildcards.gq_id)
+        xg_draw_window()
+    end
 end
 
 function gqmsg_completed_other(name, line, wildcards)
@@ -737,6 +759,10 @@ function gqmsg_started(name, line, wildcards)
     if id then
         gqid_started = id
         snd_set_setting("gqid_started", gqid_started, false)
+        if type(gq_open_add) == "function" and wildcards.min_lvl then
+            gq_open_add(id, wildcards.min_lvl, wildcards.max_lvl)
+            xg_draw_window()
+        end
         if id ~= gqid_joined then return end
     else
         if gqid_joined == "-1" then return end
@@ -2009,6 +2035,7 @@ end
 function quest_timer_tick()
     if type(cp_expiry_tick) == "function" then cp_expiry_tick() end
     if type(xg_quest_ago_tick) == "function" then xg_quest_ago_tick() end
+    if type(quest_warning_tick) == "function" then quest_warning_tick() end
     if not next_quest_time then return end
     local mins = math.max(0, math.ceil((next_quest_time - os.time()) / 60))
     local new_text
@@ -2100,6 +2127,8 @@ end
 -- xg_create_window honors the xgui_window_onoff setting when it finishes, so
 -- someone who had deliberately hidden the window stays hidden.
 function OnPluginConnect()
+    -- The quest may have changed while away; ask once back in the game.
+    _snd_ask_quest = true
     if type(xg_create_window) == "function" then
         xg_create_window()
     end
@@ -5704,7 +5733,8 @@ local _snd_subroutines = {
     "do_cp_info", "do_cp_quit", "do_gq_check", "do_gq_info",
     "do_xwhere", "echo_gqid_joined", "goto_next", "goto_number",
     "goto_previous", "gq_check_not_yet_started", "gq_ended",
-    "gq_mob_killed", "gq_quit_handler", "gqmsg_completed_other", "gqmsg_declared",
+    "gq_mob_killed", "gq_quit_handler", "gqmsg_closed", "gqmsg_completed_other",
+    "gqmsg_declared",
     "gqmsg_extended_time", "gqmsg_joined", "gqmsg_started", "gqmsg_winner",
     "ht_abort", "ht_arg", "ht_complete", "ht_continue",
     "ht_fail", "ht_noarg", "map_area", "map_area_all",
@@ -5779,7 +5809,13 @@ end
         <!-- lua/targets.lua.  No line-by-line triggers needed for them.        -->
 
         <!-- gq messages to always listen for -->
-        <trigger match="^Global Quest: Global quest # (?<gq_id>\d{1,5}) has been declared for levels (?<min_lvl>\d{1,3}) to (?<max_lvl>\d{1,3})\.$" script="gqmsg_declared" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+        <trigger match="^Global Quest: Global quest # (?<gq_id>\d{1,5}) has been declared for levels (?<min_lvl>\d{1,3}) to (?<max_lvl>\d{1,3})(?: - .*)?\.$" script="gqmsg_declared" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+
+        <trigger match="^Global Quest: Global [Qq]uest # (?<gq_id>\d{1,5}) has been won by .+\.$" script="gqmsg_closed" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+
+        <trigger match="^Global Quest: (?:No active players remaining[.,] )?Global [Qq]uest # (?<gq_id>\d{1,5})(?: \(extended\))? is now over\.$" script="gqmsg_closed" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
+
+        <trigger match="^Global Quest: Global [Qq]uest # (?<gq_id>\d{1,5}) has been cancelled due to lack of (?:activity|participants)\.$" script="gqmsg_closed" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 
         <trigger match="^You have now joined Global Quest # (?<gq_id>\d{1,5})\. See 'help gquest' for available commands\.$" script="gqmsg_joined" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
 

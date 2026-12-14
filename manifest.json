@@ -1,5 +1,5 @@
 {
-  "version": "6.2.0.1",
+  "version": "6.2.1.0",
   "files": [
     {
       "file": "constants.lua",
@@ -23,8 +23,8 @@
     },
     {
       "file": "characters.lua",
-      "hash": "31e91c80",
-      "size": 8164
+      "hash": "f6f90f40",
+      "size": 8421
     },
     {
       "file": "areas.lua",
@@ -48,8 +48,8 @@
     },
     {
       "file": "targets.lua",
-      "hash": "4be531e8",
-      "size": 136780
+      "hash": "0ef9ad10",
+      "size": 139571
     },
     {
       "file": "pathing.lua",
@@ -73,8 +73,8 @@
     },
     {
       "file": "scanning.lua",
-      "hash": "2e8d3102",
-      "size": 33820
+      "hash": "a0914450",
+      "size": 34339
     },
     {
       "file": "history.lua",
@@ -83,13 +83,13 @@
     },
     {
       "file": "window.lua",
-      "hash": "0c164da6",
-      "size": 135113
+      "hash": "0f805c1a",
+      "size": 138666
     },
     {
       "file": "settings_popup.lua",
-      "hash": "747add1c",
-      "size": 31933
+      "hash": "e9c67754",
+      "size": 35632
     },
     {
       "file": "history_popup.lua",
@@ -108,8 +108,8 @@
     },
     {
       "file": "help.lua",
-      "hash": "0152eb28",
-      "size": 125951
+      "hash": "69c8b1ea",
+      "size": 127046
     },
     {
       "file": "changelog.lua",

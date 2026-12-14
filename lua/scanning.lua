@@ -815,6 +815,22 @@ function play_other_target_here_sound()
     play_sound("other_target_here.wav")
 end
 
+-- The player's own file if one is chosen and still there, else a shipped one.
+function play_quest_warning_sound()
+    if snd_get_setting("sound_onoff", "off") ~= "on" then return end
+    local own = snd_get_setting("quest_warn_sound", "")
+    if own ~= "" then
+        local f = io.open(own, "rb")
+        if f then
+            f:close()
+            PlaySound(0, own)
+            return
+        end
+        ErrorNote("SnD: cannot find your quest warning sound: ", own)
+    end
+    play_sound("target_nearby.wav")
+end
+
 function xset_sound(name, line, wildcards)
     local cur = snd_get_setting("sound_onoff", "off")
     local new = (cur == "on") and "off" or "on"

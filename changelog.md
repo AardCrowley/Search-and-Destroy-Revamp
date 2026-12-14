@@ -1,3 +1,30 @@
+# v6.2.1.0
+
+## New
+
+- **Turn in quest!** Once the quest mob is dead the quest tab says so, with
+  the time left, in its own highlight color.
+- **Tab status colors.** A tab is tinted by whether you can take a quest or
+  campaign, or join an announced gquest in your level range. Set the colors,
+  or switch this off, under 'Status' in the settings window.
+- **Quest time warnings.** Choose the minutes left to be warned at, such as
+  10,5, with your own .wav if you like. Off until you set it.
+- **Quest tab fade.** The tab can fade toward a warning color over the last
+  minutes of a quest. Off until you set it.
+
+## Fixes
+
+- After a reload, a quest mob already killed no longer shows the quest as
+  ready to take.
+- Switching characters no longer keeps the last character's quest.
+- The quest is asked about again after a reconnect.
+
+## Notes
+
+- Gquests are known only from announcements seen while S&D is loaded.
+- Warning sounds follow 'xset sound'.
+- 'xhelp tab status' explains the new settings.
+
 # v6.2.0.1
 
 ## Changes

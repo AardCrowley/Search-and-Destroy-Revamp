@@ -119,8 +119,15 @@ local function reload_character_state()
     -- The other character's noexp and campaign eligibility.
     anex_cp_known, anex_cp_asked = false, false
     can_get_new_cp, noexp_onoff = "no", "off"
+    -- And their quest, campaign and gquest.
+    quest_target = { qstat = "1" }
+    next_quest_time, next_quest_text = nil, nil
+    player_on_cp, player_on_gq, gq_join_pending = "no", "no", false
     if type(init_xml_settings) == "function" then init_xml_settings() end
-    if type(send_gmcp_packet) == "function" then pcall(send_gmcp_packet, "config noexp") end
+    if type(send_gmcp_packet) == "function" then
+        pcall(send_gmcp_packet, "config noexp")
+        pcall(send_gmcp_packet, "request quest")
+    end
     if type(xg_draw_window) == "function" then xg_draw_window() end
 end
 
