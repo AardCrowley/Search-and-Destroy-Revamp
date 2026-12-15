@@ -1,3 +1,24 @@
+# v6.2.2.2
+
+## Changes
+
+- 'snd restore' is part of S&D itself. 6.2.2.0 and 6.2.2.1 kept it in a
+  second plugin, SnD_Restore, which was only set up by an update. It was not
+  needed: a module that fails to load leaves the plugin file, and its
+  commands, running. S&D removes SnD_Restore if it finds it.
+- 'snd restore' puts the saved copy back whatever state S&D is in, and no
+  longer stops when the saved copy is the version you are running.
+- 'snd dev update' no longer overwrites the saved release copy, and a second
+  'snd update' while the first is still backing up is refused.
+
+## Notes
+
+- Until an update has made a backup, both commands say there is nothing to
+  put back.
+- If S&D's own plugin file will not load at all, no command can run; the
+  saved files are named <file>.bak beside the originals.
+- No other changes in this release.
+
 # v6.2.2.1
 
 ## Fixes

@@ -1445,8 +1445,7 @@ local TOPICS = {
         aliases  = { "snd restore" },
         syntax   = {
             "snd revert              (go back to the version before your last update)",
-            "snd restore             (S&D will not load after an update: bring it back)",
-            "snd restore force       (restore the saved copy even once S&D has loaded)",
+            "snd restore             (put the saved copy back, whatever state S&D is in)",
         },
         summary  = "Go back to the version you had before the last update.",
         sections = {
@@ -1460,7 +1459,7 @@ local TOPICS = {
             },
             {
                 heading = "snd restore",
-                text    = "For when the new version will not load at all, so no S&D command exists. Each update also sets up a small separate plugin, SnD_Restore, that answers 'snd restore' even when S&D cannot start. It puts the saved files back and loads S&D again. It acts once: the first 'snd' command S&D itself receives shows the new version loaded, and 'snd restore' then points you to 'snd revert' instead. 'snd restore force' restores anyway.\n\nIf the world is closed before the next start, save it so SnD_Restore stays in the plugin list.",
+                text    = "For when the new version is broken. It puts the saved files back and reloads, and it works even when a module will not load, because the command lives in the plugin file, not in a module. Unlike 'snd revert' it does not stop when the saved copy is the version you already run, so it also repairs a file that has been damaged.",
             },
         },
         see_also = { "snd update", "snd reload", "snd version" },
