@@ -1452,7 +1452,7 @@ local TOPICS = {
         sections = {
             {
                 heading = "What is kept",
-                text    = "Each update saves what it is about to replace: every module as <file>.bak in snd_modules, and the plugin file as Search_and_Destroy.xml.bak. One earlier version is kept. Updating again from the same version, or 'snd force update', does not replace it.",
+                text    = "Each update saves just the files it is about to replace: modules as <file>.bak in snd_modules, and the plugin file as Search_and_Destroy.xml.bak. Files it leaves alone are the same in both versions, so there is nothing to save. A file you edited yourself is saved like any other. One earlier version is kept, and it is replaced only by an update that moves you to a different version, so 'snd force update' on the version you run does not touch it.",
             },
             {
                 heading = "snd revert",

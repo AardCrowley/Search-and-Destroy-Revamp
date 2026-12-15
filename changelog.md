@@ -1,3 +1,26 @@
+# v6.2.2.1
+
+## Fixes
+
+- A reload after an update is no longer held back with "a route is in
+  progress" when you are not on one. The room list left over from your last
+  search was being counted as a route, so the update waited forever and the
+  message kept coming back.
+- Backing up before an update no longer freezes the client for a few
+  seconds. Only the files the update replaces are saved, a handful instead
+  of everything, in short slices so you can keep typing.
+- 'snd force update' on the version you already run no longer replaces the
+  saved earlier version with the current one.
+- The recovery plugin is no longer rewritten and reloaded on every update
+  when nothing about it changed.
+
+## Notes
+
+- The backup still finishes before any file is replaced.
+- S&D still waits while you are working a campaign or quest target, have a
+  target list loaded, or are fighting.
+- No other changes in this release.
+
 # v6.2.2.0
 
 ## New

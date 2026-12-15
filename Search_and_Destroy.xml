@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.0"
+SND_VERSION = "6.2.2.1"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -2633,7 +2633,6 @@ function xtest_pathcompare(name, line, wildcards)
                  " (room ", tostring(dst), "):")
         local mp = routes[worst_i]
         if mp then
-            local n = 0
             while mp[n + 1] ~= nil and n < 15 do
                 n = n + 1
                 InfoNote(string.format("SnD:   mapper %2d. %-20s -> %s",
@@ -3129,12 +3128,7 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
 
     local orig = read_all(path .. ".orig")
 
-    local function install(release_base)
-    if not snd_backup_current() then
-        ErrorNote("SnD: nothing was changed, because your current version could not be backed up.")
-        _snd_consume_pending_reload()
-        return
-    end
+    local function do_install(release_base)
     ImportantNote("Updating from version ", pluginVer, " to ", upstream_version, ". Do not touch anything!")
     local content = page
     -- Keep the file being replaced, then carry the player's own changes over.
@@ -3198,7 +3192,23 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
             'DoAfterSpecial(1, "ReloadPlugin(\'' .. GetPluginID() .. '\')", sendto.script)'
     )
     ImportantNote("Update complete!")
-    end -- install
+    end -- do_install
+
+    local function install(release_base)
+        -- Reached without a module step first (the plugin file was the only
+        -- change, or this is a standalone run): decide here.
+        if not _snd_backup_run then
+            snd_backup_begin(upstream_version ~= pluginVer)
+        end
+        snd_backup_files(path and { { src = path, label = "the plugin file", xml = true } } or {}, function(ok)
+            if not ok then
+                ErrorNote("SnD: nothing was changed, because your current version could not be backed up.")
+                _snd_consume_pending_reload()
+                return
+            end
+            do_install(release_base)
+        end)
+    end
 
     if current and not snd_same_code(current, orig) then
         download_file(snd_raw_url("Search_and_Destroy.xml", "v" .. _snd_version_str()),
@@ -3288,9 +3298,10 @@ local function _snd_busy_reason()
     if type(main_target_list) == "table" and #main_target_list > 0 then
         return "a target list is loaded"
     end
-    if type(gotoList) == "table" and #gotoList > 0 then
-        return "a route is in progress"
-    end
+    -- gotoList is not checked: it is the room list of the last search, which
+    -- stays loaded long after any walking stopped and made this report "a
+    -- route is in progress" for a player standing still. A real route belongs
+    -- to a campaign or quest target, which is checked above.
     if type(is_character_ready) == "function" and not is_character_ready() then
         return "you are " .. (type(character_state_string) == "function"
                               and character_state_string() or "busy")
@@ -5397,7 +5408,7 @@ function _snd_smart_update_from(force, ref, is_release)
     -- and the plugin check answering would otherwise leave this set, and the
     -- next run would reload for updates it did not download.
     _snd_pending_module_reload = false
-    _snd_backup_done_this_run  = false
+    _snd_backup_run            = nil
 
     local json_ok
     if not json then
@@ -5481,13 +5492,7 @@ function _snd_smart_update_from(force, ref, is_release)
             return
         end
 
-        -- Keep what is installed now, before the first file is replaced.
-        if not snd_backup_current() then
-            ColourNote("white", "red",
-                "SnD: nothing was changed, because your current version could not be backed up.")
-            return
-        end
-
+        local function start_downloads()
         ColourNote("silver", "",
             "SnD: Downloading " .. #to_download .. " changed file(s)...")
 
@@ -5605,6 +5610,29 @@ function _snd_smart_update_from(force, ref, is_release)
                 end
             end)
         end
+        end -- start_downloads
+
+        -- Keep what is installed now, before the first file is replaced.
+        -- In slices, so the client is not frozen while the files are copied.
+        -- Only what this update replaces: a file it leaves alone is the same
+        -- in both versions, and one you edited is in the list like any other.
+        local items = {}
+        for _, entry in ipairs(to_download) do
+            local src = _snd_prod_base .. entry.file
+            if _snd_file_exists(src) then
+                items[#items + 1] = { src = src, label = entry.file, name = entry.file }
+            end
+        end
+        local target = is_release and tostring(ref):gsub("^[vV]", "") or nil
+        snd_backup_begin(not (target and target == _snd_version_str()))
+        snd_backup_files(items, function(ok)
+            if not ok then
+                ColourNote("white", "red",
+                    "SnD: nothing was changed, because your current version could not be backed up.")
+                return
+            end
+            start_downloads()
+        end)
     end)
 end
 
@@ -5634,11 +5662,17 @@ local SND_RESTORE_FILE = "SnD_Restore.xml"
 local function _snd_plugin_dir() return GetPluginInfo(GetPluginID(), 20) end
 local function _snd_plugin_path() return GetPluginInfo(GetPluginID(), 6) end
 
+-- Checked by length rather than by reading the copy back: the read-back
+-- doubled the disk work, which is what froze the client during a backup.
 local function _snd_copy_file(src, dst)
     local data = _snd_read_file(src)
     if not data then return false end
     if not _snd_write_file(dst, data) then return false end
-    return _snd_read_file(dst) == data
+    local f = io.open(dst, "rb")
+    if not f then return false end
+    local size = f:seek("end")
+    f:close()
+    return size == #data
 end
 
 -- The backup record as a table, or nil when there is no usable backup.
@@ -5772,7 +5806,13 @@ end
 -- loaded, so an older copy is replaced by this one.
 function snd_install_restore_plugin()
     local path = _snd_plugin_dir() .. SND_RESTORE_FILE
-    if not _snd_write_file(path, _snd_restore_plugin_source()) then
+    local src  = _snd_restore_plugin_source()
+    -- Already there and already loaded: nothing to write, and reloading a
+    -- plugin that has not changed is time spent for nothing.
+    if IsPluginInstalled(SND_RESTORE_ID) and _snd_read_file(path) == src then
+        return true
+    end
+    if not _snd_write_file(path, src) then
         return false
     end
     local rc
@@ -5784,64 +5824,124 @@ function snd_install_restore_plugin()
     return rc == 0
 end
 
--- Keep the installed version before an update replaces it. True when a usable
--- backup exists afterwards. Once per update run.
-_snd_backup_done_this_run = false
+-- Keep what an update is about to replace, then call cont(true) -- or
+-- cont(false) when a backup could not be made.
+--
+-- Only the files being replaced are kept: a file the update leaves alone is the
+-- same in both versions, so there is nothing to bring back, and one you edited
+-- is in the list like any other. That is a handful of files, not the whole
+-- plugin, which is what keeps the update from stalling the client.
+--
+-- The backup is replaced only when the update moves to a different version.
+-- 'snd force update' on the version you already run keeps the older copy,
+-- which is the one worth having. snd_backup_begin() decides that once per run;
+-- snd_backup_files() is then called for the modules and again for the plugin
+-- file, and each call adds to the same record.
+--
+-- The copying is done in short slices with a pause between them, so the client
+-- keeps answering. Without a continuation the whole thing runs at once.
+_snd_backup_run   = nil
+_snd_backup_slice = 0.03      -- seconds of copying before giving the client a turn
+_snd_backup_job   = nil
 
-function snd_backup_current()
-    if _snd_backup_done_this_run then return true end
+function snd_backup_begin(replace)
+    if _snd_backup_run then return end
+    _snd_backup_run = { replace = replace and true or false, started = false,
+                        files = {}, has_xml = false }
+end
 
-    local running = _snd_version_str()
-    local info    = snd_backup_info()
-    local dir     = _snd_plugin_dir()
+local function _snd_backup_record(run)
+    local lines = {
+        "version=" .. _snd_version_str(), "armed=" .. (run.armed and "1" or "0"),
+        "date=" .. os.date("%Y-%m-%d %H:%M:%S"),
+        "xml=" .. (run.has_xml and "1" or "0"),
+    }
+    for _, f in ipairs(run.files) do lines[#lines + 1] = "file=" .. f end
+    if not _snd_write_file(_snd_plugin_dir() .. SND_BACKUP_INFO,
+                           table.concat(lines, "\n") .. "\n") then
+        ErrorNote("SnD: could not write the backup record.")
+        return false
+    end
+    return true
+end
 
-    if not (info and info.version == running) then
-        -- A different version is installed than the one backed up: replace the
-        -- backup. The record goes first, so an interrupted copy never leaves a
-        -- record vouching for files that are half old, half new.
-        os.remove(dir .. SND_BACKUP_INFO)
-        local lines, files = {}, {}
-        for _, fname in ipairs(_snd_modules) do
-            local src = _snd_prod_base .. fname
-            if _snd_file_exists(src) then
-                if not _snd_copy_file(src, src .. ".bak") then
-                    ErrorNote("SnD: could not back up ", fname)
-                    return false
-                end
-                files[#files + 1] = fname
-            end
+local function _snd_backup_finish(job, ok)
+    _snd_backup_job = nil
+    if ok and not _snd_backup_run.armed then
+        -- Armed whether or not files were just kept: this update is about to
+        -- change files, and the next command SnD receives says it still works.
+        -- Once per run, however many batches the update backs up.
+        if snd_install_restore_plugin() then
+            _snd_backup_run.armed = true
+            _snd_set_armed(true)
+            _snd_rescue_checked = false
+            InfoNote("SnD: if the update leaves SnD unable to load, type 'snd restore'.")
+        else
+            ErrorNote("SnD: could not set up 'snd restore'; 'snd revert' still works while SnD loads.")
         end
-        local xml = _snd_plugin_path()
-        local has_xml = false
-        if xml and xml ~= "" and _snd_file_exists(xml) then
-            if not _snd_copy_file(xml, xml .. ".bak") then
-                ErrorNote("SnD: could not back up the plugin file.")
-                return false
-            end
-            has_xml = true
-        end
-        lines[#lines + 1] = "version=" .. running
-        lines[#lines + 1] = "armed=0"
-        lines[#lines + 1] = "date=" .. os.date("%Y-%m-%d %H:%M:%S")
-        lines[#lines + 1] = "xml=" .. (has_xml and "1" or "0")
-        for _, f in ipairs(files) do lines[#lines + 1] = "file=" .. f end
-        if not _snd_write_file(dir .. SND_BACKUP_INFO, table.concat(lines, "\n") .. "\n") then
-            ErrorNote("SnD: could not write the backup record.")
+    end
+    if job.cont then job.cont(ok) end
+    return ok
+end
+
+-- One slice. true / false when finished, nil when more is left.
+local function _snd_backup_run_slice(job)
+    local t0 = os.clock()
+    while job.i <= #job.todo do
+        local item = job.todo[job.i]
+        if not _snd_copy_file(item.src, item.src .. ".bak") then
+            ErrorNote("SnD: could not back up ", item.label)
             return false
         end
-        InfoNote("SnD: saved v", running, " as a backup ('snd revert' brings it back).")
+        local run = _snd_backup_run
+        if item.xml then run.has_xml = true else run.files[#run.files + 1] = item.name end
+        job.i = job.i + 1
+        if job.async and os.clock() - t0 >= _snd_backup_slice then
+            if job.i <= #job.todo then return nil end
+            return true
+        end
+    end
+    return true
+end
+
+function snd_backup_step()
+    local job = _snd_backup_job
+    if not job then return end
+    local r = _snd_backup_run_slice(job)
+    if r == nil then
+        DoAfterSpecial(0.02, "snd_backup_step()", sendto.script)
+        return
+    end
+    if r and _snd_backup_run.replace then r = _snd_backup_record(_snd_backup_run) end
+    _snd_backup_finish(job, r)
+end
+
+function snd_backup_files(items, cont)
+    if not _snd_backup_run then snd_backup_begin(true) end
+    local run = _snd_backup_run
+    if _snd_backup_job then return true end     -- one already under way
+
+    local job = { cont = cont, async = (cont ~= nil), todo = {}, i = 1 }
+    if run.replace then
+        if not run.started then
+            -- First batch of a replacing update: the old record goes first, so
+            -- an interrupted copy never leaves a record vouching for files that
+            -- are half old, half new.
+            os.remove(_snd_plugin_dir() .. SND_BACKUP_INFO)
+            run.started = true
+            local n = 0
+            InfoNote("SnD: saving v", _snd_version_str(), " before the update ('snd revert' brings it back).")
+        end
+        for _, it in ipairs(items or {}) do job.todo[#job.todo + 1] = it end
     end
 
-    -- Armed whether or not the backup was just made: this update is about to
-    -- change files, and the next command SnD receives will say it still works.
-    if snd_install_restore_plugin() then
-        _snd_set_armed(true)
-        _snd_rescue_checked = false
-        InfoNote("SnD: if the update leaves SnD unable to load, type 'snd restore'.")
-    else
-        ErrorNote("SnD: could not set up 'snd restore'; 'snd revert' still works while SnD loads.")
+    _snd_backup_job = job
+    if not job.async then
+        local r = _snd_backup_run_slice(job)
+        if r and run.replace and run.started then r = _snd_backup_record(run) end
+        return _snd_backup_finish(job, r)
     end
-    _snd_backup_done_this_run = true
+    DoAfterSpecial(0.02, "snd_backup_step()", sendto.script)
     return true
 end
 
@@ -5866,6 +5966,10 @@ function snd_revert_cmd(name, line, wildcards)
     local info = snd_backup_info()
     if not info then
         InfoNote("SnD: there is no earlier version saved yet. One is kept each time 'snd update' installs something.")
+        return
+    end
+    if #info.files == 0 and info.xml ~= "1" then
+        InfoNote("SnD: the last update replaced nothing that could be put back.")
         return
     end
     local running = _snd_version_str()
