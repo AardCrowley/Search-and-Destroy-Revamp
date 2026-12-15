@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.1.0"
+SND_VERSION = "6.2.2.0"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -3130,6 +3130,11 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
     local orig = read_all(path .. ".orig")
 
     local function install(release_base)
+    if not snd_backup_current() then
+        ErrorNote("SnD: nothing was changed, because your current version could not be backed up.")
+        _snd_consume_pending_reload()
+        return
+    end
     ImportantNote("Updating from version ", pluginVer, " to ", upstream_version, ". Do not touch anything!")
     local content = page
     -- Keep the file being replaced, then carry the player's own changes over.
@@ -5392,6 +5397,7 @@ function _snd_smart_update_from(force, ref, is_release)
     -- and the plugin check answering would otherwise leave this set, and the
     -- next run would reload for updates it did not download.
     _snd_pending_module_reload = false
+    _snd_backup_done_this_run  = false
 
     local json_ok
     if not json then
@@ -5472,6 +5478,13 @@ function _snd_smart_update_from(force, ref, is_release)
             -- -- which several fixes have been -- changes no module at all.
             -- Returning here would leave that release permanently unreachable.
             _snd_update_plugin_file_from(ref)
+            return
+        end
+
+        -- Keep what is installed now, before the first file is replaced.
+        if not snd_backup_current() then
+            ColourNote("white", "red",
+                "SnD: nothing was changed, because your current version could not be backed up.")
             return
         end
 
@@ -5593,6 +5606,289 @@ function _snd_smart_update_from(force, ref, is_release)
             end)
         end
     end)
+end
+
+-- ─── BACKUP, REVERT AND RESTORE ──────────────────────────────────────────────
+--
+-- Every update keeps what it is about to replace: each module as <file>.bak in
+-- snd_modules/, the plugin file as Search_and_Destroy.xml.bak, and a small
+-- snd_backup.txt beside the plugin file naming the version they belong to.
+-- One earlier version is kept; it is replaced only by an update that moves off
+-- a different version, so 'snd force update' on the same version cannot throw
+-- away the copy worth keeping.
+--
+-- Two ways back, for two different situations:
+--   snd revert   -- the new version runs but is not better. Needs SnD to load.
+--   snd restore  -- the new version will not load at all. Lives in a separate
+--                   tiny plugin (SnD_Restore.xml), because a plugin that
+--                   cannot load cannot offer a command. It is armed by an
+--                   update and disarmed by the first 'snd ...' command that
+--                   SnD itself receives, which proves the new version loaded.
+-- Both are here in the plugin file, not in a module, so a broken module cannot
+-- take them down with it.
+
+local SND_BACKUP_INFO = "snd_backup.txt"
+local SND_RESTORE_ID  = "534E445245534355450000A1"
+local SND_RESTORE_FILE = "SnD_Restore.xml"
+
+local function _snd_plugin_dir() return GetPluginInfo(GetPluginID(), 20) end
+local function _snd_plugin_path() return GetPluginInfo(GetPluginID(), 6) end
+
+local function _snd_copy_file(src, dst)
+    local data = _snd_read_file(src)
+    if not data then return false end
+    if not _snd_write_file(dst, data) then return false end
+    return _snd_read_file(dst) == data
+end
+
+-- The backup record as a table, or nil when there is no usable backup.
+function snd_backup_info()
+    local txt = _snd_read_file(_snd_plugin_dir() .. SND_BACKUP_INFO)
+    if not txt then return nil end
+    local info = { files = {}, armed = false }
+    for line in txt:gmatch("[^\r\n]+") do
+        local k, v = line:match("^(%w+)=(.*)$")
+        if k == "file" then info.files[#info.files + 1] = v
+        elseif k == "armed" then info.armed = (v == "1")
+        elseif k then info[k] = v end
+    end
+    if not info.version or info.version == "" then return nil end
+    return info
+end
+
+local function _snd_set_armed(armed)
+    local path = _snd_plugin_dir() .. SND_BACKUP_INFO
+    local txt = _snd_read_file(path)
+    if not txt then return false end
+    txt = txt:gsub("armed=[01]", "armed=" .. (armed and "1" or "0"))
+    return _snd_write_file(path, txt)
+end
+
+-- The source of the recovery plugin. A separate plugin, written beside this one
+-- with the real paths filled in, so it keeps working when this file does not.
+local function _snd_restore_plugin_source()
+    local lua = [==[
+local SND_ID   = @ID@
+local XML_PATH = @XML@
+local DIR      = @DIR@
+
+local function read(p)
+    local f = io.open(p, "rb")
+    if not f then return nil end
+    local d = f:read("*a")
+    f:close()
+    return d
+end
+local function write(p, d)
+    local f = io.open(p, "wb")
+    if not f then return false end
+    local w = f:write(d)
+    local c = f:close()
+    return (w and c) and true or false
+end
+local function copy(s, d)
+    local data = read(s)
+    if not data then return false end
+    if not write(d, data) then return false end
+    return read(d) == data
+end
+local function say(msg)  ColourNote("silver", "", "SnD restore: " .. msg) end
+local function fail(msg) ColourNote("white", "red", "SnD restore: " .. msg) end
+
+function snd_restore_cmd(name, line, wildcards)
+    local force = wildcards and wildcards.force and wildcards.force ~= ""
+    local infopath = DIR .. "snd_backup.txt"
+    local txt = read(infopath)
+    if not txt then
+        fail("there is no saved copy to restore. One is made each time 'snd update' installs something.")
+        return
+    end
+    local version, armed, hasxml, files = nil, false, false, {}
+    for l in txt:gmatch("[^\r\n]+") do
+        local k, v = l:match("^(%w+)=(.*)$")
+        if k == "version" then version = v
+        elseif k == "armed" then armed = (v == "1")
+        elseif k == "xml" then hasxml = (v == "1")
+        elseif k == "file" then files[#files + 1] = v end
+    end
+    if not version then
+        fail("the saved copy is not readable.")
+        return
+    end
+    if not armed and not force then
+        say("Search & Destroy has loaded fine since its last update, so there is nothing to recover.")
+        say("To go back a version while it works, use 'snd revert'. To restore the saved copy anyway, use 'snd restore force'.")
+        return
+    end
+    local bad = {}
+    for _, f in ipairs(files) do
+        if not copy(DIR .. "snd_modules/" .. f .. ".bak", DIR .. "snd_modules/" .. f) then
+            bad[#bad + 1] = f
+        end
+    end
+    if hasxml and not copy(XML_PATH .. ".bak", XML_PATH) then
+        bad[#bad + 1] = "the plugin file"
+    end
+    if #bad > 0 then
+        fail("could not restore: " .. table.concat(bad, ", ") .. ". Nothing was reloaded.")
+        return
+    end
+    write(infopath, (txt:gsub("armed=1", "armed=0")))
+    say("restored Search & Destroy v" .. version .. ".")
+    local rc
+    if IsPluginInstalled(SND_ID) then
+        rc = ReloadPlugin(SND_ID)
+    else
+        rc = LoadPlugin(XML_PATH)
+    end
+    if rc ~= 0 then
+        fail("the files are back, but the plugin would not load. Load " .. XML_PATH .. " from the Plugins window.")
+    end
+end
+]==]
+    local function q(v) return function() return string.format("%q", v) end end
+    lua = lua:gsub("@ID@",  q(GetPluginID()))
+             :gsub("@XML@", q(_snd_plugin_path()))
+             :gsub("@DIR@", q(_snd_plugin_dir()))
+    return table.concat({
+        '<?xml version="1.0" encoding="iso-8859-1"?>\n',
+        '<muclient>\n',
+        '<plugin name="SnD_Restore" author="Search and Destroy Revamp" id="', SND_RESTORE_ID, '"',
+        ' language="Lua" purpose="Brings back the previous Search and Destroy if an update leaves it unable to load"',
+        ' save_state="n" date_written="2026-12-15 00:00:00" requires="4.90" version="1.0" sequence="1">\n',
+        '<description trim="n">Type "snd restore" if Search and Destroy will not load after an update.</description>\n',
+        '</plugin>\n',
+        '<aliases>\n',
+        -- Split so the subroutine scan does not mistake this for one of ours.
+        '<ali', 'as match="^snd restore(?: (?&lt;force&gt;force))?$" script="snd_restore_cmd" enabled="y"',
+        ' regexp="y" sequence="50" ignore_case="y" send_to="12"></alias>\n',
+        '</aliases>\n',
+        '<script><!', '[CDATA[\n', lua, '\n]]', '>', '</script>\n',
+        '</muclient>\n',
+    })
+end
+
+-- Write the recovery plugin and make sure it is loaded. Reloaded when already
+-- loaded, so an older copy is replaced by this one.
+function snd_install_restore_plugin()
+    local path = _snd_plugin_dir() .. SND_RESTORE_FILE
+    if not _snd_write_file(path, _snd_restore_plugin_source()) then
+        return false
+    end
+    local rc
+    if IsPluginInstalled(SND_RESTORE_ID) then
+        rc = ReloadPlugin(SND_RESTORE_ID)
+    else
+        rc = LoadPlugin(path)
+    end
+    return rc == 0
+end
+
+-- Keep the installed version before an update replaces it. True when a usable
+-- backup exists afterwards. Once per update run.
+_snd_backup_done_this_run = false
+
+function snd_backup_current()
+    if _snd_backup_done_this_run then return true end
+
+    local running = _snd_version_str()
+    local info    = snd_backup_info()
+    local dir     = _snd_plugin_dir()
+
+    if not (info and info.version == running) then
+        -- A different version is installed than the one backed up: replace the
+        -- backup. The record goes first, so an interrupted copy never leaves a
+        -- record vouching for files that are half old, half new.
+        os.remove(dir .. SND_BACKUP_INFO)
+        local lines, files = {}, {}
+        for _, fname in ipairs(_snd_modules) do
+            local src = _snd_prod_base .. fname
+            if _snd_file_exists(src) then
+                if not _snd_copy_file(src, src .. ".bak") then
+                    ErrorNote("SnD: could not back up ", fname)
+                    return false
+                end
+                files[#files + 1] = fname
+            end
+        end
+        local xml = _snd_plugin_path()
+        local has_xml = false
+        if xml and xml ~= "" and _snd_file_exists(xml) then
+            if not _snd_copy_file(xml, xml .. ".bak") then
+                ErrorNote("SnD: could not back up the plugin file.")
+                return false
+            end
+            has_xml = true
+        end
+        lines[#lines + 1] = "version=" .. running
+        lines[#lines + 1] = "armed=0"
+        lines[#lines + 1] = "date=" .. os.date("%Y-%m-%d %H:%M:%S")
+        lines[#lines + 1] = "xml=" .. (has_xml and "1" or "0")
+        for _, f in ipairs(files) do lines[#lines + 1] = "file=" .. f end
+        if not _snd_write_file(dir .. SND_BACKUP_INFO, table.concat(lines, "\n") .. "\n") then
+            ErrorNote("SnD: could not write the backup record.")
+            return false
+        end
+        InfoNote("SnD: saved v", running, " as a backup ('snd revert' brings it back).")
+    end
+
+    -- Armed whether or not the backup was just made: this update is about to
+    -- change files, and the next command SnD receives will say it still works.
+    if snd_install_restore_plugin() then
+        _snd_set_armed(true)
+        _snd_rescue_checked = false
+        InfoNote("SnD: if the update leaves SnD unable to load, type 'snd restore'.")
+    else
+        ErrorNote("SnD: could not set up 'snd restore'; 'snd revert' still works while SnD loads.")
+    end
+    _snd_backup_done_this_run = true
+    return true
+end
+
+-- SnD received a command of its own, so the new version loaded: 'snd restore'
+-- has done its job and goes quiet.
+_snd_rescue_checked = false
+
+function OnPluginCommandEntered(text)
+    if _snd_rescue_checked then return text end
+    local t = tostring(text or ""):lower()
+    if t:match("^snd%s") and not t:match("^snd%s+restore")
+    and (_snd_modules_loaded or type(snd_get_setting) == "function") then
+        _snd_rescue_checked = true
+        local info = snd_backup_info()
+        if info and info.armed then _snd_set_armed(false) end
+    end
+    return text
+end
+
+-- Alias handler: 'snd revert'. Put the saved copy back and reload.
+function snd_revert_cmd(name, line, wildcards)
+    local info = snd_backup_info()
+    if not info then
+        InfoNote("SnD: there is no earlier version saved yet. One is kept each time 'snd update' installs something.")
+        return
+    end
+    local running = _snd_version_str()
+    if info.version == running then
+        InfoNote("SnD: the saved copy is v", info.version, ", which is the version you are running. There is nothing earlier to go back to.")
+        return
+    end
+    local bad = {}
+    for _, fname in ipairs(info.files) do
+        local src = _snd_prod_base .. fname
+        if not _snd_copy_file(src .. ".bak", src) then bad[#bad + 1] = fname end
+    end
+    if info.xml == "1" then
+        local xml = _snd_plugin_path()
+        if not _snd_copy_file(xml .. ".bak", xml) then bad[#bad + 1] = "the plugin file" end
+    end
+    if #bad > 0 then
+        ErrorNote("SnD: could not go back: ", table.concat(bad, ", "), ". Use 'snd restore force' if SnD stops loading.")
+        return
+    end
+    InfoNote("SnD: went back to v", info.version, " (from v", running, ").")
+    InfoNote("SnD: 'snd update' brings the newer release back whenever you want it.")
+    sndReload()
 end
 
 -- ─── ALIAS HANDLERS ───────────────────────────────────────────────────────────
@@ -5747,7 +6043,7 @@ local _snd_subroutines = {
     "roomchars_start", "scan_door_nearby", "scan_empty", "scan_end",
     "scan_location_current_room", "scan_location_nearby_room", "scan_mob", "scan_start",
     "set_mob_keyword", "set_speed", "simulate_cp",
-    "simulate_quest", "sndReload", "snd_debug_cmd", "snd_show_version",
+    "simulate_quest", "sndReload", "snd_debug_cmd", "snd_revert_cmd", "snd_show_version",
     "sp_toggle", "spoof_level", "toggle_automatic_update_checking", "trigger_campaign_rewards_bonus_qp",
     "trigger_campaign_rewards_gold", "trigger_campaign_rewards_practices", "trigger_campaign_rewards_qp", "trigger_campaign_rewards_tps",
     "trigger_campaign_rewards_trains", "trigger_damage_done", "gq_won", "gq_finished", "history_gq_reward", "history_gq_mob_qp", "history_gq_info_line", "history_cp_info_line", "trigger_quest_premonition", "trigger_receive_xp",
@@ -6042,6 +6338,8 @@ end
 
         <alias enabled="y" match="^snd force update$" script="xset_snd_force_update" regexp="y" sequence="100">
         </alias>
+
+        <alias match="^snd revert$" script="snd_revert_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^snd version$" script="snd_show_version" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 

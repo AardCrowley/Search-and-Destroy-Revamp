@@ -24,6 +24,7 @@ the commands you know still work; almost everything behind them is new. See
   - [Teaching it about the world](#teaching-it-about-the-world)
   - [Settings and housekeeping](#settings-and-housekeeping)
 - [What's new in v6](#whats-new-in-v6)
+  - [New in 6.2.2](#new-in-622)
   - [New in 6.2.1](#new-in-621)
   - [New in 6.2](#new-in-62)
   - [New in 6.1](#new-in-61)
@@ -341,6 +342,15 @@ The changes users notice most:
 
 For the full list — every feature, every fix — run `snd changelog` in-game or
 read [changelog.md](changelog.md).
+
+### New in 6.2.2
+
+* **Updates keep a backup.** `snd revert` goes back a version when the new one
+  runs but is not better.
+* **`snd restore`** brings the old version back if an update leaves S&D unable
+  to load. It works through a small separate plugin, SnD_Restore, and acts
+  once, until S&D answers a command.
+* **No self-installs.** S&D only checks for updates; `snd update` installs.
 
 ### New in 6.2.1
 

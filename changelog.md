@@ -1,3 +1,25 @@
+# v6.2.2.0
+
+## New
+
+- **Updates keep a backup.** Each update saves the version it replaces:
+  modules as <file>.bak and the plugin file as Search_and_Destroy.xml.bak.
+- **snd revert** goes back to that version when the new one runs but is not
+  better. 'snd update' brings the newer release back.
+- **snd restore** is for when an update leaves S&D unable to load. A small
+  separate plugin, SnD_Restore, answers it even then. It acts once, and
+  stands down after S&D answers its first command.
+
+## Fixes
+
+- S&D no longer installs an update by itself when it loads. It only tells
+  you one is available; 'snd update' is what installs it.
+
+## Notes
+
+- 'xhelp snd revert' explains both commands.
+- Save the world after an update so SnD_Restore stays in the plugin list.
+
 # v6.2.1.0
 
 ## New

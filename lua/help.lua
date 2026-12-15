@@ -1436,7 +1436,34 @@ local TOPICS = {
                 text    = "Re-downloads every module of the latest release whether or not it already matches -- for when an update looks wrong, or a file has been damaged. Your own code changes are merged here too, as with 'snd update'. For a clean copy of one file, delete it and run this.",
             },
         },
-        see_also = { "snd reload", "snd version", "snd changelog", "snd check_update" },
+        see_also = { "snd revert", "snd reload", "snd version", "snd changelog", "snd check_update" },
+    },
+
+    {
+        key      = "snd revert",
+        category = "System",
+        aliases  = { "snd restore" },
+        syntax   = {
+            "snd revert              (go back to the version before your last update)",
+            "snd restore             (S&D will not load after an update: bring it back)",
+            "snd restore force       (restore the saved copy even once S&D has loaded)",
+        },
+        summary  = "Go back to the version you had before the last update.",
+        sections = {
+            {
+                heading = "What is kept",
+                text    = "Each update saves what it is about to replace: every module as <file>.bak in snd_modules, and the plugin file as Search_and_Destroy.xml.bak. One earlier version is kept. Updating again from the same version, or 'snd force update', does not replace it.",
+            },
+            {
+                heading = "snd revert",
+                text    = "For when the new version runs but is not better. It puts the saved files back and reloads. 'snd update' brings the newer release back whenever you want it.",
+            },
+            {
+                heading = "snd restore",
+                text    = "For when the new version will not load at all, so no S&D command exists. Each update also sets up a small separate plugin, SnD_Restore, that answers 'snd restore' even when S&D cannot start. It puts the saved files back and loads S&D again. It acts once: the first 'snd' command S&D itself receives shows the new version loaded, and 'snd restore' then points you to 'snd revert' instead. 'snd restore force' restores anyway.\n\nIf the world is closed before the next start, save it so SnD_Restore stays in the plugin list.",
+            },
+        },
+        see_also = { "snd update", "snd reload", "snd version" },
     },
 
     {
