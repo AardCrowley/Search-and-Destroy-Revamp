@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.4"
+SND_VERSION = "6.2.2.5"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -5735,6 +5735,17 @@ end
 _snd_backup_run   = nil
 _snd_backup_slice = 0.03      -- seconds of copying before giving the client a turn
 _snd_backup_job   = nil
+-- DoAfterSpecial refuses anything under 0.1 s and makes no timer at all.
+local SND_BACKUP_PAUSE = 0.1
+
+-- Ask for the next slice. With no timer there is no next slice, so finish now:
+-- a short freeze is better than an update that never ends.
+local function _snd_backup_next(job)
+    local rc = DoAfterSpecial(SND_BACKUP_PAUSE, "snd_backup_step()", sendto.script)
+    if rc == nil or rc == 0 then return end
+    job.async = false
+    snd_backup_step()
+end
 
 function snd_backup_begin(replace)
     if _snd_backup_run then return end
@@ -5788,7 +5799,7 @@ function snd_backup_step()
     if not job then return end
     local r = _snd_backup_run_slice(job)
     if r == nil then
-        DoAfterSpecial(0.02, "snd_backup_step()", sendto.script)
+        _snd_backup_next(job)
         return
     end
     if r and _snd_backup_run.replace then r = _snd_backup_record(_snd_backup_run) end
@@ -5821,7 +5832,7 @@ function snd_backup_files(items, cont)
         if r and run.replace and run.started then r = _snd_backup_record(run) end
         return _snd_backup_finish(job, r)
     end
-    DoAfterSpecial(0.02, "snd_backup_step()", sendto.script)
+    _snd_backup_next(job)
     return true
 end
 

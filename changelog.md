@@ -1,3 +1,21 @@
+# v6.2.2.5
+
+## Fixed
+
+- **`snd update` stopped at "saving v... before the update".** The backup asked
+  MUSHclient for a shorter pause than it allows, so the next step never ran and
+  nothing was downloaded. Affects updating *from* 6.2.2.1 through 6.2.2.4.
+
+## If you are stuck on an older version
+
+The fix cannot run until you have it. Type this, and type it again each time the
+update stops, until it says the update is complete:
+
+    /CallPlugin("30000000537461726C696E67", "snd_backup_step")
+
+`/` is MUSHclient's script prefix; use yours if you changed it. If you have
+reloaded since the update stopped, run `snd update` first.
+
 # v6.2.2.4
 
 ## Fixed
