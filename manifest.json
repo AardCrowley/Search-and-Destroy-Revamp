@@ -1,5 +1,5 @@
 {
-  "version": "6.2.2.2",
+  "version": "6.2.2.3",
   "files": [
     {
       "file": "constants.lua",
@@ -68,8 +68,8 @@
     },
     {
       "file": "hunting.lua",
-      "hash": "456be4f0",
-      "size": 19004
+      "hash": "555a691a",
+      "size": 21182
     },
     {
       "file": "scanning.lua",

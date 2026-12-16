@@ -101,6 +101,55 @@ function qw_exact(ix, line, wildcards)
     do_quick_where(tonumber(ix) or 1, current_target.keyword)
 end
 
+-- The reply trigger ("30 characters, a space, text") also fits room
+-- descriptions, maps, prompts and channels. Counting one as "a different mob"
+-- sends one more 'where', and a few lines of that fill the game's queue. Two
+-- guards: each query is preceded by a numbered echo marker, and nothing before
+-- it is a reply; and a reply has to be shaped like one (qw_is_reply).
+local _qw_seq = 0
+
+-- The marker's trigger is in the plugin file, which updates separately from
+-- this one. Without it, or for immortals (whose 'echo' goes to others), ask
+-- without a marker.
+local function qw_can_mark()
+    if type(IsTrigger) == "function"
+    and IsTrigger("trg_quick_where_marker") ~= 0 then return false end
+    local level = tonumber(gmcp and gmcp("char.status.level"))
+    return not (level and level >= 202)
+end
+
+local function qw_send(send, command)
+    _qw_seq = _qw_seq + 1
+    qw.seq = _qw_seq
+    qw.marked = not qw_can_mark()
+    if not qw.marked then SendNoEcho("echo {sndwhere" .. _qw_seq .. "}") end
+    send(command)
+end
+
+-- Trigger handler: a marker came back. Only the latest query's counts.
+function qw_marker(name, line, wildcards)
+    if wildcards and tonumber(wildcards.seq) ~= qw.seq then return end
+    qw.marked = true
+end
+
+-- A reply is a name starting in column 1, with no gap inside it, padded out to
+-- 30 characters. A name that fills all 30 has no padding, so it must also be
+-- the one searched for or hold part of the keyword.
+local function qw_is_reply(column)
+    if column:sub(1, 1) == " " then return false end
+    local name = Trim(column)
+    if name:find("  ", 1, true) then return false end
+    if column:sub(-1) == " " then return true end
+    local lower = name:lower()
+    if qw.exact and lower == Trim((qw.match or ""):lower():sub(1, 30)) then
+        return true
+    end
+    for part in (snd_target_keyword() or ""):lower():gmatch("[^ ]+") do
+        if lower:find(part, 1, true) then return true end
+    end
+    return false
+end
+
 function do_quick_where(ix, s)
     EnableTrigger("trg_quick_where_match",    true)
     EnableTrigger("trg_quick_where_no_match", true)
@@ -108,9 +157,9 @@ function do_quick_where(ix, s)
     qw.index  = ix
     qw.sent   = os.time()
     if ix == 1 then
-        Send(string.format("where %s", s))
+        qw_send(Send, string.format("where %s", s))
     else
-        Send(string.format("where %s.%s", ix, s))
+        qw_send(Send, string.format("where %s.%s", ix, s))
     end
 end
 
@@ -118,7 +167,8 @@ end
 function qw_match(name, line, wildcards)
     -- A line from a sequence that has already finished. See qw_reset.
     if not qw.active or qw_expired() then return end
-    if not has_target() then return end
+    if not qw.marked or not has_target() then return end
+    if not qw_is_reply(wildcards.mobname) then return end
 
     local mob_lower = Trim(wildcards.mobname):lower()
     local room      = wildcards.roomname
@@ -153,7 +203,7 @@ function qw_match(name, line, wildcards)
                 return
             end
             qw.sent = os.time()
-            SendNoEcho(string.format("where %s.%s", qw.index, kw))
+            qw_send(SendNoEcho, string.format("where %s.%s", qw.index, kw))
         else
             DebugNote("SnD: qw: too many iterations, giving up.")
             qw_reset(qw.exact)
@@ -230,14 +280,15 @@ end
 -- of output gets misread as a failed match, incrementing qw.index and
 -- resending 'where N.mob' forever.
 function qw_area_too_complex()
-    if not qw.active or qw_expired() then return end
+    if not qw.active or qw_expired() or not qw.marked then return end
     qw_reset(qw.exact)
     InfoNote("SnD: Quick-where stopped -- too many doors and fences to see who is in this area.")
 end
 
 -- Trigger handler: 'where' returned no match.
 function qw_no_match()
-    if not qw.active or qw_expired() then return end
+    -- One that arrives before the marker answers an earlier query.
+    if not qw.active or qw_expired() or not qw.marked then return end
     qw_reset(qw.exact)
     if has_activity_target() then
         if type(gq_repop_wait_start) == "function" then

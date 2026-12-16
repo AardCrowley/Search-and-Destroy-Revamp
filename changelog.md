@@ -1,3 +1,18 @@
+# v6.2.2.3
+
+## Fixed
+
+- Quick-where no longer floods the game with 'where 2.mob', 'where 3.mob'
+  and so on until the replies are all "There is no ... around here".
+- Room descriptions and other long lines that arrived before the reply
+  were each counted as a different mob, and each one sent another 'where'.
+- S&D now sends a hidden marker before each 'where' and only reads what
+  follows it. You will see nothing new on screen.
+- This used to be covered up by sending 'stop' to clear the queue. That
+  was removed because it could also throw away commands you had queued, so
+  the extra queries are now never sent at all.
+
+
 # v6.2.2.2
 
 ## Changes
