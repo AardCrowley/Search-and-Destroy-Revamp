@@ -123,7 +123,7 @@ local TOPICS = {
             },
             {
                 heading = "diff",
-                text    = "How hard the mob is to reach, 1-5. This is your own rating of getting there, set with 'xset mob rate' or inherited from the area's rating.",
+                text    = "How hard the mob is to reach, 1-5. This is your own rating of getting there, set with 'xset mob difficulty <0-5> [mob]' (0 clears) or inherited from the area's rating.",
             },
             {
                 heading = "kw",
@@ -329,13 +329,15 @@ local TOPICS = {
         },
         category = "Navigation",
         syntax   = {
-            "xrt <area keyword>",
-            "xrun <area keyword>",
+            "xrt <mark or area>",
+            "xrun <mark or area>",
+            "xrt                 (go to your quest target)",
+            "xrt start           (walk to this area's start room)",
         },
         summary  = "Run to the start room of an area by keyword.",
         sections = {
             {
-                text = "Runs you to the designated start room of the named area.  If a start room has been set with 'xset mark', it runs there directly; otherwise it uses the mapper's area portal.",
+                text = "Runs you to a mark of that name if there is one, otherwise to the start room of the area (by area key or part of its name).  If the area has no start room, S&D says so and goes nowhere; set one with 'xset mark' while standing there.  'xrunto' is the same as 'xrt'.",
             },
         },
         see_also = { "xset mark", "xset speed", "xcp" },
@@ -345,11 +347,11 @@ local TOPICS = {
         key      = "xset speed",
         aliases  = { "speed" },
         category = "Navigation",
-        syntax   = { "xset speed <walk|run>" },
-        summary  = "Display or change the movement speed used by the mapper.",
+        syntax   = { "xset speed <walk|run>", "xset speed          (switch between walk and run)" },
+        summary  = "Set the walk/run flag.",
         sections = {
             {
-                text = "Without an argument, shows the current movement speed.  With 'walk', the mapper moves without using portals.  With 'run', it uses portals where available (faster but may skip scenic routes).",
+                text = "Sets a walk/run flag; with no argument it switches between the two.  The flag does not currently change how you are moved, and it is not saved.  To go to a room without portals, use 'xmap <roomID> walk'.",
             },
         },
         see_also = { "xrt|xrun", "nx" },
@@ -410,15 +412,15 @@ local TOPICS = {
             },
             {
                 heading = "scan",
-                text    = "Perform a full room scan.",
+                text    = "Scan the surrounding rooms; only for your target when 'xset smartscan' is 'target'.  Skipped for a mob tagged noscan.",
             },
             {
                 heading = "scanhere",
-                text    = "Scan only the current room (no adjacent rooms).",
+                text    = "Scan only the current room (no adjacent rooms).  Skipped for a mob tagged noscan.",
             },
             {
                 heading = "qs",
-                text    = "Quick-scan: scan as 'xset smartscan' says.  Skipped for a mob tagged noscan.",
+                text    = "Quick-scan: scan as 'xset smartscan' says.  Skipped for a mob tagged noscan.  This is the default.",
             },
             {
                 heading = "none",
@@ -436,7 +438,7 @@ local TOPICS = {
         summary  = "Move directly between rooms by room ID.",
         sections = {
             {
-                text = "Runs you to the specified room ID at the given speed.  Without an explicit speed argument, uses the current default speed (see 'xset speed').",
+                text = "Runs you to the given room ID.  'walk' moves without portals; 'run', the default, uses them.",
             },
         },
         see_also = { "xset speed", "xrt|xrun" },
@@ -476,14 +478,15 @@ local TOPICS = {
         category = "Scanning & Hunting",
         syntax   = {
             "qw           (where current target)",
-            "qwx          (where current target, exact match)",
+            "qwx          (exact match; campaign, gquest or quest target only)",
             "qw <mob>     (where supplied mob name)",
             "qwx <mob>    (where supplied mob name, exact match)",
+            "qw <n>.<mob> / qwx <n>.<mob>   (start from the nth match)",
         },
         summary  = "Send the 'where' command for your current target or a named mob.",
         sections = {
             {
-                text = "Sends the game 'where' command using the keyword of your current campaign, gquest, or quest target.  Append 'x' for an exact keyword match.  You can also supply a mob name directly as an argument to bypass the stored target.",
+                text = "qw sends the game 'where' command for your current target, or for the name you give.  qwx only accepts a mob whose name matches exactly: your target's full name, or the name you typed, where a leading a, an, the or some may be left off.  Capitals do not matter and no quotes are needed: 'qwx triton cleric'.  If the first reply is a different mob, 2.name, 3.name and so on are tried.  Start at a later match with a number: 'qw 2.guard'.",
             },
         },
         see_also = { "ht", "qs", "xcp mode" },
@@ -496,7 +499,8 @@ local TOPICS = {
         syntax   = {
             "ht          (hunt current target)",
             "ht <mob>    (hunt named mob)",
-            "ht stop     (stop hunt trick)",
+            "ht <n>.<mob>   (hunt the nth mob of that name)",
+            "ht stop     (stop hunt trick; also 'ht abort', 'hta', 'ht0')",
         },
         summary  = "Perform the 'hunt trick' for your current target or a named mob.",
         sections = {
@@ -515,7 +519,8 @@ local TOPICS = {
         category = "Scanning & Hunting",
         syntax   = {
             "ah       (start auto-hunt on current target)",
-            "aha      (abort auto-hunt)",
+            "ah <mob> (start auto-hunt on a named mob)",
+            "aha      (abort auto-hunt; also 'ah0' and 'ah abort')",
         },
         summary  = "Automatically follow hunt directions until you find the target.",
         sections = {
@@ -587,7 +592,7 @@ local TOPICS = {
         new_in   = "v6",
         sections = {
             {
-                text = "Searches mobs you have previously seen while scanning rooms.  Results include the room name, area key, area level range, and kill count, sorted by kills then sightings.",
+                text = "Searches mobs you have previously seen while scanning rooms.  Results include the room name, area key, area level range, and kill count, ordered by how closely the name matches (shorter names first), then by kills and sightings.  At most 50 are shown.",
             },
             {
                 heading = "Location filter",
@@ -631,7 +636,7 @@ local TOPICS = {
         syntax   = {
             "cp i / cp info    (load campaign info into window)",
             "gq i / gq info    (load gquest info into window)",
-            "cp c / cp check   (run 'campaign check')",
+            "cp c / cp check   (run 'campaign check'; also 'cp ch')",
             "gq c / gq check   (run 'gquest check')",
         },
         summary  = "Display campaign or global-quest info and load targets into the window.",
@@ -649,6 +654,7 @@ local TOPICS = {
         syntax   = {
             "xcp          (go to first target in list)",
             "xcp <index>  (go to target at index number)",
+            "xcp 0        (clear the current target)",
         },
         summary  = "Navigate to a campaign or gquest target by index.",
         sections = {
@@ -1038,7 +1044,7 @@ local TOPICS = {
             "xset mark                        (save current room as a mark for this area)",
             "xset mark <name> <roomid>        (save a named room shortcut remotely)",
             "xset start [<areakey> <roomid>]  (set an area's start_room in the area table)",
-            "xmark list [filter]              (list all marks, optional keyword filter)",
+            "xmark list [filter]              (list area start rooms, optional filter)",
         },
         summary  = "Save named room shortcuts (marks) used by xrt/xrun for navigation.",
         sections = {
@@ -1051,7 +1057,7 @@ local TOPICS = {
             },
             {
                 heading = "xmark list [filter]",
-                text    = "Lists every saved mark.  Pass an optional keyword or partial name to narrow the results: 'xmark list haunt' shows only marks whose name or area contains 'haunt'.",
+                text    = "Lists the start room of every area that has one.  Pass part of an area key or name to narrow it: 'xmark list haunt'.  For your saved marks, use 'xset marks'.",
             },
         },
         see_also = { "xset marks", "xrt|xrun", "xset area", "xset maze" },
@@ -1220,7 +1226,7 @@ local TOPICS = {
             "xset area edit <key> include <level|min-max>  (also search this area at these levels)",
             "xset area edit <key> include clear       (remove your extra levels)",
             "xset area edit <key> lock <level>        (set lock level)",
-            "xset area edit <key> difficulty <1-5>    (set area difficulty rating)",
+            "xset area edit <key> difficulty <0-5>    (set area difficulty rating, 0 clears)",
             "xset area edit <key> noquest <on|off>    (mark area as no-quest)",
             "xset area edit <key> vidblain <on|off>   (mark area as vidblain-style)",
             "xset area edit <key> longrepop <on|off>  (gquest mobs take longer than a tick to repop)",
@@ -1241,7 +1247,7 @@ local TOPICS = {
             },
             {
                 heading = "xset area del <key>",
-                text    = "Permanently removes the area entry with that key.  Will refuse to delete a JSON-seeded area.",
+                text    = "Permanently removes the area entry with that key.  Refuses to delete a JSON-seeded area, or one that still has mob, keyword, tag or maze data.",
             },
             {
                 heading = "xset area edit <key> ...",
@@ -1311,7 +1317,7 @@ local TOPICS = {
             },
             {
                 heading = "noscan",
-                text    = "Marks this mob as 'noscan' in the current zone.  Mobs tagged noscan do not appear in scan output at all — the server simply does not report them.  S&D skips the scan step for these mobs and goes straight to 'con' instead.",
+                text    = "Marks this mob as 'noscan' in the current zone.  Mobs tagged noscan do not appear in scan output at all — the server simply does not report them.  S&D skips the scan for them and says so; use 'con' yourself, or set 'xset nx con'.",
             },
             {
                 heading = "express",
@@ -1397,6 +1403,7 @@ local TOPICS = {
             "roomnote           (notes for the current room)",
             "roomnote area      (notes for the current area)",
             "roomnote area <key> (notes for a specific area)",
+            "roomnote <roomID>   (notes for that room; 'rn' works for 'roomnote')",
         },
         summary  = "Display mapper room notes for the current room or an area.",
         sections = {
@@ -1618,7 +1625,7 @@ local TOPICS = {
         summary  = "Show the last 20 campaign, quest, or gquest history rows.",
         sections = {
             {
-                text = "Displays a table of your most recent activity — start time, duration, status, and rewards for each campaign, quest, or global quest.  Optionally filter to one activity type.",
+                text = "Displays a table of your most recent activity — start time, duration, status, and rewards for each campaign, quest, or global quest.  Optionally filter to one activity type; 'cp', 'q' and 'gq' work as short forms.",
             },
         },
         see_also = { "snd stats", "snd summary" },
@@ -1630,7 +1637,7 @@ local TOPICS = {
         category = "System",
         syntax   = {
             "snd stats quest|campaign|gquest [<period> [<N>|last]]",
-            "snd stats overtime",
+            "snd stats overtime [<period> [<N>|last]]",
             "snd stats areas",
             "snd stats [type] win        (open the statistics window instead)",
         },
@@ -1653,7 +1660,7 @@ local TOPICS = {
             },
             {
                 heading = "snd stats overtime",
-                text    = "Shows a rolling 14-day daily breakdown across all characters: quests, campaigns, global quests won, and total rewards earned each day.",
+                text    = "Shows a daily breakdown across all characters, the last 14 days by default: quests, campaigns, global quests won, and total rewards earned each day.  The periods above work too, e.g. 'snd stats overtime month last'.",
             },
             {
                 heading = "snd stats areas",
@@ -1766,7 +1773,7 @@ local TOPICS = {
         new_in   = "v6",
         sections = {
             {
-                text = "Sends the MUD command 'mobdeaths here' and parses the response.  For each mob that appears more than once in the area's death log the plugin records the levels at which duplicates were seen.  This data is used by the mob-tracking system to distinguish same-named mobs at different levels.",
+                text = "Sends the MUD command 'mobdeaths here' and parses the response.  For every mob name listed, the plugin records how many entries it has and at which levels.  Names listed more than once are same-named mobs at different levels.",
             },
             {
                 heading = "When to use",
@@ -1781,7 +1788,7 @@ local TOPICS = {
         aliases  = { "xw", "xwh", "xw mob", "xwhere mob" },
         category = "Scanning & Hunting",
         syntax   = {
-            "xw <mob>             (send 'where 1.mob' through 'where 5.mob')",
+            "xw <mob>             (send 'where 1.mob' through 'where 12.mob')",
             "xw <n1> <mob>        (send 'where 1.mob' through 'where n1.mob')",
             "xw <n1> <n2> <mob>   (send 'where n1.mob' through 'where n2.mob')",
         },
@@ -1793,7 +1800,7 @@ local TOPICS = {
             },
             {
                 heading = "Examples",
-                text    = "xw gnoll        — checks where 1 through 5 gnoll\nxw 3 gnoll      — checks where 1 through 3 gnoll\nxw 2 4 gnoll    — checks where 2 through 4 gnoll",
+                text    = "xw gnoll        — checks where 1 through 12 gnoll\nxw 3 gnoll      — checks where 1 through 3 gnoll\nxw 2 4 gnoll    — checks where 2 through 4 gnoll",
             },
         },
         see_also = { "xmobdeaths", "xset mob", "ms" },

@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.3"
+SND_VERSION = "6.2.2.4"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -6030,7 +6030,7 @@ local _snd_subroutines = {
     "mobGo", "mobdeaths_trigger_end", "mobdeaths_trigger_line", "mobdeaths_trigger_start",
     "onHelp", "onSearch", "player_level_up", "player_not_on_cp",
     "player_not_on_gq", "player_start_new_cp", "quick_kill", "quick_scan",
-    "qw_area_too_complex", "qw_arg_alias", "qw_exact", "qw_marker", "qw_match",
+    "qw_area_too_complex", "qw_arg_alias", "qw_exact", "qw_exact_arg_alias", "qw_marker", "qw_match",
     "qw_no_match", "qw_noarg", "retarget_quest", "room_note",
     "room_note_area", "room_note_room", "roomchars", "roomchars_end",
     "roomchars_start", "scan_door_nearby", "scan_empty", "scan_end",
@@ -6357,7 +6357,7 @@ end
         <!-- campaign data input: cp info, check -->
         <alias match="^cp (?:i|info)$" script="do_cp_info" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
-        <alias match="^cp (?:ch|check)$" script="do_cp_check" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^cp (?:c|ch|check)$" script="do_cp_check" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^cp reroll (?<n>\d+)$" script="xset_cp_reroll" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
@@ -6419,6 +6419,8 @@ end
         <alias match="^qw$" script="qw_noarg" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^qw (?:(?<index>\d+)\.)?(?<mob>.+)?$" script="qw_arg_alias" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+
+        <alias match="^qwx (?:(?<index>\d+)\.)?(?<mob>.+)$" script="qw_exact_arg_alias" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^qwx$" script="qw_exact" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 

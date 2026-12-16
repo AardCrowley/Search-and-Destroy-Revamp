@@ -1,3 +1,21 @@
+# v6.2.2.4
+
+## Fixed
+
+- 'qwx <mob>' works. It was in the help but had never been wired up, so
+  only a bare 'qwx' did anything. No quotes are needed: 'qwx triton cleric'
+  finds 'a triton cleric'.
+- 'cp c' runs 'campaign check', as the help said it did.
+
+## Help
+
+- Every help topic was checked against the commands. Corrected: xw (checks
+  up to 12, not 5), xset speed, xmap, xrt, xmark list, nx actions, noscan,
+  ms and xmobdeaths.
+- Added commands that worked but were not listed, such as 'ah <mob>',
+  'qw 2.guard', 'xcp 0' and 'roomnote <roomID>'.
+
+
 # v6.2.2.3
 
 ## Fixed

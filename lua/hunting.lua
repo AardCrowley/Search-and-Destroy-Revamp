@@ -77,6 +77,23 @@ function qw_arg(index, mob)
     do_quick_where(index, mob)
 end
 
+-- "a triton cleric" -> "triton cleric".
+local function without_article(name)
+    return (name:gsub("^an? ", ""):gsub("^the ", ""):gsub("^some ", ""))
+end
+
+-- 'qwx <mob>' alias handler: only a mob of exactly that name, with or without
+-- its article, counts.
+function qw_exact_arg_alias(name, line, wildcards)
+    local mob = Trim((Trim(wildcards.mob):gsub("^['\"]", ""):gsub("['\"]$", "")))
+    if mob == "" then return end
+    local ix = tonumber(wildcards.index) or 1
+    set_adhoc_target(mob)
+    qw.exact, qw.typed, qw.match = true, true, mob
+    do_quick_where(ix, mob)
+    if type(xg_draw_window) == "function" then xg_draw_window() end
+end
+
 -- Called by xcp when the target is an activity mob (exact name match).
 -- ix: which same-keyword mob to start from. Anything but a number means 1 --
 -- never whatever index an earlier, unanswered search stopped at.
@@ -96,7 +113,7 @@ function qw_exact(ix, line, wildcards)
     -- captured from the actual 'where' output line, which always includes
     -- the mob's full name (article included, e.g. "the rabbit hound") --
     -- so the target must be the verbatim name, not stripped of stop-words.
-    qw.exact = true
+    qw.exact, qw.typed = true, nil
     qw.match = current_target.name
     do_quick_where(tonumber(ix) or 1, current_target.keyword)
 end
@@ -178,7 +195,9 @@ function qw_match(name, line, wildcards)
         -- Aardwolf WHERE truncates mob names to 30 chars; compare against the
         -- verbatim target name (qw.match), not a stop-word-stripped version.
         -- Trimmed like the captured name: character 30 can be a space.
-        if mob_lower == Trim((qw.match or ""):lower():sub(1, 30)) then
+        local wanted = Trim((qw.match or ""):lower():sub(1, 30))
+        if mob_lower == wanted
+        or (qw.typed and without_article(mob_lower) == wanted) then
             found = true
         end
     else
@@ -212,7 +231,8 @@ function qw_match(name, line, wildcards)
     end
 
     -- The reply cuts names at 30 characters; use the full one where known.
-    local full_name = qw.exact and qw.match or Trim(wildcards.mobname)
+    local full_name = qw.exact and not qw.typed and qw.match
+                      or Trim(wildcards.mobname)
     local function is_this(candidate)
         return mob_lower == Trim(tostring(candidate):lower():sub(1, 30))
     end
