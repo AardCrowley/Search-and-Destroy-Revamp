@@ -11,9 +11,9 @@
 The fix cannot run until you have it. Type this, and type it again each time the
 update stops, until it says the update is complete:
 
-    /CallPlugin("30000000537461726C696E67", "snd_backup_step")
+    \\\CallPlugin("30000000537461726C696E67", "snd_backup_step")
 
-`/` is MUSHclient's script prefix; use yours if you changed it. If you have
+`\\\` is the usual script prefix; use yours if it is different. If you have
 reloaded since the update stopped, run `snd update` first.
 
 # v6.2.2.4
