@@ -1143,7 +1143,7 @@ end
 
 -- One move: "sent" when it moved, "wait" when the last move has not landed yet,
 -- nil when it could not (it says why).
-local function step_once()
+local function step_once(quiet)
     if _trip and _trip.backing then return "wait" end      -- on its way back in
     if not _here or not (_here.maze or (_trip and _trip.entered)) then
         InfoNote("SnD: mstep: you are not in a maze.")
@@ -1160,11 +1160,11 @@ local function step_once()
     -- typed in between, and never for longer than the pairing window.
     local in_flight = _stepped and _stepped.waiting and now - _stepped.at < PAIR_WINDOW
     if in_flight then
-        InfoNote("SnD: mstep: waiting for the last move to arrive.")
+        (quiet and DebugNote or InfoNote)("SnD: mstep: waiting for the last move to arrive.")
         return "wait"
     end
     if p and p.looped then
-        InfoNote("SnD: mstep: one moment -- checking where that exit led.")
+        (quiet and DebugNote or InfoNote)("SnD: mstep: one moment -- checking where that exit led.")
         return "wait"
     end
     if next(_here.exits) == nil and not _trip then
@@ -1244,6 +1244,7 @@ end
 local AUTO_DELAY = 0.6     -- seconds between moves
 local AUTO_WAITS = 10      -- ticks to wait for a move that never lands
 local AUTO_MAX   = 300     -- moves in one run
+local AUTO_RUNNING = 40    -- ticks to wait for a mapper run to end
 
 local function auto_on()
     return snd_get_setting("mstep_auto", "off") == "on"
@@ -1258,6 +1259,14 @@ end
 function maze_auto_tick(id)
     if not _auto or _auto.id ~= id then return end
     if not auto_on() then return auto_stop("the setting was turned off") end
+    if current_character_state == "12" then
+        -- Still running (the mapper's walk to the maze has only just ended): wait.
+        _auto.ran = (_auto.ran or 0) + 1
+        if _auto.ran > AUTO_RUNNING then return auto_stop("you are still running") end
+        DoAfterSpecial(0.3, string.format("maze_auto_tick(%d)", id), sendto.script)
+        return
+    end
+    _auto.ran = nil
     if current_character_state ~= "3" then
         return auto_stop("you are not standing and out of combat")
     end
@@ -1279,7 +1288,7 @@ function maze_auto_tick(id)
         DoAfterSpecial(0.3, string.format("maze_auto_tick(%d)", id), sendto.script)
         return
     end
-    local result = step_once()
+    local result = step_once(true)        -- waiting is silent: it repeats every few tenths
     if result == "sent" then
         _auto.steps, _auto.waits = _auto.steps + 1, 0
     elseif result == "wait" then
@@ -1294,7 +1303,7 @@ end
 
 -- A walk has reached its maze and automatic mstep is on: take it from here.
 function auto_begin()
-    if not auto_on() or _auto or not _trip or current_character_state ~= "3" then return end
+    if not auto_on() or _auto or not _trip then return end
     _auto_id = _auto_id + 1
     _auto = { id = _auto_id, steps = 0, waits = 0, guided = true }
     InfoNote("SnD: mstep auto: walking the maze. 'mstop' ends it.")

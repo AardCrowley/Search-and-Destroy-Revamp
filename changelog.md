@@ -1,3 +1,23 @@
+# v6.2.2.10
+
+## Fixed
+
+- **`go` ran you to the maze and then left the stepping to you.** The walk
+  ends with your character still marked as running, and automatic mstep would
+  not begin in that state. It now begins anyway, waits for the run to end, and
+  then steps. It stops as before if you are in combat or not standing.
+
+- **Automatic mstep repeated "one moment -- checking where that exit led".**
+  It retried every few tenths of a second and said so each time. During a run
+  it now waits silently for a move to land. Typing `mstep` yourself still
+  tells you.
+
+When `go` brings you to a maze and `xset mstep auto` is on, S&D now begins
+stepping through it without a further command. If it still does not, run
+`snd debug`, then `go`, and send the output.
+
+Typing `mstep` yourself, or `mstop` to end a run, works as it did.
+
 # v6.2.2.9
 
 ## Changed
