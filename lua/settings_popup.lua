@@ -233,17 +233,47 @@ local SP_DEFS = {
       values = { "off", "first", "last" } },
 }
 
+-- Categories folded shut, remembered between sessions: names joined by "|".
+local function sp_collapsed()
+    local set = {}
+    for name in (snd_get_setting("sp_collapsed", "") .. "|"):gmatch("(.-)|") do
+        if name ~= "" then set[name] = true end
+    end
+    return set
+end
+
+local function sp_save_collapsed(set)
+    local names = {}
+    for name in pairs(set) do names[#names + 1] = name end
+    table.sort(names)
+    snd_set_setting("sp_collapsed", table.concat(names, "|"), true)
+end
+
 local function sp_build_items()
     local items    = {}
     local last_cat = nil
+    local shut     = sp_collapsed()
     for _, def in ipairs(SP_DEFS) do
         if def.cat ~= last_cat then
-            items[#items + 1] = { is_header = true, label = def.cat }
+            items[#items + 1] = { is_header = true, label = def.cat, shut = shut[def.cat] == true }
             last_cat = def.cat
         end
-        items[#items + 1] = def
+        if not shut[def.cat] then items[#items + 1] = def end
     end
     return items
+end
+
+-- Fold one category shut or open (name given), or all of them (true / false).
+local function sp_fold(which, state)
+    local set = {}
+    if which == "all" then
+        if state then for _, def in ipairs(SP_DEFS) do set[def.cat] = true end end
+    else
+        set = sp_collapsed()
+        if set[which] then set[which] = nil else set[which] = true end
+    end
+    sp_save_collapsed(set)
+    sp_draw()
 end
 
 -- ─── FONT ────────────────────────────────────────────────────────────────────
@@ -483,8 +513,11 @@ function sp_draw()
         local ty   = y + 3
         if item.is_header then
             sp_round(SP_WIN, SP_PAD_LEFT, y + 1, row_right, y + lh - 1, P.panel, P.edge)
-            WindowText(SP_WIN, SP_FONT_B, item.label, SP_PAD_LEFT + 6, ty, row_right - 4, 0, P.idle, false)
-            sp_add_hs(hs, 0, y, row_right, y + lh, "snd_sp_menu", "", miniwin.cursor_arrow)
+            WindowText(SP_WIN, SP_FONT_B, (item.shut and "[+] " or "[-] ") .. item.label,
+                SP_PAD_LEFT + 6, ty, row_right - 4, 0, P.idle, false)
+            sp_add_hs(hs, 0, y, row_right, y + lh, "snd_sp_row_click",
+                (item.shut and "Click to open " or "Click to fold shut ") .. item.label ..
+                "\nRight-click: open or fold all", miniwin.cursor_hand)
             WindowScrollwheelHandler(SP_WIN, hs, "snd_sp_scroll")
         else
             if (i % 2) == 0 then
@@ -684,6 +717,17 @@ function snd_sp_row_click(flags, hotspot_id)
     local idx = tonumber(hotspot_id:match("^sp_r(%d+)$"))
     if not idx then return end
     local item = _sp_items[idx]
+    if item and item.is_header then
+        if right then
+            snd_window_rclick(SP_WIN, flags, {
+                { "Fold all categories shut", function() sp_fold("all", true) end },
+                { "Open all categories",      function() sp_fold("all", false) end },
+            })
+        else
+            sp_fold(item.label)
+        end
+        return
+    end
     if right and (not item or (item.type ~= "color" and item.type ~= "minutes"
                               and item.type ~= "span"
                               and item.type ~= "sound")) then

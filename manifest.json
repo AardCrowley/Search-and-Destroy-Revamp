@@ -1,5 +1,5 @@
 {
-  "version": "6.2.2.11",
+  "version": "6.2.2.12",
   "files": [
     {
       "file": "constants.lua",
@@ -88,8 +88,8 @@
     },
     {
       "file": "settings_popup.lua",
-      "hash": "807c45c0",
-      "size": 36193
+      "hash": "b9863e6a",
+      "size": 37757
     },
     {
       "file": "history_popup.lua",

@@ -1,3 +1,17 @@
+# v6.2.2.12
+
+## Added
+
+- **Settings categories fold shut and open.** Click a category's name in the
+  settings window to fold its settings away; click it again to open them. A
+  `[-]` or `[+]` in front of the name shows which. Right-click a category name
+  to fold all of them or open all of them.
+- Which categories you folded is remembered between sessions, and shared by
+  all your characters. Every category starts open, as before.
+
+Nothing else about the settings changed: clicking a setting edits it, `help`
+still opens its help, and the scrollbar shortens as categories fold.
+
 # v6.2.2.11
 
 ## Added
