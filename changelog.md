@@ -1,3 +1,28 @@
+# v6.2.2.13
+
+## Added
+
+- **`mstep exit`**: automatic mstep for when you have no target room, such as
+  while you are exping or exploring. It walks the maze until it reaches a room
+  that is not part of it and does not just lead back to the start of the maze
+  (the rooms you mark with `xset maze`), or a custom exit that leads out, and
+  stops there. A step out to a room that only leads back to the start sends it
+  back in, and it carries on.
+- **`mstep explore`**: learns every connection in the maze. Whenever a step
+  leaves the maze early it goes back in, until every room has been linked. It
+  then says the maze has been explored and carries on as `mstep exit`.
+- Both need automatic mstep turned on (`xset mstep auto`), start only from
+  inside a maze, and stop for `mstop`, combat, not standing, a move that never
+  lands, or 300 moves. When S&D is walking you to a target, plain `mstep`
+  follows that walk as before.
+
+## Changed
+
+- The help for `mstep` covers the two new modes and adds a note on automation:
+  it is a convenience, off unless you turn it on, and how it is used is up to
+  the player. `snd settings` help now explains folding categories and the
+  `help` links beside each setting.
+
 # v6.2.2.12
 
 ## Added

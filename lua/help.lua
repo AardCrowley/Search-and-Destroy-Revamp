@@ -1121,10 +1121,12 @@ local TOPICS = {
 
     {
         key      = "maze guide",
-        aliases  = { "mstep", "mstop", "xset mstep auto", "xset maze guide", "xset maze links", "xset maze export", "xset maze import", "xset maze forget" },
+        aliases  = { "mstep", "mstep exit", "mstep explore", "mstop", "xset mstep auto", "xset maze guide", "xset maze links", "xset maze export", "xset maze import", "xset maze forget" },
         category = "Area Management",
         syntax   = {
             "mstep                      (move one room through a maze)",
+            "mstep exit                 (automatic: walk until you are out of the maze)",
+            "mstep explore              (automatic: learn every room, then walk out)",
             "mstop                      (stop the guidance, or an automatic run)",
             "xset mstep auto [on|off]   (mstep walks the whole maze; off by default)",
             "xset maze guide [on|off]   (taking over walks; on by default)",
@@ -1155,8 +1157,16 @@ local TOPICS = {
                 heading = "Automatic mstep",
                 text    = "Off by default.  The first time you turn it on, 'xset mstep auto' shows a notice and asks you to type 'xset mstep auto agree'; after that it turns on and off freely, and 'xset mstep auto off' turns it off.  With it on, typing 'mstep' once makes S&D keep stepping, one room at a time, until you are through the maze or have learned all of it.  'mstop' ends a run, and it also stops when you are in combat or not standing, after a move that never lands, or after 300 moves.  It is meant to take the tedium out of play you are taking part in, not for unattended or bot play.  You are responsible for how you use it and for keeping to Aardwolf's rules on automation; the author accepts no responsibility for misuse.",
             },
+            {
+                heading = "mstep exit and mstep explore",
+                text    = "Two ways to use automatic mstep when you have no target room to run to, such as while you are exping or exploring.  They need automatic mstep turned on ('xset mstep auto'), and start only from inside a maze.  'mstep exit' walks the maze until it reaches a room that is not part of it and does not just lead back to the start of the maze (the rooms you mark with 'xset maze'), or a custom exit that leads out of it, and stops there.  If a step takes it out to a room that only leads back to the start, it goes back in and carries on.  'mstep explore' learns every connection in the maze: whenever a step leaves the maze early, it goes back in by the exit the room shows to the maze room, until every room has been linked.  It then says that all the rooms have been explored and carries on as 'mstep exit'.  'mstop' ends either one, and they stop for combat, when you are not standing, after a move that never lands, or after 300 moves.  When S&D is walking you to a target room, plain 'mstep' follows that walk instead.",
+            },
+            {
+                heading = "A word on automation",
+                text    = "Automatic mstep is a convenience for play you are taking part in, and it is off unless you turn it on.  Nothing about it is against the rules in itself; what matters is how it is used.  Using it for unattended or bot play, or changing it to do so, is on you and is yours to answer for, and the author of Search and Destroy accepts no responsibility for misuse.  If you would rather play by hand, leave it off and 'mstep' moves one room at a time.",
+            },
         },
-        see_also = { "xset maze", "xset rlink" },
+        see_also = { "xset maze", "xset rlink", "snd settings" },
     },
 
     {
@@ -1872,8 +1882,16 @@ local TOPICS = {
             {
                 text    = "Everything in the window is also reachable from the command line, and changes made either way are the same setting -- the window is a convenience, not a separate configuration. Its position and size are remembered between sessions.",
             },
+            {
+                heading = "Categories",
+                text    = "The settings are grouped under category names.  Click a category name to fold it shut or open it again; a folded category shows as [+] and an open one as [-].  Right-click a category name for 'Fold all categories shut' and 'Open all categories'.  Which are folded is remembered between sessions.",
+            },
+            {
+                heading = "Help links",
+                text    = "Every on/off and cycling setting has a 'help' link at the right of its row.  Clicking it shows the help topic for that setting and changes nothing.  Examples: Maze Guidance and Automatic mstep link to 'maze guide'; Smartscan to 'xset smartscan'; Route Optimization to 'pathing'.",
+            },
         },
-        see_also = { "win", "xset level", "xset speed" },
+        see_also = { "win", "xset level", "xset speed", "maze guide" },
     },
 
     {

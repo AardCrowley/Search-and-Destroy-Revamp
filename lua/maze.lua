@@ -1256,6 +1256,143 @@ local function auto_stop(why)
     if why then InfoNote("SnD: mstep auto: stopped -- ", why, ".") end
 end
 
+-- ─── 'mstep exit' AND 'mstep explore' (no target) ────────────────────────────
+-- Without a target room to run to, a run can still be told what it is for.
+--   exit:    walk the maze until a room that is not part of it (and does not
+--            just lead back to the marked start), or a custom exit out of it.
+--   explore: learn every connection in the maze, going back in whenever a step
+--            leaves it; then say so and carry on as 'exit'.
+
+local function is_start(id)
+    local m = mazeStartRooms or {}
+    return m[id] ~= nil or m[tostring(id)] ~= nil
+end
+
+-- Does a room outside the maze simply lead back to the marked start?
+local function leads_back(room)
+    if is_start(room.rmid) then return true end
+    for _, dest in pairs(room.exits or {}) do
+        if is_start(tonumber(dest)) then return true end
+    end
+    return false
+end
+
+-- Is this room part of the maze for the free-roam modes?
+local function in_maze_now(a)
+    return _here and (_here.maze or is_maze_room(_here.arid, _here.rmid))
+end
+
+local function send_dir(dir, own)
+    _stepped = { from = _here.rmid, dir = dir, at = maze_now(), waiting = true }
+    if own == "custom" then send_exit(dir) return end
+    _mstep_sending = true
+    local ok, err = pcall(Execute, dir)
+    _mstep_sending = false
+    if not ok then error(err, 0) end
+end
+
+-- A way out of the maze through what has been learned: the first hop of the
+-- shortest path to a room that is not in it. Returns dir, kind or nil.
+local function way_out(a)
+    local area, here = _here.arid, _here.rmid
+    local custom = a.graph.custom[here]
+    if custom then
+        local best
+        for to, cmd in pairs(custom) do
+            if not a.graph.maze[to] and not is_maze_room(area, to) and not is_start(to)
+            and not cmd:find("wait(", 1, true) and (not best or to < best) then best = to end
+        end
+        if best then return custom[best], "custom" end
+    end
+    local path = walk_to(function(at)
+        if at ~= here and not is_maze_room(area, at) then return {} end
+        local out = {}
+        for _, to in pairs(dirs_of(area, at)) do if to ~= at then out[to] = true end end
+        for to in pairs(area_links(area)[at] or {}) do if to ~= at then out[to] = true end end
+        for to in pairs(a.graph.custom[at] or {}) do if to ~= at then out[to] = true end end
+        return out
+    end, here, function(at)
+        if is_maze_room(area, at) or is_start(at) then return false end
+        for to in pairs(a.graph.next[at] or {}) do          -- a room that only leads back to the start
+            if is_start(to) then return false end
+        end
+        return true
+    end)
+    if not path then return nil end
+    local dir = maze_known_dir(here, path[2])
+    if dir then return dir, "dir" end
+    local cmd = (a.graph.custom[here] or {})[path[2]]
+    if cmd and not cmd:find("wait(", 1, true) then return cmd, "custom" end
+end
+
+-- One tick of a free-roam run; reschedules itself like the guided ones.
+local function free_tick(id)
+    local a = _auto
+    local function again(delay) DoAfterSpecial(delay, string.format("maze_auto_tick(%d)", id), sendto.script) end
+    local function wait()
+        a.waits = a.waits + 1
+        if a.waits > AUTO_WAITS then return auto_stop("no move landed") end
+        again(0.3)
+    end
+    local now = maze_now()
+    if _stepped and _stepped.waiting and now - _stepped.at < PAIR_WINDOW then return wait() end
+    if not _here then return auto_stop("no room information") end
+    if _stepped then settle_loop(now) end
+
+    if not in_maze_now(a) then
+        -- Out of the maze.
+        if a.mode == "exit" and not leads_back(_here) then
+            InfoNote("SnD: mstep exit: you are out of the maze, at ", label(_here.rmid), ".")
+            return auto_stop()
+        end
+        local last = a.last
+        local dirs = {}
+        for dir, dest in pairs(_here.exits or {}) do
+            if last and tonumber(dest) == last then dirs[#dirs + 1] = dir end
+        end
+        table.sort(dirs)
+        a.out = (a.out or 0) + 1
+        if not last or #dirs == 0 or a.out > 20 then
+            return auto_stop(a.mode == "exit"
+                and "this room only leads back toward the start and no way back in was found"
+                or "a step left the maze and there is no way back in from here")
+        end
+        a.waits, a.steps = 0, a.steps + 1
+        DebugNote("SnD: mstep ", a.mode, ": ", label(_here.rmid), " is outside the maze. Back ", dirs[1], ".")
+        send_dir(dirs[1], "custom")        -- a way back in teaches nothing: it is not a maze room
+        return again(AUTO_DELAY)
+    end
+
+    a.last = _here.rmid
+    if a.mode == "explore" and maze_all_linked(_here) then
+        InfoNote(string.format("SnD: mstep explore: every room of the maze has been explored (%d rooms linked). ",
+                 count_maze_rooms(_here.arid)), "Now finding the way out.")
+        a.mode, a.explored = "exit", true
+    end
+    if a.mode == "exit" then
+        local dir, kind = way_out(a)
+        if dir and (a.explored or kind == "custom") then
+            a.waits, a.steps = 0, a.steps + 1
+            send_dir(dir, kind)
+            return again(AUTO_DELAY)
+        end
+    end
+    -- Learning the maze as it goes: the same step 'mstep' takes.
+    local result = step_once(true)
+    if result == "sent" then
+        a.steps, a.waits = a.steps + 1, 0
+    elseif result == "wait" then
+        return wait()
+    else
+        if a.mode == "exit" and not a.explored then
+            a.explored = true         -- nothing left to try: take a way out that is already known
+            return again(0.3)
+        end
+        return auto_stop()
+    end
+    again(AUTO_DELAY)
+end
+
 function maze_auto_tick(id)
     if not _auto or _auto.id ~= id then return end
     if not auto_on() then return auto_stop("the setting was turned off") end
@@ -1273,6 +1410,7 @@ function maze_auto_tick(id)
     if _auto.steps >= AUTO_MAX then
         return auto_stop(string.format("%d moves in one run is enough; type 'mstep' to go on", AUTO_MAX))
     end
+    if _auto.mode then return free_tick(id) end
     -- A run that began on a walk ends when the maze part of it does: the
     -- walk carries on by the mapper, or waits for you at an action link.
     if _auto.guided and not _trip then
@@ -1310,8 +1448,36 @@ function auto_begin()
     DoAfterSpecial(0.5, string.format("maze_auto_tick(%d)", _auto.id), sendto.script)
 end
 
--- 'mstep'
-function maze_step()
+-- 'mstep' [exit|explore]
+function maze_step(name, line, wildcards)
+    local mode = tostring(wildcards and wildcards.mode or ""):lower()
+    if mode ~= "" then
+        if not auto_on() then
+            InfoNote("SnD: mstep ", mode, " is part of automatic mstep. Turn it on first: 'xset mstep auto'",
+                     " (it shows a notice the first time).")
+            return
+        end
+        if _auto then
+            InfoNote("SnD: mstep auto: already walking; 'mstop' ends it.")
+            return
+        end
+        if _trip then
+            InfoNote("SnD: mstep ", mode, " is for when there is no target room. A walk to a target is on: ",
+                     "'mstep' follows it, and 'mstop' ends it.")
+            return
+        end
+        if not _here or not _here.maze then
+            InfoNote("SnD: mstep ", mode, ": you are not in a maze.")
+            return
+        end
+        _auto_id = _auto_id + 1
+        _auto = { id = _auto_id, steps = 0, waits = 0, mode = mode, graph = load_graph(_here.arid) }
+        InfoNote("SnD: mstep ", mode, ": ", mode == "exit"
+            and "walking the maze until you are out of it" or "exploring every room of the maze",
+            ". 'mstop' ends it.")
+        maze_auto_tick(_auto.id)
+        return
+    end
     if not auto_on() then return step_once() end
     if _auto then
         InfoNote("SnD: mstep auto: already walking; 'mstop' ends it.")
