@@ -1,5 +1,5 @@
 {
-  "version": "6.2.2.6",
+  "version": "6.2.2.7",
   "files": [
     {
       "file": "constants.lua",
@@ -33,8 +33,8 @@
     },
     {
       "file": "maze.lua",
-      "hash": "250b2dc0",
-      "size": 54249
+      "hash": "31188994",
+      "size": 54462
     },
     {
       "file": "mobs.lua",

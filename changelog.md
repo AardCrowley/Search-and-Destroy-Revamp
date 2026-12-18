@@ -1,3 +1,19 @@
+# v6.2.2.7
+
+## Fixed
+
+- **A walk could run you to an action link when a maze led there anyway.** The
+  search now goes in order: the mapper's own path; then a way through a maze,
+  including one that ends in a room the mapper walks to the target from; and
+  only then an action link such as `kill sheriff`. Before, a link could be
+  chosen first just because the room beyond it also had a learned route on.
+- **The walk to a quest mob ran in circles after an action link.** After you
+  did the link's action and arrived on the far side, S&D found a learned route
+  back to the link and sent you through it again, over and over. Once you
+  stand on a learned way to the target, S&D follows it and plans no link.
+
+If you were stuck in this loop, `mstop`, then `go` again.
+
 # v6.2.2.6
 
 ## Changed

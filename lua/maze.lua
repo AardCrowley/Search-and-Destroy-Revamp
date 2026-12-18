@@ -717,6 +717,9 @@ end
 local function plan_alink(here, target)
     local left = all_hops()
     if #left == 0 or type(pathing_distances) ~= "function" or mapper_reaches(here, target) then return nil end
+    -- Already on a learned way to the target (just through a link, say): the
+    -- maze guide carries on from here. Another link could only lead back round.
+    if maze_reaches(here, target) then return nil end
     local goals = { target }
     while #goals > 0 do
         local found, rest = {}, {}
