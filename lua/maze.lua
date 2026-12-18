@@ -53,8 +53,8 @@ local _xlast     = nil     -- the listing just read: its custom exits may still 
 local _xcap      = nil     -- an 'exits' listing being read: { rmid, at, id, n, got, names }
 local listed_member       -- (area, id) -> true for a room of a listed maze (not its landing)
 
--- Mazes whose rooms lie in a fixed order: room N always leads on to room N+1,
--- and only the direction moves with a repop. S&D follows the chain from any
+-- Mazes whose rooms have distinct names and known links: the way is found by
+-- room name, and only the direction moves with a repop. S&D follows the chain from any
 -- room, and picks the exit whose room name is the next room's. { room name, mob }.
 local ORDERED = {
     partroxis = {
@@ -539,7 +539,7 @@ end
 
 local advice
 
--- In a maze of fixed order: of the exits not yet tried, those whose room name
+-- In a maze of named rooms: of the exits not yet tried, those whose room name
 -- (as the 'exits' listing showed it) is the next room's go first.
 local function chain_narrow(area, room, to, left)
     local chain, names = ORDERED[area], _exitnames[room.rmid]
@@ -648,7 +648,7 @@ function maze_guide_now()
     step_link()
 end
 
--- ─── EXIT NAMES (mazes of fixed order) ───────────────────────────────────────
+-- ─── EXIT NAMES (mazes of named rooms) ───────────────────────────────────────
 
 -- Do the exit names help here? In a listed maze always; in any other maze when
 -- its rooms have names that differ, so that a name tells one room from another.
@@ -715,7 +715,7 @@ local function exit_names_ready(room)
     return false
 end
 
--- Said at each room of a fixed-order maze: the advice once the exits are known.
+-- Said at each room of a named-room maze: the advice once the exits are known.
 local function guide_here()
     if chain_trip() and _here and not _exitnames[_here.rmid] and not exit_names_ready(_here) then
         return                            -- the advice is given when the listing is in
@@ -1955,7 +1955,7 @@ function xset_maze_forget_cache()
     _links = {}
 end
 
--- 'xset maze express [off]': every mob of a fixed-order maze (Partroxis) is an
+-- 'xset maze express [off]': every mob of a named-room maze (Partroxis) is an
 -- express mob, pinned to its own room, so a campaign goes straight to it.
 function xset_maze_express(name, line, wildcards)
     local off = tostring(wildcards and wildcards.state or ""):lower() == "off"

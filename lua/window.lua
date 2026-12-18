@@ -889,9 +889,16 @@ local function draw_info_bar(info_top, info_bot)
     if cp_tot or cp_sh then
         x = x + 6
         x = x + WindowText(win, FONT_ID, "Today:", x, ty, 0, 0, col_today_lbl, false) + 2
-        WindowText(win, FONT_ID,
+        x = x + WindowText(win, FONT_ID,
             tostring(cp_tot or 0) .. "/" .. tostring(cp_sh or 0),
             x, ty, 0, 0, col_today_val, false)
+    end
+    -- Superheroes: when the next campaign can be requested (a setting).
+    local next_cp = type(cp_sh_timer_text) == "function" and cp_sh_timer_text() or nil
+    if next_cp then
+        x = x + 6
+        x = x + WindowText(win, FONT_ID, "Next CP:", x, ty, 0, 0, col_today_lbl, false) + 2
+        WindowText(win, FONT_ID, next_cp, x, ty, 0, 0, col_today_val, false)
     end
 
     WindowLine(win, 2, info_bot, _width - 2, info_bot, P.edge, miniwin.pen_solid, 1)

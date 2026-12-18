@@ -128,6 +128,10 @@ local function reload_character_state()
         pcall(send_gmcp_packet, "config noexp")
         pcall(send_gmcp_packet, "request quest")
     end
+    -- Ask the game for today's campaign counts and the wait for the next one.
+    if snd_get_setting("cp_login_check", "off") == "on" and type(do_cp_check) == "function" then
+        DoAfterSpecial(3, "if type(do_cp_check) == 'function' then do_cp_check() end", 12)
+    end
     if type(xg_draw_window) == "function" then xg_draw_window() end
 end
 

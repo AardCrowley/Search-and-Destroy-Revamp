@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.14"
+SND_VERSION = "6.2.2.15"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -561,6 +561,7 @@ function player_start_new_cp() -- called by line "good luck on your campaign" wh
     anex_cp_known = true
     local x = tonumber(gmcp("char.status.level"))
     cp_info_level = x
+    if type(cp_sh_note_request) == "function" then cp_sh_note_request(x) end
     if type(cp_set_deadline) == "function" then
         cp_set_deadline(os.time() + 168 * 3600)
     end
@@ -628,13 +629,17 @@ end
 
 function cp_check_can_get_new_cp()
     can_get_new_cp = "yes"
+    if type(cp_sh_note_wait) == "function" then cp_sh_note_wait(0) end
     anex_cp_known = true
     anex_can_get_new_cp()
     xg_draw_window()
 end
 
-function cp_check_cannot_get_new_cp()
+function cp_check_cannot_get_new_cp(name, line, wildcards)
     can_get_new_cp = "no"
+    if type(cp_sh_note_wait) == "function" and type(cp_wait_seconds) == "function" then
+        cp_sh_note_wait(cp_wait_seconds(wildcards and wildcards.wait or ""))
+    end
     anex_cp_known = true
     anex_must_level_new_cp()
     xg_draw_window()
@@ -6171,7 +6176,7 @@ end
 
         <trigger match="^(?:(?:## )?You may now take another campaign\.|You may take (?:a campaign at this level|another campaign)\.)$" script="cp_check_can_get_new_cp" name="trg_can_get_new_cp" group="trg_cp_2" enabled="y" regexp="y" sequence="100" keep_evaluating="y"></trigger>
 
-        <trigger match="^You (?:will have to level before you can go on another campaign|cannot take another campaign for (?:(?:\d+ hours?, )?\d+ minutes? and )?\d+ seconds?)\.$" name="trg_cannot_get_new_cp" group="trg_cp_2" script="cp_check_cannot_get_new_cp" enabled="y" regexp="y" sequence="100" keep_evaluating="y"></trigger>
+        <trigger match="^You (?:will have to level before you can go on another campaign|cannot take another campaign for (?&lt;wait&gt;\d+ (?:hours?|minutes?|seconds?)(?:(?:, and |, | and )\d+ (?:hours?|minutes?|seconds?))*))\.$" name="trg_cannot_get_new_cp" group="trg_cp_2" script="cp_check_cannot_get_new_cp" enabled="y" regexp="y" sequence="100" keep_evaluating="y"></trigger>
 
         <trigger match="^You use a daily blessing campaign reset token to reset your campaign\.$" name="trg_cp_reset_token" group="trg_cp_2" script="" enabled="y" regexp="y" sequence="100" keep_evaluating="y" omit_from_output="n" send_to="12"></trigger>
 

@@ -73,6 +73,78 @@ function note_cp_today(name, value)
     else today_cp_superhero = value end
 end
 
+-- ─── SUPERHERO CAMPAIGN TIMER ────────────────────────────────────────────────
+-- At level 201 the first 10 campaigns of a day have no wait. From the 10th
+-- request on, the next campaign can be requested two hours after the last one.
+-- Kept per character in settings: the day, how many were requested, and when.
+local CP_SH_FREE, CP_SH_WAIT, CP_SH_LEVEL = 10, 2 * 3600, 201
+
+-- A campaign has just been requested.
+function cp_sh_note_request(level)
+    if (tonumber(level) or 0) < CP_SH_LEVEL then return end
+    local day = os.date("%Y-%m-%d")
+    local n = snd_get_setting("cp_sh_day", "") == day and tonumber(snd_get_setting("cp_sh_n", "0")) or 0
+    -- The game's own count of completed ones covers requests made before S&D saw them.
+    local done = today_cp_seen == day and tonumber(today_cp_superhero) or 0
+    snd_set_setting("cp_sh_day", day, false)
+    snd_set_setting("cp_sh_n", tostring(math.max(n, done) + 1), false)
+    snd_set_setting("cp_sh_last", tostring(os.time()), false)
+end
+
+-- "--m", "2h 00m", "0h 59m", "Ready", or nil when it is not to be shown.
+function cp_sh_timer_text()
+    if snd_get_setting("cp_timer", "off") ~= "on" then return nil end
+    if (tonumber(gmcp("char.status.level")) or 0) < CP_SH_LEVEL then return nil end
+    local day = os.date("%Y-%m-%d")
+    local n, last = 0, 0
+    if snd_get_setting("cp_sh_day", "") == day then
+        n = tonumber(snd_get_setting("cp_sh_n", "0")) or 0
+        last = tonumber(snd_get_setting("cp_sh_last", "0")) or 0
+    end
+    local done = today_cp_seen == day and tonumber(today_cp_superhero) or 0
+    if math.max(n, done) < CP_SH_FREE then return "-h --m" end
+    if last <= 0 then return "?h ??m" end
+    local left = last + CP_SH_WAIT - os.time()
+    if left <= 0 then return "Ready" end
+    if left < 60 then return string.format("%ds", left) end      -- the last minute counts seconds
+    return string.format("%dh %02dm", math.floor(left / 3600), math.floor((left % 3600) / 60))
+end
+
+-- "1 hour, 59 minutes and 27 seconds", "2 hours", "1 hour, 30 seconds",
+-- "2 hours, 00 minutes, 0 seconds" -> seconds, or nil.
+function cp_wait_seconds(text)
+    local total, found = 0, false
+    for n, unit in tostring(text or ""):gmatch("(%d+)%s*(%a+)") do
+        local mult = ({ hour = 3600, hours = 3600, minute = 60, minutes = 60, second = 1, seconds = 1 })[unit:lower()]
+        if mult then total, found = total + tonumber(n) * mult, true end
+    end
+    return found and total or nil
+end
+
+-- 'cp check' says how long until the next campaign (or that it may be taken):
+-- at Superhero that gives the timer its time, whenever the 10 free ones are used.
+function cp_sh_note_wait(secs)
+    if (tonumber(gmcp("char.status.level")) or 0) < CP_SH_LEVEL then return end
+    local day = os.date("%Y-%m-%d")
+    local n = snd_get_setting("cp_sh_day", "") == day and tonumber(snd_get_setting("cp_sh_n", "0")) or 0
+    if secs and secs > 0 then
+        snd_set_setting("cp_sh_day", day, false)
+        snd_set_setting("cp_sh_n", tostring(math.max(n, CP_SH_FREE)), false)
+        snd_set_setting("cp_sh_last", tostring(os.time() - CP_SH_WAIT + math.min(secs, CP_SH_WAIT)), false)
+    elseif n >= CP_SH_FREE then
+        snd_set_setting("cp_sh_last", tostring(os.time() - CP_SH_WAIT), false)      -- ready
+    end
+end
+
+local _cp_timer_shown = nil
+function cp_sh_timer_tick()
+    local text = cp_sh_timer_text()
+    if text ~= _cp_timer_shown then
+        _cp_timer_shown = text
+        if type(xg_draw_window) == "function" then xg_draw_window() end
+    end
+end
+
 -- ─── COLOR HELPERS ────────────────────────────────────────────────────────────
 
 -- Returns the display color string for a target row.
@@ -2080,6 +2152,7 @@ end
 local _level_last_shown = nil
 
 function cp_expiry_tick()
+    cp_sh_timer_tick()
     local level = cp_shown_level()
     local gone = level == 0 and (_level_last_shown or 0) > 0
     _level_last_shown = level

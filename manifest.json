@@ -1,5 +1,5 @@
 {
-  "version": "6.2.2.14",
+  "version": "6.2.2.15",
   "files": [
     {
       "file": "constants.lua",
@@ -23,8 +23,8 @@
     },
     {
       "file": "characters.lua",
-      "hash": "f6f90f40",
-      "size": 8421
+      "hash": "5ee5ef68",
+      "size": 8696
     },
     {
       "file": "areas.lua",
@@ -33,8 +33,8 @@
     },
     {
       "file": "maze.lua",
-      "hash": "b2d92858",
-      "size": 84889
+      "hash": "60db0e72",
+      "size": 84897
     },
     {
       "file": "mobs.lua",
@@ -48,8 +48,8 @@
     },
     {
       "file": "targets.lua",
-      "hash": "3295cda0",
-      "size": 139823
+      "hash": "a636810a",
+      "size": 143478
     },
     {
       "file": "pathing.lua",
@@ -83,13 +83,13 @@
     },
     {
       "file": "window.lua",
-      "hash": "0762df40",
-      "size": 138768
+      "hash": "e8fe241e",
+      "size": 139151
     },
     {
       "file": "settings_popup.lua",
-      "hash": "b9863e6a",
-      "size": 37757
+      "hash": "8a54f0b2",
+      "size": 38113
     },
     {
       "file": "history_popup.lua",
@@ -108,8 +108,8 @@
     },
     {
       "file": "help.lua",
-      "hash": "4705f3e8",
-      "size": 136064
+      "hash": "f5cb8a90",
+      "size": 137563
     },
     {
       "file": "changelog.lua",

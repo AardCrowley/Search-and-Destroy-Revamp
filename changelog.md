@@ -1,3 +1,35 @@
+# v6.2.2.15
+
+## Added
+
+- **Next CP timer for Superheroes.** At Superhero (level 201) the first 10
+  campaigns of a day have no wait; after the 10th has been requested, the next
+  can be requested two hours after the last one, provided the previous campaign
+  is completed. A new setting, "Next CP Timer (Superhero)" (off by default,
+  under Display), shows "Next CP:" in the window's information row: "-h --m" for
+  the first 10, then the time left in hours and minutes (2h 00m, 1h 59m,
+  0h 59m ...), the seconds in the last minute, and "Ready" when it is up. It is kept for each character and starts over each day. If
+  campaigns were requested before S&D was running, it uses the game's own count
+  of those completed today. See `help cp timer`.
+- **Check CP on Login** (setting, off by default): asks the game for `cp check`
+  a few seconds after you log in, quietly, so the window's counts and the timer
+  are right straight away. The game's "You cannot take another campaign for 1
+  hour, 59 minutes and 27 seconds." now sets the timer, and is read whatever
+  units it shows (`2 hours.`, `1 hour, 30 seconds.`, `2 hours, 00 minutes, 0
+  seconds.`).
+
+## Fixed
+
+- **Help for the Partroxis and Prosper's Island mazes.** The "maze guide" help
+  described them as mazes with a fixed order, each room leading on to the next.
+  They are real mazes, with many rooms, several exits each, and exits that lead
+  back. What sets them apart is that their rooms have different names, so a way
+  through is found by name: to reach one room, take the exit whose room has the
+  next room's name. The help now says so, covers the duplicate names ("Behind
+  the Stage"), the closed doors, the Imaginarium in Prosper's Island, and that
+  the same name reading is used in any maze with differing room names.
+- Comments in the code say the same.
+
 # v6.2.2.14
 
 ## Added
