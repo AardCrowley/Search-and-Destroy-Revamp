@@ -1,3 +1,23 @@
+# v6.2.2.9
+
+## Changed
+
+- **`go` starts automatic mstep.** With `xset mstep auto` on, when a walk
+  reaches a maze S&D now begins stepping through it at once, so you do not
+  need to type `mstep`. With it off, nothing changes.
+
+## Fixed
+
+- **A step out of the maze could end the guidance.** When a move took you out
+  of a maze room to a room that is not on the way, S&D now quietly checks
+  whether the mapper has a direct path to your target and takes it. If not,
+  it goes back into the maze by the exit that room shows to the maze room, and
+  carries on. It tries that once per room and says nothing unless it fails.
+- **Automatic mstep kept stepping when the maze part of a walk was done.** It
+  went on exploring at a custom exit or an action link instead of letting the
+  walk carry on. A run that began on a walk now ends when the maze part of that
+  walk does, and the guide takes a custom exit (such as `camp`) itself.
+
 # v6.2.2.8
 
 ## Added

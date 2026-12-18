@@ -40,6 +40,7 @@ local _stepped = nil      -- { from, dir }: the last mstep
 local _generation = 0     -- changes whenever guidance starts or stops
 local _auto = nil          -- automatic mstep run: { id, steps, waits }
 local _auto_id = 0
+local auto_begin           -- starts an automatic run on a walk (defined with 'xset mstep auto')
 local _links   = {}       -- [area] = { [from] = { [to] = true } }  (cache)
 local _trip    = nil      -- { target, area, graph, entered }
 local _atrip   = nil      -- a walk through an 'xset alink': { target, link, arrived, started }
@@ -592,7 +593,37 @@ local function end_maze()
     _trip, _generation = nil, _generation + 1
 end
 
-local function follow_trip(room, moved)
+-- A step led out of a maze room to somewhere that is not on the way. Back in
+-- by the exit the room's own exit list (GMCP) shows to the maze room, once.
+function maze_go_back(rmid, generation, dir)
+    if generation ~= _generation or not _trip or not _here or _here.rmid ~= rmid then return end
+    _trip.backing = nil
+    if current_character_state ~= "3" then return end
+    send_exit(dir)
+end
+
+local function back_into_maze(room, was)
+    local prev = was and was.rmid
+    if not prev or prev == room.rmid or not (was.maze or _trip.graph.maze[prev]) then return false end
+    _trip.back = _trip.back or {}
+    if _trip.back[room.rmid] then return false end
+    local dirs = {}
+    for dir, dest in pairs(room.exits or {}) do
+        if tonumber(dest) == prev then dirs[#dirs + 1] = dir end
+    end
+    if #dirs == 0 then return false end
+    table.sort(dirs)
+    _trip.back[room.rmid] = true
+    _trip.backing = true
+    DebugNote("SnD: maze: ", label(room.rmid), " is not on the way. Back ", dirs[1], " to ", label(prev), ".")
+    DoAfterSpecial(0.4, string.format("maze_go_back(%d, %d, %s)", room.rmid, _generation, string.format("%q", dirs[1])),
+                   sendto.script)
+    return true
+end
+
+-- Out of the maze (or a room the walk does not lead through): straight on by
+-- the mapper when it has a path, else back in where it came from.
+local function follow_trip(room, moved, was)
     if not _trip.entered and maze_now() - _trip.started > ENTRY_LIMIT then
         end_trip()                       -- the run to the maze was given up
         return
@@ -601,27 +632,35 @@ local function follow_trip(room, moved)
         end_maze()                       -- arrival itself is noticed elsewhere
         return
     end
+    local function through()
+        local target = _trip.target
+        InfoNote("SnD: maze: you are through. Carrying on to room ", target, ".")
+        end_maze()
+        DoAfterSpecial(0.5, string.format("maze_continue(%d, %d)", target, _generation),
+                       sendto.script)
+    end
     if room.arid ~= _trip.area then
         if _trip.entered then
+            if mapper_reaches(room.rmid, _trip.target) then return through() end
+            if moved and back_into_maze(room, was) then return end
             InfoNote("SnD: maze: you have left ", _trip.area, " -- guidance stopped.")
             end_trip()
         end
         return
     end
     if room.maze then
-        _trip.entered = true
+        _trip.entered, _trip.backing = true, nil
         if moved then maze_guide_now() end
+        auto_begin()
         return
     end
     if not _trip.entered then return end          -- still on the way in
     if mapper_reaches(room.rmid, _trip.target) then
-        local target = _trip.target
-        InfoNote("SnD: maze: you are through. Carrying on to room ", target, ".")
-        end_maze()
-        DoAfterSpecial(0.5, string.format("maze_continue(%d, %d)", target, _generation),
-                       sendto.script)
+        through()
     elseif advice(room) then
         if moved then maze_guide_now() end
+    elseif moved and back_into_maze(room, was) then
+        return
     else
         InfoNote("SnD: maze: this room does not lead on to the target -- guidance stopped. ",
                  "'xcp' or 'go' starts again.")
@@ -661,6 +700,7 @@ local function start_maze(target, area, graph, here, entrance)
         _trip.entered = true
         InfoNote("SnD: maze: the way to room ", target, " is through this maze.")
         maze_guide_now()
+        auto_begin()
     else
         InfoNote("SnD: maze: the mapper has no path to room ", target, ", but there is a way ",
                  "through a maze. Running to ", tostring(graph.name[entrance] or "it"),
@@ -975,7 +1015,7 @@ function maze_on_room(current, previous)
         _pending = nil
     end
 
-    if _trip then follow_trip(room, moved) end
+    if _trip then follow_trip(room, moved, was) end
 end
 
 -- ─── TAKING OVER A WALK ──────────────────────────────────────────────────────
@@ -1104,6 +1144,7 @@ end
 -- One move: "sent" when it moved, "wait" when the last move has not landed yet,
 -- nil when it could not (it says why).
 local function step_once()
+    if _trip and _trip.backing then return "wait" end      -- on its way back in
     if not _here or not (_here.maze or (_trip and _trip.entered)) then
         InfoNote("SnD: mstep: you are not in a maze.")
         return
@@ -1223,6 +1264,21 @@ function maze_auto_tick(id)
     if _auto.steps >= AUTO_MAX then
         return auto_stop(string.format("%d moves in one run is enough; type 'mstep' to go on", AUTO_MAX))
     end
+    -- A run that began on a walk ends when the maze part of it does: the
+    -- walk carries on by the mapper, or waits for you at an action link.
+    if _auto.guided and not _trip then
+        if _atrip and _atrip.arrived then
+            return auto_stop("this is the action link; do what S&D said")
+        end
+        return auto_stop("the walk carries on from here")
+    end
+    -- The guide takes a custom exit (a 'camp') itself: leave it to do so.
+    if _trip and _here and not _trip.took[_here.rmid] and custom_step() then
+        _auto.waits = _auto.waits + 1
+        if _auto.waits > AUTO_WAITS then return auto_stop("the exit was not taken") end
+        DoAfterSpecial(0.3, string.format("maze_auto_tick(%d)", id), sendto.script)
+        return
+    end
     local result = step_once()
     if result == "sent" then
         _auto.steps, _auto.waits = _auto.steps + 1, 0
@@ -1234,6 +1290,15 @@ function maze_auto_tick(id)
     end
     DoAfterSpecial(result == "sent" and AUTO_DELAY or 0.3,
                    string.format("maze_auto_tick(%d)", id), sendto.script)
+end
+
+-- A walk has reached its maze and automatic mstep is on: take it from here.
+function auto_begin()
+    if not auto_on() or _auto or not _trip or current_character_state ~= "3" then return end
+    _auto_id = _auto_id + 1
+    _auto = { id = _auto_id, steps = 0, waits = 0, guided = true }
+    InfoNote("SnD: mstep auto: walking the maze. 'mstop' ends it.")
+    DoAfterSpecial(0.5, string.format("maze_auto_tick(%d)", _auto.id), sendto.script)
 end
 
 -- 'mstep'
@@ -1248,7 +1313,7 @@ function maze_step()
         return
     end
     _auto_id = _auto_id + 1
-    _auto = { id = _auto_id, steps = 0, waits = 0 }
+    _auto = { id = _auto_id, steps = 0, waits = 0, guided = _trip ~= nil }
     InfoNote("SnD: mstep auto: walking the maze. 'mstop' ends it.")
     maze_auto_tick(_auto.id)
 end
