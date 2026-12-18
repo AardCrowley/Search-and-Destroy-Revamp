@@ -1,3 +1,22 @@
+# v6.2.2.16
+
+## Changed
+
+- **The Next CP timer is in the CP tab.** It now shows as a "Next CP" tile in
+  the Today section of the CP tab (with the game's counts), no longer in the
+  window's information row. The setting and its behavior are unchanged.
+- **One "Behavior" category in settings.** There were two, split by Quest
+  Warning and Global Quest; their rows are now together under one.
+- The help for the timer says where it shows.
+
+## Fixed
+
+- The timer no longer takes room in the information row, where it crowded the
+  campaign counts and could be cut off in a narrow window.
+- The settings that sat under the second "Behavior" heading (room notes after
+  qw, maze guidance, automatic mstep and debug mode) were hard to find when the
+  first was folded. They fold and open with the rest.
+
 # v6.2.2.15
 
 ## Added

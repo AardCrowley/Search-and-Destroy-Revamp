@@ -1,5 +1,5 @@
 {
-  "version": "6.2.2.15",
+  "version": "6.2.2.16",
   "files": [
     {
       "file": "constants.lua",
@@ -83,12 +83,12 @@
     },
     {
       "file": "window.lua",
-      "hash": "e8fe241e",
-      "size": 139151
+      "hash": "1a05d5d2",
+      "size": 139180
     },
     {
       "file": "settings_popup.lua",
-      "hash": "8a54f0b2",
+      "hash": "36b93a36",
       "size": 38113
     },
     {
@@ -108,8 +108,8 @@
     },
     {
       "file": "help.lua",
-      "hash": "f5cb8a90",
-      "size": 137563
+      "hash": "187e4062",
+      "size": 137546
     },
     {
       "file": "changelog.lua",

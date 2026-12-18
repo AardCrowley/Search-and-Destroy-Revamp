@@ -893,13 +893,7 @@ local function draw_info_bar(info_top, info_bot)
             tostring(cp_tot or 0) .. "/" .. tostring(cp_sh or 0),
             x, ty, 0, 0, col_today_val, false)
     end
-    -- Superheroes: when the next campaign can be requested (a setting).
-    local next_cp = type(cp_sh_timer_text) == "function" and cp_sh_timer_text() or nil
-    if next_cp then
-        x = x + 6
-        x = x + WindowText(win, FONT_ID, "Next CP:", x, ty, 0, 0, col_today_lbl, false) + 2
-        WindowText(win, FONT_ID, next_cp, x, ty, 0, 0, col_today_val, false)
-    end
+
 
     WindowLine(win, 2, info_bot, _width - 2, info_bot, P.edge, miniwin.pen_solid, 1)
 end
@@ -1743,6 +1737,12 @@ local function panel_blocks(data, kind, view)
             tiles({ { "Daily bonus QP", grouped(day.day_bonus), qp_c },
                     { "All remorts", game(today_cp_total), nil, from },
                     { "This superhero", game(today_cp_superhero), nil, from } })
+            -- Superheroes, when the setting is on: the wait for the next campaign.
+            local next_cp = type(cp_sh_timer_text) == "function" and cp_sh_timer_text() or nil
+            if next_cp then
+                tiles({ { "Next CP", next_cp, nil,
+                          "Superhero: after the 10th campaign of a day, the next can be requested two hours after the last" } })
+            end
         end
     end
 
