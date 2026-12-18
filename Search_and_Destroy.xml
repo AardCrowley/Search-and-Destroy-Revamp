@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.7"
+SND_VERSION = "6.2.2.8"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -6064,7 +6064,7 @@ local _snd_subroutines = {
     "xset_index_areas", "xset_index_resetlevels", "xset_level_area", "xset_level_area_reset", "xset_level_buffer",
     "xset_mark_current", "xset_mark_set", "xset_marks_delete", "xset_marks_edit",
     "xset_marks_list", "xset_marks_search", "xset_maze", "xset_maze_delete",
-    "xset_maze_list", "xset_smartscan", "xset_scan_players", "xset_scan_window", "xset_scan_colour", "xset_scan_hide", "scan_command", "scan_clear", "xset_scan_remember", "xset_room_window", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_alink", "xset_winreset", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express",
+    "xset_maze_list", "xset_smartscan", "xset_scan_players", "xset_scan_window", "xset_scan_colour", "xset_scan_hide", "scan_command", "scan_clear", "xset_scan_remember", "xset_room_window", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_mstep_auto", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_alink", "xset_winreset", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express",
     "xset_mob_levelok", "xset_mob_noaction", "xset_mob_nohunt", "xset_mob_noscan",
     "xset_mob_nowhere", "xset_mob_tags", "xset_mob_unexpress", "xset_mob_unique",
     "xset_noexp_tnl", "xset_nx", "xset_pathing", "xset_pathing_express",
@@ -6534,6 +6534,7 @@ end
         <alias match="^xset mobarea\s*(?<args>.*)$" script="xset_mobarea" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset maze guide(?: (?<state>on|off))?$" script="xset_maze_guide" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset mstep auto(?: (?<state>on|off|agree))?$" script="xset_mstep_auto" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset maze links$" script="xset_maze_links" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset maze import(?: (?<file>\S+))?$" script="xset_maze_import" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset maze export(?: (?<file>\S+))?$" script="xset_maze_export" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>

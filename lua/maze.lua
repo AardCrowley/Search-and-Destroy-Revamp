@@ -38,6 +38,8 @@ local _dirs    = {}       -- [area][from][dir] = to, since the last repop
 local _seen    = {}       -- [area][room] = its exits, since the last repop
 local _stepped = nil      -- { from, dir }: the last mstep
 local _generation = 0     -- changes whenever guidance starts or stops
+local _auto = nil          -- automatic mstep run: { id, steps, waits }
+local _auto_id = 0
 local _links   = {}       -- [area] = { [from] = { [to] = true } }  (cache)
 local _trip    = nil      -- { target, area, graph, entered }
 local _atrip   = nil      -- a walk through an 'xset alink': { target, link, arrived, started }
@@ -555,11 +557,13 @@ end
 -- Disconnected, another character, or the target given up: nothing carries on.
 function maze_reset()
     end_trip()
+    _auto = nil
     _pending, _stepped = nil, nil
     _acap, _alast = nil, nil
 end
 
 function maze_stop(quiet)
+    if _auto then _auto = nil; if not quiet then InfoNote("SnD: mstep auto: stopped.") end end
     if _trip and not quiet then InfoNote("SnD: maze guidance stopped.") end
     if _atrip and not quiet then InfoNote("SnD: alink: stopped; the walk is given up.") end
     end_trip()
@@ -1097,8 +1101,9 @@ function maze_all_linked(room)
     return not wants(room.arid, room.rmid) and path_toward_wanted(room) == nil
 end
 
--- 'mstep': one move, only when you ask for it.
-function maze_step()
+-- One move: "sent" when it moved, "wait" when the last move has not landed yet,
+-- nil when it could not (it says why).
+local function step_once()
     if not _here or not (_here.maze or (_trip and _trip.entered)) then
         InfoNote("SnD: mstep: you are not in a maze.")
         return
@@ -1115,11 +1120,11 @@ function maze_step()
     local in_flight = _stepped and _stepped.waiting and now - _stepped.at < PAIR_WINDOW
     if in_flight then
         InfoNote("SnD: mstep: waiting for the last move to arrive.")
-        return
+        return "wait"
     end
     if p and p.looped then
         InfoNote("SnD: mstep: one moment -- checking where that exit led.")
-        return
+        return "wait"
     end
     if next(_here.exits) == nil and not _trip then
         InfoNote("SnD: mstep: this room shows no exit to try.")
@@ -1182,11 +1187,103 @@ function maze_step()
         return
     end
     _stepped = { from = _here.rmid, dir = dir, at = now, waiting = true }
-    if custom == dir then send_exit(dir) return end
+    if custom == dir then send_exit(dir) return "sent" end
     _mstep_sending = true
     local ok, err = pcall(Execute, dir)
     _mstep_sending = false
     if not ok then error(err, 0) end
+    return "sent"
+end
+
+-- ─── AUTOMATIC MSTEP ('xset mstep auto') ─────────────────────────────────────
+-- Off by default and only on after the player has read and accepted the notice.
+-- With it on, typing 'mstep' once keeps stepping until the maze is solved or
+-- something stops it. It never starts by itself.
+
+local AUTO_DELAY = 0.6     -- seconds between moves
+local AUTO_WAITS = 10      -- ticks to wait for a move that never lands
+local AUTO_MAX   = 300     -- moves in one run
+
+local function auto_on()
+    return snd_get_setting("mstep_auto", "off") == "on"
+end
+
+local function auto_stop(why)
+    if not _auto then return end
+    _auto = nil
+    if why then InfoNote("SnD: mstep auto: stopped -- ", why, ".") end
+end
+
+function maze_auto_tick(id)
+    if not _auto or _auto.id ~= id then return end
+    if not auto_on() then return auto_stop("the setting was turned off") end
+    if current_character_state ~= "3" then
+        return auto_stop("you are not standing and out of combat")
+    end
+    if _auto.steps >= AUTO_MAX then
+        return auto_stop(string.format("%d moves in one run is enough; type 'mstep' to go on", AUTO_MAX))
+    end
+    local result = step_once()
+    if result == "sent" then
+        _auto.steps, _auto.waits = _auto.steps + 1, 0
+    elseif result == "wait" then
+        _auto.waits = _auto.waits + 1
+        if _auto.waits > AUTO_WAITS then return auto_stop("no move landed") end
+    else
+        return auto_stop()      -- step_once said why (out of the maze, nothing left to learn ...)
+    end
+    DoAfterSpecial(result == "sent" and AUTO_DELAY or 0.3,
+                   string.format("maze_auto_tick(%d)", id), sendto.script)
+end
+
+-- 'mstep'
+function maze_step()
+    if not auto_on() then return step_once() end
+    if _auto then
+        InfoNote("SnD: mstep auto: already walking; 'mstop' ends it.")
+        return
+    end
+    if not _here or not (_here.maze or (_trip and _trip.entered)) then
+        InfoNote("SnD: mstep: you are not in a maze.")
+        return
+    end
+    _auto_id = _auto_id + 1
+    _auto = { id = _auto_id, steps = 0, waits = 0 }
+    InfoNote("SnD: mstep auto: walking the maze. 'mstop' ends it.")
+    maze_auto_tick(_auto.id)
+end
+
+local AUTO_NOTICE = {
+    "SnD: AUTOMATIC MSTEP -- PLEASE READ",
+    "  With this on, typing 'mstep' once makes S&D walk the maze for you, room by room,",
+    "  until you are through or you type 'mstop'. It is meant to take the tedium out of",
+    "  play you are taking part in. It is not meant for unattended or bot play.",
+    "  It never starts by itself, and it stops when you are in combat or not standing.",
+    "  You alone are responsible for how you use it, and for keeping to Aardwolf's rules",
+    "  on automation. The author of Search and Destroy accepts no responsibility for",
+    "  misuse of the automatic maze solver, or for anything that happens to your character",
+    "  because of it.",
+}
+
+-- Alias handler: 'xset mstep auto [on|off|agree]'
+function xset_mstep_auto(name, line, wildcards)
+    local state = tostring(wildcards and wildcards.state or ""):lower()
+    if state == "" then state = auto_on() and "off" or "on" end
+    if state == "off" then
+        snd_set_setting("mstep_auto", "off", true)
+        auto_stop("it was turned off")
+        InfoNote("SnD: mstep auto is OFF. 'mstep' moves one room at a time.")
+    elseif state == "agree" or (state == "on" and snd_get_setting("mstep_auto_agreed", "no") == "yes") then
+        -- The notice is shown once; after it has been accepted, on/off is free.
+        snd_set_setting("mstep_auto_agreed", "yes", true)
+        snd_set_setting("mstep_auto", "on", true)
+        InfoNote("SnD: mstep auto is ON. Type 'mstep' once in a maze; 'mstop' ends a run. ",
+                 "'xset mstep auto off' turns it off.")
+    else
+        for _, line in ipairs(AUTO_NOTICE) do InfoNote(line) end
+        InfoNote("  To accept this and turn it on, type: xset mstep auto agree")
+    end
+    if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
 end
 
 -- ─── COMMANDS ────────────────────────────────────────────────────────────────

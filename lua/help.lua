@@ -1121,11 +1121,12 @@ local TOPICS = {
 
     {
         key      = "maze guide",
-        aliases  = { "mstep", "mstop", "xset maze guide", "xset maze links", "xset maze export", "xset maze import", "xset maze forget" },
+        aliases  = { "mstep", "mstop", "xset mstep auto", "xset maze guide", "xset maze links", "xset maze export", "xset maze import", "xset maze forget" },
         category = "Area Management",
         syntax   = {
             "mstep                      (move one room through a maze)",
-            "mstop                      (stop the guidance)",
+            "mstop                      (stop the guidance, or an automatic run)",
+            "xset mstep auto [on|off]   (mstep walks the whole maze; off by default)",
             "xset maze guide [on|off]   (taking over walks; on by default)",
             "xset maze links            (what has been learned, by area)",
             "xset maze export [file]    (save what has been learned to a text file)",
@@ -1148,7 +1149,11 @@ local TOPICS = {
             },
             {
                 heading = "mstep",
-                text    = "Moves you exactly one room each time you use it: the known direction, or one not yet tried.  S&D does not walk a maze by itself, apart from sending a custom exit during guidance.  Click [mstep] under the guidance, or give mstep a macro key in MUSHclient.  With no guidance running, mstep explores the maze you are in, trying exits not yet tried.  S&D keeps how many exits each maze room has; when a room leads to that many different rooms, all its exits are linked, and mstep walks on through it to the nearest room that still has exits to learn.  If a move along a known direction lands in a different room than it did before, S&D takes it that the area repopped: it forgets every direction (the connections between rooms stay) and says so.  Each move says which two rooms it linked and how many of the room's exits are linked so far.  When every room it can reach is fully linked, S&D says so as soon as the move that links the last exit arrives (once per repop), and mstep then stays put until the area repops.",
+                text    = "Moves you exactly one room each time you use it: the known direction, or one not yet tried.  S&D does not walk a maze by itself unless you turn on automatic mstep (below), apart from sending a custom exit during guidance.  Click [mstep] under the guidance, or give mstep a macro key in MUSHclient.  With no guidance running, mstep explores the maze you are in, trying exits not yet tried.  S&D keeps how many exits each maze room has; when a room leads to that many different rooms, all its exits are linked, and mstep walks on through it to the nearest room that still has exits to learn.  If a move along a known direction lands in a different room than it did before, S&D takes it that the area repopped: it forgets every direction (the connections between rooms stay) and says so.  Each move says which two rooms it linked and how many of the room's exits are linked so far.  When every room it can reach is fully linked, S&D says so as soon as the move that links the last exit arrives (once per repop), and mstep then stays put until the area repops.",
+            },
+            {
+                heading = "Automatic mstep",
+                text    = "Off by default.  The first time you turn it on, 'xset mstep auto' shows a notice and asks you to type 'xset mstep auto agree'; after that it turns on and off freely, and 'xset mstep auto off' turns it off.  With it on, typing 'mstep' once makes S&D keep stepping, one room at a time, until you are through the maze or have learned all of it.  'mstop' ends a run, and it also stops when you are in combat or not standing, after a move that never lands, or after 300 moves.  It is meant to take the tedium out of play you are taking part in, not for unattended or bot play.  You are responsible for how you use it and for keeping to Aardwolf's rules on automation; the author accepts no responsibility for misuse.",
             },
         },
         see_also = { "xset maze", "xset rlink" },

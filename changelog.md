@@ -1,3 +1,18 @@
+# v6.2.2.8
+
+## Added
+
+- **Automatic mstep (`xset mstep auto`).** Off by default. With it on, typing
+  `mstep` once makes S&D walk the maze for you, one room at a time, until you
+  are through it or have learned all of it. `mstop` ends a run. It also stops
+  when you are in combat or not standing, after a move that never lands, and
+  after 300 moves in one run. Without it, `mstep` is one move, as before.
+- The first time you turn it on, a notice explains that it is meant to take
+  the tedium out of play you are taking part in, not for unattended or bot
+  play, and that you are responsible for how you use it. Type
+  `xset mstep auto agree` to accept. After that it turns on and off freely
+  with `xset mstep auto on` and `xset mstep auto off`.
+
 # v6.2.2.7
 
 ## Fixed
