@@ -1,3 +1,15 @@
+# v6.2.2.11
+
+## Added
+
+- **Automatic mstep is in the settings window** (under Behavior). Clicking it
+  works like `xset mstep auto`: the first time, it shows the notice and stays
+  off until you type `xset mstep auto agree`. After that it switches on and off
+  with a click.
+
+The setting is off by default and is shared by all your characters. Nothing
+about how it walks a maze has changed.
+
 # v6.2.2.10
 
 ## Fixed

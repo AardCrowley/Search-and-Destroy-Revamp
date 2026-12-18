@@ -219,6 +219,9 @@ local SP_DEFS = {
       help = "maze guide",
       key = "maze_guide",            label = "Maze Guidance",              type = "toggle", is_global = true,  default = "on" },
     { cat = "Behavior",
+      help = "maze guide",
+      key = "mstep_auto",            label = "Automatic mstep",            type = "toggle", is_global = true,  default = "off" },
+    { cat = "Behavior",
       help = "xset debug",
       key = "debug_mode",            label = "Debug Mode",                 type = "toggle", is_global = true,  default = "off" },
     { cat = "Pathing",
@@ -362,6 +365,13 @@ local function sp_edit(def)
             xg_draw_window()
             sp_draw()
         end
+
+    elseif def.type == "toggle" and def.key == "mstep_auto" and type(xset_mstep_auto) == "function" then
+        -- Turning it on goes through the notice; it stays off until 'agree' is typed.
+        local cur = snd_get_setting(def.key, def.default or "off")
+        xset_mstep_auto("", "", { state = (cur == "on") and "off" or "on" })
+        xg_draw_window()
+        sp_draw()
 
     elseif def.type == "toggle" then
         local cur = snd_get_setting(def.key, def.default or "off")
