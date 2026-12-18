@@ -48,6 +48,63 @@ local _acap    = nil      -- 'xset alink <command>' waiting for the room it lead
 local _alast   = nil      -- the last action link recorded or used: { from, to, at }
 local _done    = {}       -- [area] = true once "every exit linked" has been said (until a repop)
 local maze_all_linked      -- (room) -> true when nothing reachable has anything left to learn
+local _exitnames = {}      -- [room] = { [dir] = lower-case name of the room that exit leads to }, since the last repop
+local _xlast     = nil     -- the listing just read: its custom exits may still be coming
+local _xcap      = nil     -- an 'exits' listing being read: { rmid, at, id, n, got, names }
+local listed_member       -- (area, id) -> true for a room of a listed maze (not its landing)
+
+-- Mazes whose rooms lie in a fixed order: room N always leads on to room N+1,
+-- and only the direction moves with a repop. S&D follows the chain from any
+-- room, and picks the exit whose room name is the next room's. { room name, mob }.
+local ORDERED = {
+    partroxis = {
+        first  = 5763,
+        custom = { [5777] = "enter gate", [5792] = "enter gate" },   -- the mapper lacks the second
+        rooms  = {
+        { "Strange New World", "the cheryb sitter" },
+        { "In the Mountains", "a mountain of rock" },
+        { "Through the Woods", "the rabid tiger-man" },
+        { "The Forest", "the man-eating wolfen" },
+        { "Swampy Path", "the buck-toothed lizard-man" },
+        { "The Forest", "the living tree" },
+        { "Along the River", "the furious flying fish man" },
+        { "The Desert", "the quicksand" },
+        { "The Desert", "the flesh eating ants" },
+        { "The Wheat Fields", "the living vines" },
+        { "In the Mountains", "the gigantic bulette" },
+        { "In the Mountains", "a bird of prey" },
+        { "A Cave", "the otherworld assassin" },
+        { "The Wheat Fields", "vision of a false portal" },
+        { "The Wheat Fields", "the hungry dragon" },
+        { "The Forest", "a bloodthirsty tiger-man" },
+        { "The Swamp", "the cold hearted lizard-man" },
+        { "The Swamp", "the insane cheryb" },
+        { "River of Blood", "flowing blood" },
+        { "A small Cave", "a collapsing cave" },
+        { "A small Cave", "the dream eater" },
+        { "Through the Passage of Time", "reality check" },
+        { "The Swamp", "blood sucking vines" },
+        { "The Forest", "the golden haired assassin" },
+        { "The Wheat Fields", "mass of flying dismembered body parts" },
+        { "The Wheat Fields", "bloodthirsty killer gerbils" },
+        { "In the Mountains", "a monster bulette" },
+        { "The Wheat Fields", "the thing" },
+        { "Along the River", "the big and deadly dragon" },
+        { "The Wheat Field", "soul of the damned" },
+        { "In the Mountains", "lesser chitryn" },
+        { "In the Mountains", "delusions of hope" },
+        { "The Desert", "swarm of blood sucking bio-chemical gnats" },
+        { "The Swamp", "it" },
+        { "The Desert", "your worst nightmare" },
+        { "The Wheat Field", "walking suit of armor" },
+        { "A Cave", "lesser otherworld dragon" },
+        { "A Cave", "insane cheryb" },
+        { "In the Mountains", "otherworld dragon" },
+        { "In the Mountains", "hell hound behemoths" },
+        { "A vast Expanse of Plains", "chitryn" },
+        },
+    },
+}
 
 -- High-resolution time where MUSHclient offers it.
 function maze_now()
@@ -212,9 +269,11 @@ function maze_known_dir(from, to)
 end
 
 function maze_on_repop(zone)
+    _exitnames = {}                    -- the exits have moved: the names must be read again
     if not zone or not _dirs[zone] then return end
     _dirs[zone], _seen[zone], _stepped = nil, nil, nil
     _done[zone] = nil
+    _exitnames = {}
     if _trip and _trip.area == zone and _trip.entered then
         InfoNote("SnD: maze: ", zone, " repopped -- the exits have moved. The rooms they join have not.")
     end
@@ -299,8 +358,40 @@ end
 local function snapshot(room)
     return {
         rmid = tonumber(room.rmid), arid = room.arid, name = room.name,
-        maze = tostring(room.maze) == "1", exits = room.exits or {},
+        maze = tostring(room.maze) == "1" or listed_member(room.arid, tonumber(room.rmid)),
+        exits = room.exits or {},
     }
+end
+
+-- Prosper's Superhero area: no order, but every link is known. 2010 (the
+-- Imaginarium, in another area) is the landing and the only way out, and it
+-- joins the maze at its start, 28257.
+ORDERED.prosper = {
+    start   = 28257,
+    outside = { [2010] = true },
+    names = {
+        [2010] = "The Imaginarium", [28267] = "In Moriarty's Room", [28261] = "A Storage Room",
+        [28258] = "A Dressing Room", [28255] = "Behind the Stage", [28256] = "Entering the Theater",
+        [28266] = "At 'The Bridge'?", [28252] = "On a Tribune", [28253] = "Standing in Line",
+        [28265] = "In Brawn's Room", [28257] = "The Play is the Thing",
+        [28254] = "Intruding upon 'Act I, Scene II'", [28264] = "In Stalwart's Room",
+        [28260] = "On 'The Bridge'", [28263] = "A Dark Room", [28259] = "Behind the Stage",
+        [28262] = "Behind the Stage",
+    },
+    links = {
+        [2010] = {28257}, [28267] = {28261}, [28261] = {28267, 28258}, [28258] = {28261, 28255},
+        [28255] = {28258, 28256}, [28256] = {28255, 28253, 28257}, [28266] = {28252},
+        [28253] = {28256, 28252, 28254}, [28252] = {28266, 28253},
+        [28257] = {28256, 28254, 28260, 2010}, [28254] = {28257, 28253, 28265}, [28265] = {28254},
+        [28260] = {28257, 28263, 28259}, [28263] = {28260, 28264}, [28264] = {28263},
+        [28259] = {28260, 28262}, [28262] = {28259},
+    },
+}
+
+-- Is this room one of a listed maze (not its outside landing)?
+function listed_member(area, id)
+    local c = ORDERED[area]
+    return c ~= nil and c.links ~= nil and c.links[id] ~= nil and not c.outside[id]
 end
 
 -- ─── THE MAP THE GUIDE WORKS FROM ────────────────────────────────────────────
@@ -351,6 +442,34 @@ local function load_graph(area)
     end
     for id in pairs(mazeStartRooms or {}) do
         if graph.name[tonumber(id)] then graph.maze[tonumber(id)] = true end
+    end
+    local chain = ORDERED[area]
+    if chain and chain.links then
+        -- Every link is known from the start; the directions are learned as usual.
+        for from, tos in pairs(chain.links) do
+            for _, to in ipairs(tos) do
+                if not chain.outside[from] then graph.maze[from] = true end
+                if not chain.outside[to] then graph.maze[to] = true end
+                add(from, to, true)
+                graph.learned[from .. ">" .. to] = true
+            end
+        end
+        for id, nm in pairs(chain.names) do graph.name[id] = graph.name[id] or nm end
+    elseif chain then
+        -- The order is known from the start: each room leads on to the next.
+        for i = 1, #chain.rooms - 1 do
+            local from, to = chain.first + i - 1, chain.first + i
+            graph.maze[to] = true
+            if i > 1 then graph.maze[from] = true end
+            add(from, to, true)
+            graph.learned[from .. ">" .. to] = true
+            local command = chain.custom[from]
+            if command then
+                graph.custom[from] = graph.custom[from] or {}
+                graph.custom[from][to] = command
+                graph.next[from][to] = command
+            end
+        end
     end
     return graph
 end
@@ -420,6 +539,35 @@ end
 
 local advice
 
+-- In a maze of fixed order: of the exits not yet tried, those whose room name
+-- (as the 'exits' listing showed it) is the next room's go first.
+local function chain_narrow(area, room, to, left)
+    local chain, names = ORDERED[area], _exitnames[room.rmid]
+    if not names or #left < 2 then return left end
+    local want
+    if not chain then
+        want = _trip.graph.name[to] and _trip.graph.name[to]:lower()
+    elseif chain.names then
+        want = chain.names[to] and chain.names[to]:lower()
+    else
+        local idx = to - chain.first + 1
+        want = chain.rooms[idx] and chain.rooms[idx][1]:lower()
+    end
+    if not want then return left end
+    -- The room's name first; then an exit behind a shut door (it could be
+    -- anything); then those known to lead elsewhere.
+    local first, hidden, rest = {}, {}, {}
+    for _, d in ipairs(left) do
+        if names[d] == want then first[#first + 1] = d
+        elseif names[d] == "" then hidden[#hidden + 1] = d
+        else rest[#rest + 1] = d end
+    end
+    if #first == 0 and #hidden == 0 then return left end
+    for _, d in ipairs(hidden) do first[#first + 1] = d end
+    for _, d in ipairs(rest) do first[#first + 1] = d end
+    return first
+end
+
 -- The next room on the way, and the directions that may lead there:
 -- one if it is known, otherwise all not ruled out.
 function advice(room)
@@ -461,7 +609,7 @@ function advice(room)
         if _dirs[_trip.area] then _dirs[_trip.area][room.rmid] = nil end
         left = untried(_trip.area, room)
     end
-    return to, left, false
+    return to, chain_narrow(_trip.area, room, to, left), false
 end
 
 local function step_link()
@@ -498,6 +646,120 @@ function maze_guide_now()
         end
     end
     step_link()
+end
+
+-- ─── EXIT NAMES (mazes of fixed order) ───────────────────────────────────────
+
+-- Do the exit names help here? In a listed maze always; in any other maze when
+-- its rooms have names that differ, so that a name tells one room from another.
+local function chain_trip()
+    if not _trip then return false end
+    if ORDERED[_trip.area] ~= nil then return true end
+    local g = _trip.graph
+    if g.named == nil then
+        local first
+        g.named = false
+        for id in pairs(g.maze) do
+            local n = g.name[id] and g.name[id]:lower()
+            if n then
+                if first and n ~= first then g.named = true break end
+                first = first or n
+            end
+        end
+    end
+    return g.named
+end
+
+local function finish_exits(id)
+    local x = _xcap
+    if not x or (id and x.id ~= id) then return end
+    _xcap = nil
+    EnableTriggerGroup("snd_maze_exit_head", false)
+    EnableTriggerGroup("snd_maze_exit_line", false)
+    -- Custom exits are listed after the others: their two lines are still let
+    -- through quietly until the timer below ends the listing for good.
+    _xlast = { id = x.id, custom = {} }
+    _exitnames[x.rmid] = x.names or {}
+    if _trip and _here and _here.rmid == x.rmid and not _auto then maze_guide_now() end
+end
+
+function maze_exits_timeout(id)
+    finish_exits(id)
+    if not _xcap and (not _xlast or _xlast.id == id) then
+        EnableTriggerGroup("snd_maze_exit_cust", false)
+        _xlast = nil
+    end
+end
+
+-- The room's exit names are known (or have been asked for and are awaited).
+-- True when they are known, or the listing never came.
+local function exit_names_ready(room)
+    if not chain_trip() or _exitnames[room.rmid] then return true end
+    if not ORDERED[_trip.area] then
+        -- A maze not listed: the names only matter when the way is not already
+        -- known (a direction learned this repop, or a custom exit).
+        local to, _, sure = advice(room)
+        if not to or sure then return true end
+    end
+    if _xcap and _xcap.rmid ~= room.rmid then finish_exits() end
+    if _xcap then return false end
+    local n = 0
+    for _ in pairs(room.exits or {}) do n = n + 1 end
+    if n == 0 then _exitnames[room.rmid] = {} return true end
+    _auto_id = _auto_id + 1
+    _xcap, _xlast = { rmid = room.rmid, at = maze_now(), id = _auto_id, n = n, got = 0 }, nil
+    EnableTriggerGroup("snd_maze_exit_head", true)
+    EnableTriggerGroup("snd_maze_exit_cust", true)
+    SendNoEcho("exits")
+    DoAfterSpecial(2, string.format("maze_exits_timeout(%d)", _xcap.id), sendto.script)
+    return false
+end
+
+-- Said at each room of a fixed-order maze: the advice once the exits are known.
+local function guide_here()
+    if chain_trip() and _here and not _exitnames[_here.rmid] and not exit_names_ready(_here) then
+        return                            -- the advice is given when the listing is in
+    end
+    maze_guide_now()
+end
+
+-- Triggers on the 'exits' listing: its header, then one line per exit.
+function maze_exits_head()
+    if not _xcap then
+        EnableTriggerGroup("snd_maze_exit_head", false)
+        EnableTriggerGroup("snd_maze_exit_line", false)
+        return
+    end
+    EnableTriggerGroup("snd_maze_exit_head", false)
+    EnableTriggerGroup("snd_maze_exit_line", true)
+    _xcap.names = {}
+end
+
+-- '(North) : The door is closed.' or ' South : The Castle Gates'. A shut door
+-- hides the room: its name is "" (not known). Then, for a custom exit, 'Custom :
+-- <room>' and, below it, 'Name:  <command>'.
+function maze_exits_line(name, line, wildcards)
+    local function trim(v) return (tostring(v or ""):match("^%s*(.-)%s*$")) end
+    if wildcards.cmd or wildcards.custom then
+        local c = _xlast or _xcap
+        if not c then EnableTriggerGroup("snd_maze_exit_cust", false) return end
+        c.custom = c.custom or {}
+        if wildcards.custom then c.pending = trim(wildcards.custom):lower()
+        elseif c.pending then c.custom[trim(wildcards.cmd):lower()] = c.pending; c.pending = nil end
+        return
+    end
+    local x = _xcap
+    if not x or not x.names then
+        EnableTriggerGroup("snd_maze_exit_line", false)
+        return
+    end
+    local dir = DIRECTIONS[trim(wildcards.dir):lower()]
+    if dir then
+        local nm = trim(wildcards.name):lower()
+        x.names[dir] = nm:find("the door is closed", 1, true) and "" or nm
+    end
+    x.got = x.got + 1
+    if x.got >= x.n then finish_exits(x.id) end
 end
 
 -- The custom exit that is the next step from here, and where it leads.
@@ -560,10 +822,19 @@ function maze_reset()
     end_trip()
     _auto = nil
     _pending, _stepped = nil, nil
-    _acap, _alast = nil, nil
+    _acap, _alast, _xcap, _xlast, _exitnames = nil, nil, nil, nil, {}
+    EnableTriggerGroup("snd_maze_exit_head", false)
+    EnableTriggerGroup("snd_maze_exit_line", false)
+    EnableTriggerGroup("snd_maze_exit_cust", false)
 end
 
 function maze_stop(quiet)
+    if _xcap or _xlast then
+        _xcap, _xlast = nil, nil
+        EnableTriggerGroup("snd_maze_exit_head", false)
+        EnableTriggerGroup("snd_maze_exit_line", false)
+        EnableTriggerGroup("snd_maze_exit_cust", false)
+    end
     if _auto then _auto = nil; if not quiet then InfoNote("SnD: mstep auto: stopped.") end end
     if _trip and not quiet then InfoNote("SnD: maze guidance stopped.") end
     if _atrip and not quiet then InfoNote("SnD: alink: stopped; the walk is given up.") end
@@ -650,7 +921,7 @@ local function follow_trip(room, moved, was)
     end
     if room.maze then
         _trip.entered, _trip.backing = true, nil
-        if moved then maze_guide_now() end
+        if moved then guide_here() end
         auto_begin()
         return
     end
@@ -658,7 +929,7 @@ local function follow_trip(room, moved, was)
     if mapper_reaches(room.rmid, _trip.target) then
         through()
     elseif advice(room) then
-        if moved then maze_guide_now() end
+        if moved then guide_here() end
     elseif moved and back_into_maze(room, was) then
         return
     else
@@ -699,7 +970,7 @@ local function start_maze(target, area, graph, here, entrance)
     if entrance == here then
         _trip.entered = true
         InfoNote("SnD: maze: the way to room ", target, " is through this maze.")
-        maze_guide_now()
+        guide_here()
         auto_begin()
     else
         InfoNote("SnD: maze: the mapper has no path to room ", target, ", but there is a way ",
@@ -1118,7 +1389,7 @@ end
 
 -- A room worth walking through: one we have learned something about.
 local function is_maze_room(area, uid)
-    return exit_count(area, uid) ~= nil or area_links(area)[uid] ~= nil
+    return exit_count(area, uid) ~= nil or area_links(area)[uid] ~= nil or listed_member(area, uid)
 end
 
 -- Toward the nearest maze room that still has something to learn, through the
@@ -1170,6 +1441,10 @@ local function step_once(quiet)
     if next(_here.exits) == nil and not _trip then
         InfoNote("SnD: mstep: this room shows no exit to try.")
         return
+    end
+    if not exit_names_ready(_here) then
+        if not quiet then InfoNote("SnD: mstep: reading the exits; type 'mstep' again in a moment.") end
+        return "wait"
     end
 
     local area = _here.arid
@@ -1265,7 +1540,9 @@ end
 
 local function is_start(id)
     local m = mazeStartRooms or {}
-    return m[id] ~= nil or m[tostring(id)] ~= nil
+    if m[id] ~= nil or m[tostring(id)] ~= nil then return true end
+    for _, c in pairs(ORDERED) do if c.start == id then return true end end
+    return false
 end
 
 -- Does a room outside the maze simply lead back to the marked start?
@@ -1291,6 +1568,25 @@ local function send_dir(dir, own)
     if not ok then error(err, 0) end
 end
 
+-- The first hop of the shortest route, through what has been learned, from here
+-- to the first room 'wanted' accepts. Returns dir, kind or nil.
+local function route(a, wanted)
+    local area, here = _here.arid, _here.rmid
+    local path = walk_to(function(at)
+        if at ~= here and not is_maze_room(area, at) then return {} end
+        local out = {}
+        for _, to in pairs(dirs_of(area, at)) do if to ~= at then out[to] = true end end
+        for to in pairs(area_links(area)[at] or {}) do if to ~= at then out[to] = true end end
+        for to in pairs(a.graph.custom[at] or {}) do if to ~= at then out[to] = true end end
+        return out
+    end, here, wanted)
+    if not path then return nil end
+    local dir = maze_known_dir(here, path[2])
+    if dir then return dir, "dir" end
+    local cmd = (a.graph.custom[here] or {})[path[2]]
+    if cmd and not cmd:find("wait(", 1, true) then return cmd, "custom" end
+end
+
 -- A way out of the maze through what has been learned: the first hop of the
 -- shortest path to a room that is not in it. Returns dir, kind or nil.
 local function way_out(a)
@@ -1304,25 +1600,13 @@ local function way_out(a)
         end
         if best then return custom[best], "custom" end
     end
-    local path = walk_to(function(at)
-        if at ~= here and not is_maze_room(area, at) then return {} end
-        local out = {}
-        for _, to in pairs(dirs_of(area, at)) do if to ~= at then out[to] = true end end
-        for to in pairs(area_links(area)[at] or {}) do if to ~= at then out[to] = true end end
-        for to in pairs(a.graph.custom[at] or {}) do if to ~= at then out[to] = true end end
-        return out
-    end, here, function(at)
+    return route(a, function(at)
         if is_maze_room(area, at) or is_start(at) then return false end
         for to in pairs(a.graph.next[at] or {}) do          -- a room that only leads back to the start
             if is_start(to) then return false end
         end
         return true
     end)
-    if not path then return nil end
-    local dir = maze_known_dir(here, path[2])
-    if dir then return dir, "dir" end
-    local cmd = (a.graph.custom[here] or {})[path[2]]
-    if cmd and not cmd:find("wait(", 1, true) then return cmd, "custom" end
 end
 
 -- One tick of a free-roam run; reschedules itself like the guided ones.
@@ -1374,6 +1658,26 @@ local function free_tick(id)
         if dir and (a.explored or kind == "custom") then
             a.waits, a.steps = 0, a.steps + 1
             send_dir(dir, kind)
+            return again(AUTO_DELAY)
+        end
+        if a.explored and not dir then
+            -- Every link is filled in and the only ways out lead back to the start.
+            if is_start(_here.rmid) then
+                if a.noexit then InfoNote("SnD: mstep exit: back at the start of the maze.") end
+                InfoNote("SnD: mstep exit: no other non-maze exit was found.")
+                return auto_stop()
+            end
+            local back, how = route(a, function(at) return at ~= _here.rmid and is_start(at) end)
+            if not back then
+                if a.noexit then return auto_stop("no way back to the start of the maze was found") end
+                return auto_stop()      -- no start is known: nothing to return to
+            end
+            if not a.noexit then
+                a.noexit = true
+                InfoNote("SnD: mstep exit: no other non-maze exit located. Returning to the start of the maze.")
+            end
+            a.waits, a.steps = 0, a.steps + 1
+            send_dir(back, how)
             return again(AUTO_DELAY)
         end
     end
@@ -1649,6 +1953,39 @@ end
 -- Re-reads the stored connections on next use.
 function xset_maze_forget_cache()
     _links = {}
+end
+
+-- 'xset maze express [off]': every mob of a fixed-order maze (Partroxis) is an
+-- express mob, pinned to its own room, so a campaign goes straight to it.
+function xset_maze_express(name, line, wildcards)
+    local off = tostring(wildcards and wildcards.state or ""):lower() == "off"
+    local area = _here and _here.arid
+    if not (area and ORDERED[area] and ORDERED[area].rooms) then
+        local names = {}
+        for a, c in pairs(ORDERED) do if c.rooms then names[#names + 1] = a end end
+        table.sort(names)
+        InfoNote("SnD: xset maze express: stand in one of these areas first: ", table.concat(names, ", "), ".")
+        return
+    end
+    local chain, done = ORDERED[area], 0
+    for i, row in ipairs(chain.rooms) do
+        local mob, id = row[2], chain.first + i - 1
+        local on = mob_has_tag(mob, area, "express")
+        if off then
+            if on and mob_toggle_tag(mob, area, "express") ~= nil then
+                mob_set_priority_room(mob, area, nil)
+                done = done + 1
+            end
+        elseif not on and mob_toggle_tag(mob, area, "express") then
+            mob_set_priority_room(mob, area, id)
+            done = done + 1
+        elseif on then
+            mob_set_priority_room(mob, area, id)
+        end
+    end
+    if type(snd_route_dirty) == "function" then snd_route_dirty() end
+    InfoNote(string.format("SnD: %s: %d mob%s %s as express (each pinned to its room).",
+        area, done, done == 1 and "" or "s", off and "cleared" or "marked"))
 end
 
 -- 'xset maze forget': drop what was learned about the area you are in.

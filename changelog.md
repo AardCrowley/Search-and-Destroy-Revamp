@@ -1,3 +1,38 @@
+# v6.2.2.14
+
+## Added
+
+- **Partroxis New World, in order.** The 40 rooms after the start of the
+  Partroxis maze lie in a fixed order: each room leads on to the next, and only
+  the direction changes at a repop. S&D now knows that order, so a campaign,
+  `go` or `xrt` to a room or mob there works without anything learned first.
+  It runs you to the maze and guides you from room to room.
+- **It reads the exits to pick the way.** In that maze S&D asks the game for
+  the room's exit list (quietly) and tries first the exit whose room name is the
+  next room's. If that was the wrong one, it tries the next exit with that name
+  and keeps what it learns. The gates are taken for you. If the room you want is
+  behind you, the way back is `hunt cheryb`.
+- **`xset maze express`** (stand in Partroxis): marks every mob of the maze as
+  an express mob, pinned to its room, so a campaign sends you straight to it.
+  `xset maze express off` clears them.
+- Automatic mstep follows the same order when a walk to a target is on.
+- **Prosper's Superhero maze.** Every link between its rooms is known to S&D
+  (the Imaginarium, 2010, is the landing and the only way out; the area is
+  no-portal), so a walk there needs nothing learned first, and the exits are
+  read by room name as in Partroxis.
+- **The exits listing is read as the game shows it**: a door in parentheses,
+  `(North) : The door is closed.`, counts as an exit with no known room name and
+  is tried after the exits that match and before those known to lead elsewhere.
+  Custom exit lines are read quietly too. The same reading is now used in any
+  maze whose rooms have differing names, whenever the way is not already known.
+- **`mstep exit` says when there is no other way out.** Once every link is
+  filled in and the only way out leads back to the start of the maze, it says
+  "no other non-maze exit located" and returns to the start of the maze, rather
+  than stopping silently. `mstep explore` ends the same way.
+
+The exit list is only asked for in a maze like this, and only while a walk to a
+target is guiding you.
+
 # v6.2.2.13
 
 ## Added

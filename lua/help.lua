@@ -1121,7 +1121,7 @@ local TOPICS = {
 
     {
         key      = "maze guide",
-        aliases  = { "mstep", "mstep exit", "mstep explore", "mstop", "xset mstep auto", "xset maze guide", "xset maze links", "xset maze export", "xset maze import", "xset maze forget" },
+        aliases  = { "mstep", "mstep exit", "mstep explore", "mstop", "xset maze express", "xset mstep auto", "xset maze guide", "xset maze links", "xset maze export", "xset maze import", "xset maze forget" },
         category = "Area Management",
         syntax   = {
             "mstep                      (move one room through a maze)",
@@ -1130,6 +1130,7 @@ local TOPICS = {
             "mstop                      (stop the guidance, or an automatic run)",
             "xset mstep auto [on|off]   (mstep walks the whole maze; off by default)",
             "xset maze guide [on|off]   (taking over walks; on by default)",
+            "xset maze express [off]    (Partroxis: mark all its mobs express, each pinned to its room)",
             "xset maze links            (what has been learned, by area)",
             "xset maze export [file]    (save what has been learned to a text file)",
             "xset maze import [file]    (add connections from such a file)",
@@ -1160,6 +1161,14 @@ local TOPICS = {
             {
                 heading = "mstep exit and mstep explore",
                 text    = "Two ways to use automatic mstep when you have no target room to run to, such as while you are exping or exploring.  They need automatic mstep turned on ('xset mstep auto'), and start only from inside a maze.  'mstep exit' walks the maze until it reaches a room that is not part of it and does not just lead back to the start of the maze (the rooms you mark with 'xset maze'), or a custom exit that leads out of it, and stops there.  If a step takes it out to a room that only leads back to the start, it goes back in and carries on.  'mstep explore' learns every connection in the maze: whenever a step leaves the maze early, it goes back in by the exit the room shows to the maze room, until every room has been linked.  It then says that all the rooms have been explored and carries on as 'mstep exit'.  'mstop' ends either one, and they stop for combat, when you are not standing, after a move that never lands, or after 300 moves.  When S&D is walking you to a target room, plain 'mstep' follows that walk instead.",
+            },
+            {
+                heading = "Prosper's Superhero maze",
+                text    = "The Superhero area on Prosper's Island has no fixed order, but S&D knows every link between its rooms, so a walk there needs nothing learned first and the exit names are read to pick the way, as in Partroxis.  The Imaginarium (2010) is both the landing and the only way out, since the whole area is no-portal.  From the Imaginarium the way into the maze is always east, but the exit from the maze's start back to the Imaginarium changes at each repop; it is found by its room name.  'mstep exit' fills in any link the map lacks as usual.  If nothing but the start of the maze (and the Imaginarium next to it) is left, it tells you no other non-maze exit was located and returns to the start of the maze.  'mstep explore' ends the same way once every room is linked.",
+            },
+            {
+                heading = "Mazes with a fixed order (Partroxis)",
+                text    = "In the Partroxis New World the 40 rooms after the start lie in a fixed order: each room leads on to the next, and only which direction does so changes at a repop.  S&D knows that order, so a walk to a room or mob there needs nothing learned first.  It runs you to the start of the maze and tells you the next room at each step.  At each room it asks the game for the exit list ('exits', read quietly) and tries first the exit whose room name is the next room's.  If that was the wrong one it tries the next exit with that name, and keeps what it learns.  The gates ('enter gate') are taken for you.  If the room you want is behind you, the way back is 'hunt cheryb'.  An exit behind a closed door shows no room name, so it is tried after the exits that match and before those known to lead elsewhere.  Custom exits in the listing are read quietly too.  The same reading is used in any other maze whose rooms have different names, when the way is not already known.  'xset maze express' (stand in Partroxis) marks every mob of the maze as an express mob, pinned to its room, so a campaign sends you straight to it; 'xset maze express off' clears them.  Automatic mstep follows the same order when a walk to a target is on.",
             },
             {
                 heading = "A word on automation",
