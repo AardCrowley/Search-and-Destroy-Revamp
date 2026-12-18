@@ -1,3 +1,25 @@
+# v6.2.2.6
+
+## Changed
+
+- **No automatic `where` when the target is already in the room.** On arriving,
+  if your `xset nx` action is a scan or consider, S&D now waits for it. When it
+  shows the target in the room with you, `where` is not sent. If the target is
+  not there, or the scan never answers, `where` is sent as before.
+
+Typing `qw` still asks, whatever the scan showed.
+
+A `where` still waiting is dropped if you start another walk or change target,
+so it is never asked about the wrong mob.
+
+## Fixed
+
+- **Clicking the quest mob now takes you to it.** It only targeted the mob; a
+  campaign or gquest row has always targeted and traveled. `xqt` still only
+  targets.
+- **`go` after `xq` could walk to your campaign mob.** When the quest room was
+  not in your mapper, the campaign mob's room list stayed behind.
+
 # v6.2.2.5
 
 ## Fixed

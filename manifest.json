@@ -1,5 +1,5 @@
 {
-  "version": "6.2.2.5",
+  "version": "6.2.2.6",
   "files": [
     {
       "file": "constants.lua",
@@ -48,8 +48,8 @@
     },
     {
       "file": "targets.lua",
-      "hash": "0ef9ad10",
-      "size": 139571
+      "hash": "3295cda0",
+      "size": 139823
     },
     {
       "file": "pathing.lua",
@@ -63,18 +63,18 @@
     },
     {
       "file": "navigation.lua",
-      "hash": "37192cb8",
-      "size": 93120
+      "hash": "9236d026",
+      "size": 93503
     },
     {
       "file": "hunting.lua",
-      "hash": "5af08ba8",
-      "size": 21978
+      "hash": "c241758e",
+      "size": 22240
     },
     {
       "file": "scanning.lua",
-      "hash": "a0914450",
-      "size": 34339
+      "hash": "e70338b2",
+      "size": 36197
     },
     {
       "file": "history.lua",
@@ -83,8 +83,8 @@
     },
     {
       "file": "window.lua",
-      "hash": "0f805c1a",
-      "size": 138666
+      "hash": "0762df40",
+      "size": 138768
     },
     {
       "file": "settings_popup.lua",

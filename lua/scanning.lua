@@ -260,6 +260,47 @@ function scan_start()
     typed_word = nil
 end
 
+-- ─── THE ARRIVAL 'WHERE' ─────────────────────────────────────────────────────
+-- On arrival the automatic 'where' waits for the arrival scan or consider, and
+-- is dropped when that already showed the target in the room.
+local held_where, held_seq = nil, 0
+local held_for                  -- the target the held 'where' is about
+local HOLD_SECS = 3     -- a scan refused (asleep, fighting) never ends
+
+function look_done(found)
+    local ask = held_where
+    held_where = nil
+    -- Another target since: the question is no longer the one that was held.
+    if not ask or held_for ~= (current_target and current_target.name) then return end
+    if found then
+        InfoNote("SnD: ", snd_target_label(), " is here -- no 'where' needed ('qw' asks anyway).")
+    else
+        ask()
+    end
+end
+
+-- A new walk: whatever was held belonged to the room being left.
+function drop_held_where()
+    held_where = nil
+end
+
+function where_hold_expired(seq)
+    if seq == held_seq then look_done(false) end
+end
+
+function hold_where_for_look(ask)
+    held_where, held_seq = ask, held_seq + 1
+    held_for = current_target and current_target.name
+    local rc = DoAfterSpecial(HOLD_SECS, "where_hold_expired(" .. held_seq .. ")", sendto.script)
+    if rc ~= nil and rc ~= 0 then look_done(false) end
+end
+
+local function target_seen_here()
+    if activity_target_found_here then return true end
+    return quest_target_found_here and current_target ~= nil
+        and current_target.activity == "quest" or false
+end
+
 function scan_end()
     EnableTriggerGroup("scan", false)
 
@@ -321,6 +362,8 @@ function scan_end()
         scan_popup_show(rows)
     end
 
+    local seen_here, considering = target_seen_here(), false
+
     if scan_mode() ~= "none" and not quest_target_found_here then
         if activity_target_found_here then
             play_target_found_sound()
@@ -329,6 +372,7 @@ function scan_end()
             if running_smart_scan and not (scan_mode() == "target" and targeted)
             and #scanned_mobs_here + players_here < mob_count_here then
                 InfoNote("SnD: Potential noscan mob. Running consider.")
+                considering = true    -- it reports instead
                 consider_begin(true)
                 SendNoEcho("con")
             end
@@ -343,6 +387,7 @@ function scan_end()
     target_found_nearby        = false
     other_target_found_here    = false
     running_smart_scan         = false
+    if not considering then look_done(seen_here) end
 end
 
 function scan_location_current_room(name, line, wildcards, style)
@@ -729,10 +774,12 @@ function consider_end()
                      " is not visible here.")
         end
     end
+    local seen_here = target_seen_here()
     activity_target_found_here = false
     quest_target_found_here    = false
     EnableTrigger("consider_end", false)
     EnableTrigger("consider_end_empty", false)
+    look_done(seen_here)
 end
 
 function xset_con_overwrite(name, line, wildcards)

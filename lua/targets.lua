@@ -3276,14 +3276,19 @@ function target_quest_mob(force)
     if not quest_target or quest_target.qstat ~= "2" then return end
     if not force and has_activity_target() then return end
     set_target_from_quest(quest_target)
-    -- Auto-populate the goto/nx list when we have both a resolved roomid and a room name.
-    if force and current_target and current_target.roomid
-    and (current_target.room_name or "") ~= ""
-    and type(search_rooms_exact) == "function" then
+    -- The room list belonged to the last target, so it goes even when there is
+    -- nothing to put in its place: 'go' walked to the campaign mob otherwise.
+    -- An empty list makes 'go' work from the quest target itself.
+    if force then
         gotoArea  = -1
         gotoIndex = 1
         next_room = -1
         gotoList  = {}
+    end
+    -- Auto-populate the goto/nx list when we have both a resolved roomid and a room name.
+    if force and current_target and current_target.roomid
+    and (current_target.room_name or "") ~= ""
+    and type(search_rooms_exact) == "function" then
         search_rooms_exact(current_target.room_name, current_target.area, current_target.name)
         next_room = tostring(current_target.roomid)
     end

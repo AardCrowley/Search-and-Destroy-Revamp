@@ -89,20 +89,25 @@ end
 
 -- Queue (fn) or clear (nil) the arrival action for the navigation now starting.
 function set_xcp_arrival_action(fn)
+    if type(drop_held_where) == "function" then drop_held_where() end
     _xcp_arrival_fn = callback_or_nil(fn, "set_xcp_arrival_action")
 end
 
--- The 'xset nx' action: what to do on arriving anywhere at all.
+local function arrival_where() qw_exact() end
+
+-- The 'xset nx' action: what to do on arriving anywhere at all. True when it
+-- sent a scan or consider, which will say whether the target is here.
 local function nx_arrival_action()
     local action = snd_get_setting("nx_action", "qs")
     if action == "smartscan" then
-        if type(smart_scan) == "function" then smart_scan() end
+        if type(smart_scan) == "function" then return smart_scan() end
     elseif action == "con" then
         EnableTrigger("consider_end_empty", true)
         -- Not the smart-noscan variety: this one is asked for by the arrival
         -- action and should report everything it sees.
         if type(consider_begin) == "function" then consider_begin(false) end
         SendNoEcho("consider")
+        return true
     elseif action == "scan" or action == "scanhere" then
         if has_activity_target()
         and mob_has_tag(current_target.name, current_target.area, "noscan") then
@@ -113,19 +118,24 @@ local function nx_arrival_action()
                    and scan_target_keyword()
         SendNoEcho(kw and ("scan " .. kw) or action == "scan" and "scan" or "scan here")
         if type(scan_sent_by_snd) == "function" then scan_sent_by_snd(kw or nil) end
+        return true
     elseif action == "qs" then
-        if type(quick_scan) == "function" then quick_scan() end
+        if type(quick_scan) == "function" then return quick_scan() end
     end
 end
 
 function action_on_destination_arrived()
-    nx_arrival_action()
+    local looking = nx_arrival_action()
 
     -- Then whatever 'xcp mode' asks for.  Taken rather than read, so one
     -- navigation fires it once however the arrival is detected.
     local fn = _xcp_arrival_fn
     _xcp_arrival_fn = nil
-    if fn then fn() end
+    if fn == arrival_where and looking and type(hold_where_for_look) == "function" then
+        hold_where_for_look(fn)
+    elseif fn then
+        fn()
+    end
 end
 
 function set_going_to_room(room_id)
@@ -670,7 +680,7 @@ local function xcp_arrival_action(t)
                      "only answers for campaign targets. The mode itself is " ..
                      "unchanged.")
         end
-        return function() qw_exact() end
+        return arrival_where
     end
     return nil
 end
@@ -821,7 +831,7 @@ local function gq_goto_target(t, arrival)
     if not dead and snd_get_setting("gq_nearest", "off") ~= "on" then return false end
 
     -- A dead mob is waited for with 'where', whatever 'xcp mode' says.
-    if dead then arrival = function() qw_exact() end end
+    if dead then arrival = arrival_where end
 
     local rooms = gq_found_rooms(t)
     if #rooms > 0 then

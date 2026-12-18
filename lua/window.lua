@@ -1907,7 +1907,7 @@ local function draw_quest_tab(list_top, list_bot)
         table.insert(_row_hotspot_ids, hs_q)
         WindowDeleteHotspot(win, hs_q)
         WindowAddHotspot(win, hs_q, PAD_LEFT, y, right, y + lh,
-            "", "", "", "", "snd_row_click", "Click: target quest mob", miniwin.cursor_hand, 0)
+            "", "", "", "", "snd_row_click", "Click: target quest mob and go there", miniwin.cursor_hand, 0)
 
         local rows = {
             { "Room:  ", qt.room or "Unknown" },
@@ -2241,7 +2241,9 @@ function snd_row_click(flags, hotspot_id)
         if right_click then
             snd_row_right_click_menu(nil)
         else
+            -- Target and go, as a campaign row's 'xcp' does.
             Execute("xqt")
+            Execute("xrt")
         end
         return
     end

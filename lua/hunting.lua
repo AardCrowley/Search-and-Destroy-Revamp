@@ -26,8 +26,8 @@ function qw_reset(exact)
     EnableTrigger("trg_quick_where_no_match", false)
     -- active=false is what actually stops the sequence. Disabling the triggers
     -- does not retract the lines MUSHclient has already taken off the socket:
-    -- 'where <mob>' answers with one line per room, and every line after the
-    -- one that matched still reaches this handler, where it must be ignored.
+    -- every line after the one that matched still reaches this handler, where
+    -- it must be ignored. ('where <mob>' itself answers with one mob only.)
     --
     -- No 'stop' here or in ht_reset(): each query is sent only after a reply,
     -- so there is nothing of ours to cancel. It produced "There are no
@@ -221,6 +221,9 @@ function qw_match(name, line, wildcards)
                 qw_reset(qw.exact)
                 return
             end
+            -- With 'snd debug' on, a report shows what was counted.
+            DebugNote("SnD: qw: not the target: '", Trim(wildcards.mobname), "' in '",
+                      room, "' -- asking ", qw.index, ".", kw)
             qw.sent = os.time()
             qw_send(SendNoEcho, string.format("where %s.%s", qw.index, kw))
         else
@@ -470,6 +473,7 @@ function quick_scan()
     local kw = scan_mode() == "target" and has_target() and snd_target_keyword()
     Send(kw and ("scan " .. kw) or "scan")
     if type(scan_sent_by_snd) == "function" then scan_sent_by_snd(kw) end
+    return true
 end
 
 function smart_scan()
@@ -483,8 +487,9 @@ function smart_scan()
         running_smart_scan = mode ~= "none"
         SendNoEcho(kw and ("scan " .. kw) or "scan")
         if type(scan_sent_by_snd) == "function" then scan_sent_by_snd(kw) end
+        return true
     else
-        quick_scan()
+        return quick_scan()
     end
 end
 
