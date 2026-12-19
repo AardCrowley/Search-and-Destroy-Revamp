@@ -1,5 +1,5 @@
 {
-  "version": "6.2.2.17",
+  "version": "6.2.2.18",
   "files": [
     {
       "file": "constants.lua",
@@ -48,8 +48,8 @@
     },
     {
       "file": "targets.lua",
-      "hash": "a636810a",
-      "size": 143478
+      "hash": "6777e848",
+      "size": 144086
     },
     {
       "file": "pathing.lua",
@@ -63,8 +63,8 @@
     },
     {
       "file": "navigation.lua",
-      "hash": "9236d026",
-      "size": 93503
+      "hash": "48b0a760",
+      "size": 93781
     },
     {
       "file": "hunting.lua",

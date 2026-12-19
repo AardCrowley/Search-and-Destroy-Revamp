@@ -1356,6 +1356,11 @@ function xcp_arg(name, line, wildcards)
         InfoNote("\nSnD: 'xcp' aborted — target list is empty.\n")
     elseif not index or index < 0 or index > #main_target_list then
         InfoNote("\nSnD: 'xcp' aborted — index " .. tostring(index) .. " out of range.\n")
+    elseif index == 1 and main_target_list[1].is_dead == "yes"
+    and not gq_hunts_dead(main_target_list[1]) then
+        -- Right after a kill the first row can be the mob just killed: 1 means
+        -- "the next one", so go to the first one still alive.
+        xcp_noarg()
     elseif main_target_list[index].link_type == "unknown" then
         -- 'go' and 'nx' must not carry on with the last mob's rooms.
         local t = main_target_list[index]

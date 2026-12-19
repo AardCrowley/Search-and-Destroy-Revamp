@@ -3005,8 +3005,13 @@ end
 -- Called after the player kills a CP mob.
 function cp_mob_killed()
     _kills.cp = _kills.cp + 1
-    if type(xcp_mark_refresh_pending) == "function" then xcp_mark_refresh_pending("cp") end
+    _unmatched_kill.cp = nil
     handle_mob_killed("cp")
+    -- Hold an 'xcp' only when the kill was not identified (the list still shows
+    -- the mob alive) AND a check is coming to fix it. A matched kill is already
+    -- off the list, so 'xcp' goes straight to the next mob.
+    if _unmatched_kill.cp and kill_check_enabled()
+    and type(xcp_mark_refresh_pending) == "function" then xcp_mark_refresh_pending("cp") end
     -- Same reason gq_mob_killed re-checks below: a background 'cp check' is
     -- the one thing that resyncs against the server's own authoritative
     -- list, self-healing anything the local last_mob_killed match got wrong
@@ -3026,8 +3031,13 @@ end
 function gq_mob_killed()
     _kills.gq = _kills.gq + 1
     if type(history_gq_kill) == "function" then history_gq_kill() end
-    if type(xcp_mark_refresh_pending) == "function" then xcp_mark_refresh_pending("gq") end
+    _unmatched_kill.gq = nil
     handle_mob_killed("gq")
+    -- Hold an 'xcp' only when the kill was not identified (the list still shows
+    -- the mob alive) AND a check is coming to fix it. A matched kill is already
+    -- off the list, so 'xcp' goes straight to the next mob.
+    if _unmatched_kill.gq and kill_check_enabled()
+    and type(xcp_mark_refresh_pending) == "function" then xcp_mark_refresh_pending("gq") end
     -- Slightly longer than the cp path to let the server finish the kill-confirmation message.
     if kill_check_enabled() then
         DoAfterSpecial(0.3, [[ do_gq_check() ]], sendto.script)

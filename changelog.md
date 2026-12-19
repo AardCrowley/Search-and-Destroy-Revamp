@@ -1,3 +1,15 @@
+# v6.2.2.18
+
+## Fixed
+
+- **`xcp` right after a kill no longer waits.** It was held for up to five
+  seconds for a campaign or gquest check to rebuild the list, even with
+  `xset killcheck` off, when no check was ever coming. A kill SnD recognizes is
+  already off the list, so `xcp` now goes straight to the next mob whether
+  killcheck is on or off.
+- `xcp` is still held briefly in one case only: the kill could not be matched
+  to a mob and a check is on its way to correct the list.
+
 # v6.2.2.17
 
 ## Fixed
