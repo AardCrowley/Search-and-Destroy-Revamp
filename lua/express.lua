@@ -11,6 +11,9 @@
 --     - The target has at least one known result room (results > 0)
 --     - The highest kills count meets or exceeds the threshold
 function is_express_target(target)
+    -- A room set for this campaign level ('xset mob levelroom') is the answer
+    -- to where the mob is: go straight there.
+    if target.level_pinned then return true end
     -- Express flag override: always express regardless of kill count or mode setting.
     if target.mob and target.arid then
         if mob_has_tag(target.mob, target.arid, "express") then

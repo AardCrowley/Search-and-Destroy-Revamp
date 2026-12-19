@@ -1448,6 +1448,19 @@ function optimize_target_order(current_room)
         for _, r in ipairs(exp_grp) do sorted[#sorted+1] = r end
         for _, r in ipairs(non_grp) do sorted[#sorted+1] = r end
     end
+    -- Favorite areas lead, whatever the route chose (stable: each group keeps
+    -- its order). Done before the hop counts so they follow the order shown.
+    if type(area_is_favorite) == "function" then
+        local favs, rest = {}, {}
+        for _, r in ipairs(sorted) do
+            if area_is_favorite(r.entry.arid) then favs[#favs + 1] = r else rest[#rest + 1] = r end
+        end
+        if #favs > 0 and #rest > 0 then
+            sorted = {}
+            for _, r in ipairs(favs) do sorted[#sorted + 1] = r end
+            for _, r in ipairs(rest) do sorted[#sorted + 1] = r end
+        end
+    end
     routable = sorted
 
     -- ── Hop count annotation ─────────────────────────────────────────────────

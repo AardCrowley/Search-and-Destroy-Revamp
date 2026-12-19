@@ -12,6 +12,8 @@ the commands you know still work; almost everything behind them is new. See
 
 ## Contents
 
+**Looking for everything it can do?** See [features.md](features.md).
+
 **Broken after updating to 6.0.7?** [Here is how to fix it](#fixing-a-broken-607-install).
 
 - [What is Search & Destroy?](#what-is-search--destroy)
@@ -246,6 +248,7 @@ database is only ever read, never written.
 Run **`xhelp`** in-game. It opens a browsable, clickable index of every
 command, grouped by category, with per-subcommand entries and full-text search
 (`xhelp <anything>` falls through to a content search when no topic matches).
+For a plain list of everything S&D can do, see [features.md](features.md).
 
 Everything below is documented there in more detail.
 
@@ -256,6 +259,9 @@ Everything below is documented there in more detail.
 | `cp info` / `gq info` | Load campaign or global-quest targets into the window |
 | `cp check` / `gq check` | Run `campaign check` / `gquest check` |
 | `xcp` | Navigate to a campaign or gquest target by index |
+| `xcp dead off\|express\|all` | Whether `xcp` goes after targets that are dead but still wanted |
+| `xkey` | Which key opens the locked door in this room (also looked up automatically) |
+| `xmap keys` / `xmap cexits` | The area's locked doors and keys, or its custom exits; add `here` for this room |
 | `xq` | Reload and display current quest information |
 | `xqt` | Retarget the current quest mob (e.g. after using `xcp` or `qw`) |
 | `go` | Jump to a specific room in the current search results by index |
@@ -285,6 +291,8 @@ persistent.
 | `xset mob <flag> <mob>` | Tag a mob: hide it, skip hunting it, pin its room, rate it |
 | `xset mobarea strike <row>` | When a mob fits several areas, never offer that area for it again (`restore`, `list`, `use` too) |
 | `xset mob express <mob>` | Skip the area start room for a mob you reliably find in one room |
+| `xset mob levelroom <mob> <min>-<max>` | A room for a mob at those campaign levels, for two mobs of one name in one area |
+| `xset area edit <key> favorite on` | Mark a favorite area; `xset favorites on` lists its targets first |
 | `xset kw <keyword>` | Override a mob's target keyword when the default does not work |
 
 ### Settings and housekeeping
@@ -295,6 +303,8 @@ persistent.
 | `xset win` | Show, hide, resize, or reset the miniwindow |
 | `xset winreset` | Put S&D's windows back at the top left |
 | `xset pathing` | Control campaign route optimization and express mob ordering |
+| `xset favorites` | List the targets of your favorite areas first, whatever the route |
+| `xset doorkeys` | Turn the automatic key lookup at locked doors on or off |
 | `snd stats` | Per-level stats, a daily summary, or area kill counts; add `win` to open them in a window |
 | `snd history` | Your recent campaigns, quests and global quests; add `win` for the statistics window |
 | `xset buttons` | Show or hide the row of command buttons under the title bar |
@@ -345,11 +355,30 @@ read [changelog.md](changelog.md).
 
 ### New in 6.2.2
 
+* **Which key opens this door?** When a door says "You do not have a key for
+  ...", S&D looks the key up in the Gaardian Map Archives and tells you its
+  name and who has it. `xkey` asks by hand; `xmap keys` lists every locked door
+  of the area, and `xmap cexits` its custom exits ('enter grate').
+* **Dead is not killed.** `xcp dead off|express|all` decides whether `xcp` goes
+  after targets that are dead but still wanted. A target you killed yourself is
+  never gone after again.
+* **Favorite areas.** Mark them with `xset area edit <key> favorite on`, and
+  with `xset favorites on` their targets are always listed first.
+* **Two mobs, one name.** `xset mob levelroom <mob> <min>-<max>` gives each its
+  own room by campaign level.
+* **Automatic mstep** (`xset mstep auto`) walks mazes for you, with `mstep exit`
+  and `mstep explore`, guidance for Partroxis and Prosper's Island, and a way
+  out when the mapper finds no path. Recall and `home` are held in mazes the
+  mapper cannot leave.
+* **Next CP timer** for Superheroes, in the CP tab, and **Check CP on Login**.
+* **Collapsible settings.** Click a category to fold it shut. Every switch has a
+  help link, and help covers every command.
 * **Updates keep a backup.** `snd revert` goes back a version when the new one
-  runs but is not better.
-* **`snd restore`** puts the saved copy back if an update breaks S&D, even
-  when a module will not load.
+  runs but is not better. `snd restore` puts the saved copy back if an update
+  breaks S&D, even when a module will not load.
 * **No self-installs.** S&D only checks for updates; `snd update` installs.
+* **Fixes.** `xcp` right after a kill goes straight to the next mob, `qwx` takes
+  a mob name, Nottingham and other pathing, and a long list in the changelog.
 
 ### New in 6.2.1
 

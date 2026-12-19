@@ -446,16 +446,31 @@ local TOPICS = {
 
     {
         key      = "xmap",
-        aliases  = { "xmapper", "xmapper move", "xmapper rlh", "xmap rlh" },
+        aliases  = { "xmapper", "xmapper move", "xmapper rlh", "xmap rlh", "xmap keys", "xmap cexits", "xmapper keys", "xmapper cexits" },
         category = "Navigation",
-        syntax   = { "xmap [move] <roomID> [walk|run]" },
-        summary  = "Move directly between rooms by room ID.",
+        syntax   = {
+            "xmap [move] <roomID> [walk|run]",
+            "xmap keys [here]     (locked doors, their keys and who has them)",
+            "xmap cexits [here]   (custom exits, such as 'enter grate')",
+        },
+        summary  = "Move directly between rooms by room ID, or list the area's keys and custom exits.",
         sections = {
             {
                 text = "Runs you to the given room ID.  'walk' moves without portals; 'run', the default, uses them.",
             },
+            {
+                heading = "xmap keys",
+                text    = "Looks up the area you are in in the Gaardian Map Archives (maps.gaardian.com) and lists every locked door it records: the room, which way the door is, the door's name, the key that opens it, what the mapper wrote about who has it, and the room it is found in when they gave one. 'xmap keys here' lists only the doors of the room you are standing in. If the archives have no map for the area, or list no locked doors, it says so.",
+            },
+            {
+                heading = "xmap cexits",
+                text    = "Lists the custom exits the Gaardian map records for the area: the exits that are not a compass direction, up or down, with what you type to take each ('enter grate', 'say glass', 'pool') and the room it leads to when the map has it. 'xmap cexits here' lists only this room's. If there is no map, or no custom exits, it says so.",
+            },
+            {
+                text = "The area's page is fetched the first time, kept in S&D's database and refreshed after 90 days. Nothing is bundled. Credit for the maps belongs to their mappers and the Gaardian Map Archives.",
+            },
         },
-        see_also = { "xset speed", "xrt|xrun" },
+        see_also = { "xset speed", "xrt|xrun", "xkey" },
     },
 
     {
@@ -680,7 +695,35 @@ local TOPICS = {
                 text    = "'xcp' handles both, but there is only the one command -- it acts on whichever you last ran a check or info command for.  If you are running both at once and that isn't the one you meant, switch to its tab in the miniwindow first (or click a target row there); S&D notices the mismatch and switches to match before acting.",
             },
         },
-        see_also = { "xcp mode", "xcp quest", "cp|gq" },
+        see_also = { "xcp mode", "xcp dead", "xcp quest", "cp|gq" },
+    },
+
+    {
+        key      = "xcp dead",
+        category = "Campaign & Quest",
+        syntax   = { "xcp dead [off|express|all]" },
+        summary  = "Whether xcp goes after targets that are dead but still wanted.",
+        sections = {
+            {
+                text = "S&D keeps two things apart.  A target is DEAD when the list shows it dead but the campaign or global quest still wants it (someone else got it, or it has not repopped).  It is KILLED when you finished it off yourself, and a killed target is never gone after again.  'xcp dead' decides what xcp does about dead ones.  Without an argument it shows the current setting.",
+            },
+            {
+                heading = "off",
+                text    = "The default.  Bare 'xcp' skips dead targets, and 'xcp <n>' on a dead one says it is dead and still a target instead of walking there.  A dead AREA campaign target is the exception: it is gone after as if it were alive, because only the area is known anyway.",
+            },
+            {
+                heading = "express",
+                text    = "xcp goes after dead targets that are marked express, and skips the rest.  An express target's room is already known, so it is worth walking to and waiting.",
+            },
+            {
+                heading = "all",
+                text    = "xcp goes after every dead target that is still wanted.  On a gquest a dead mob is approached as 'xset gqdead' always has: the closest recorded room, then 'where', and again when its area repops.",
+            },
+            {
+                text = "'xcp 1' on a row you just killed means 'the next one', since row 1 is usually the mob you just finished.  'xcp <n>' on any other killed row says it is already killed.  'xset gqdead on' is the same as 'xcp dead all', and 'off' as 'xcp dead off'.  Also in the settings window under Behavior.",
+            },
+        },
+        see_also = { "xcp", "xcp mode", "xset gqdead", "express" },
     },
 
     {
@@ -882,6 +925,31 @@ local TOPICS = {
     },
 
     {
+        key      = "xkey",
+        aliases  = { "xset doorkeys" },
+        category = "Navigation",
+        syntax   = {
+            "xkey [direction]      (which key opens a locked door in this room)",
+            "xset doorkeys [on|off]  (look the key up when the game says you have none; on by default)",
+        },
+        summary  = "Says which key opens a locked door, and where to find it.",
+        sections = {
+            {
+                text = "When a door answers 'You do not have a key for ...', S&D looks the door up in the Gaardian Map Archives (maps.gaardian.com), where mappers record the locked doors of most areas, and tells you the key's name and what is known about where to find it.  The first lookup in an area fetches that area's page once and keeps its locked doors in S&D's own database, so the next time costs nothing; the list of maps is fetched once too.  Nothing else is sent, and nothing is fetched unless a locked door is met or you type 'xkey'.",
+            },
+            {
+                heading = "Finding the door",
+                text    = "The map is found by the area's name and the room by its name.  When more than one locked door is in the room, the direction you last tried (a move, or open, unlock or pick toward it) narrows them, then the door's name from the message, then the names of the rooms the mapper has beside you.  Each clue is used only when it leaves something; if several doors still fit, all are listed.  'xkey' does the same by hand, and 'xkey north' names the direction.",
+            },
+            {
+                heading = "What it says",
+                text    = "The key's name, the mapper's note in their own words (who carries it, whether the mob can be scanned or hunted, and so on) and, when they gave one, the room it is found in.  Some doors have no key named: it says so.  A door the mappers did not record gets a plain message.  The credit belongs to the Gaardian Map Archives and the mappers of each map.",
+            },
+        },
+        see_also = { "xmap", "snd settings", "xset maze" },
+    },
+
+    {
         key      = "xset killcheck",
         category = "Campaign & Quest",
         syntax   = { "xset killcheck [on|off]" },
@@ -904,20 +972,36 @@ local TOPICS = {
                 text = "Off by default.  When on, xcp on a global quest goes to the nearest room (by map distance) where the mob has been seen or killed, then runs your 'xcp mode' action.  If the gquest names a room, only recorded rooms of that name count.  'nx' tries the others.  Express mobs behave as before, and so does a mob with no recorded room.  Campaigns are not affected.",
             },
         },
-        see_also = { "xcp", "xset gqnearest", "xset gqdead", "xset area" },
+        see_also = { "xcp", "xcp dead", "xset gqnearest", "xset gqdead", "xset area" },
+    },
+
+    {
+        key      = "xset favorites",
+        category = "Campaign & Quest",
+        syntax   = {
+            "xset favorites [on|off]",
+            "xset area edit <key> favorite <on|off>",
+        },
+        summary  = "List the targets in your favorite areas first, whatever the route says.",
+        sections = {
+            {
+                text = "Mark the areas you like to work with 'xset area edit <key> favorite on' (off to unmark).  While 'xset favorites on', every target in a favorite area is listed ahead of all the others in your campaign or global quest, and 'xcp' therefore goes to those first.  The route is still worked out as usual: the favorites keep the order the route gave them among themselves, the rest follow in theirs, and the hop counts shown follow the order you see.  Off by default.  Without 'on' the marks are only remembered.  Which areas are favorites is kept for all your characters; the on/off switch is per character, and is also in the settings window under Pathing.",
+            },
+        },
+        see_also = { "pathing", "xset area", "xcp" },
     },
 
     {
         key      = "xset gqdead",
         category = "Campaign & Quest",
         syntax   = { "xset gqdead [on|off]" },
-        summary  = "On a gquest, let xcp go after dead mobs and wait for them to repop.",
+        summary  = "On a gquest, let xcp go after dead mobs and wait for them to repop (same as xcp dead all).",
         sections = {
             {
                 text = "Off by default.  When on, bare xcp no longer skips dead mobs (it never returns for one you have finished off).  A dead, non-express mob is approached like 'xset gqnearest': the closest recorded room, or its area if none is recorded, then 'where'.  If 'where' does not find a gquest mob, it is flagged 'repop'.  Stay in its area and 'where' is asked once more when the game says the area repopped.  With this on or off, a mob a gq check shows as dead is also tagged 'repop'.  Leave the area and the next tick lists a repop mob alive again, unless its area is set with 'xset area edit <key> longrepop on'.  While you are in the area it waits for the area to repop.",
             },
         },
-        see_also = { "xcp", "xset gqnearest", "xset gqdead", "xset area" },
+        see_also = { "xcp", "xcp dead", "xset gqnearest", "xset gqdead", "xset area" },
     },
 
     {
@@ -1045,7 +1129,7 @@ local TOPICS = {
                 text    = "The minimum number of kills in a single room before a mob is flagged as 'express'.  Increasing this makes the feature more conservative; lowering it makes it more aggressive.",
             },
         },
-        see_also = { "xcp", "xset mark" },
+        see_also = { "xcp", "xset mark", "xset mob" },
     },
 
     -- ── AREA MANAGEMENT ──────────────────────────────────────────────────────
@@ -1264,6 +1348,7 @@ local TOPICS = {
             "xset area edit <key> noquest <on|off>    (mark area as no-quest)",
             "xset area edit <key> vidblain <on|off>   (mark area as vidblain-style)",
             "xset area edit <key> longrepop <on|off>  (gquest mobs take longer than a tick to repop)",
+            "xset area edit <key> favorite <on|off>   (list its targets first while 'xset favorites on')",
             "xset area edit <key> name <text>         (rename the area)",
         },
         summary  = "View and edit area records you have added or customized.",
@@ -1288,7 +1373,7 @@ local TOPICS = {
                 text    = "Edits one field of a custom area record.  'start' sets the preferred start room by room ID.  'min' sets the lowest level of the range used for area matching.  'include' adds a level or range (e.g. 'include 200-201') at which the area's rooms are also searched, without widening the levels in between; it works on any area, base areas too.  Prosper's Island already includes 200-201.  'difficulty' sets a 1–5 rating used to prioritize this area during CP route planning — lower numbers are visited first.  'noquest on' marks the area as ineligible for campaign/GQ targets.  'vidblain on' marks it as a Vidblain-style area.",
             },
         },
-        see_also = { "xset mark", "xset index", "xset maze" },
+        see_also = { "xset mark", "xset index", "xset maze", "xset favorites" },
         new_in   = "v6",
     },
 
@@ -1302,6 +1387,7 @@ local TOPICS = {
             "mob noscan",     "xset mob noscan",
             "mob unique",     "xset mob unique",
             "mob express",    "xset mob express",
+            "mob levelroom",  "xset mob levelroom",
             "mob unexpress",  "xset mob unexpress",
             "mob tags",       "xset mob tags",
             "mob clearflags", "xset mob clearflags",
@@ -1320,6 +1406,8 @@ local TOPICS = {
             "xset mob express <mob> here              (same as above — explicit current room)",
             "xset mob express <mob> <roomid>          (toggle express for named mob in specific room)",
             "xset mob unexpress <mob>          (force express off and clear its room, without touching other flags)",
+            "xset mob levelroom <mob> <min>-<max> [here|roomid]   (a room for this mob at those campaign levels)",
+            "xset mob levelroom <mob> clear    |    xset mob levelroom list",
             "xset mob difficulty                      (show current target's rating)",
             "xset mob difficulty <0-5>                (rate current target; 0 clears)",
             "xset mob difficulty <0-5> <mob>          (rate a named mob in current zone)",
@@ -1364,6 +1452,10 @@ local TOPICS = {
             {
                 heading = "tags [zone]",
                 text    = "Lists every mob in the current area (or a named zone) that has at least one active flag: nowhere, nohunt, noscan, express, or a priority room assignment.",
+            },
+            {
+                heading = "levelroom <mob> <min>-<max> [here|roomid]",
+                text    = "For two different mobs that share a name in one area -- a level 18 roc in one part of Autumn and a superhero roc in another.  The level that tells them apart is the one your campaign or global quest was taken at (the 'level' of 'cp info').  'xset mob levelroom roc 1-100' while standing in the roc's room sends every campaign taken at levels 1 to 100 there; 'xset mob levelroom roc 201+' from the other room covers superheroes.  Give a room ID instead of standing there, if you like.  A matching level room is used as an express room would be: xcp goes straight to it, and it shows in the list as express.  When ranges overlap, the narrowest one wins; at a level no range covers, the usual room for the mob is used.  'xset mob levelroom <mob> clear' removes them for that mob in this area, and 'xset mob levelroom list' shows them.  Per mob per area, so stand in the area to set or list them.",
             },
             {
                 heading = "levelok <mob>",
@@ -1453,11 +1545,10 @@ local TOPICS = {
     {
         key      = "snd update",
         category = "System",
-        aliases  = { "snd force update", "snd dev update" },
+        aliases  = { "snd force update" },
         syntax   = {
             "snd update              (update to the latest release)",
             "snd force update        (re-download every module regardless)",
-            "snd dev update [branch] (pull work in progress; main unless you name one)",
         },
         summary  = "Update Search & Destroy to the latest version.",
         sections = {
@@ -1467,10 +1558,6 @@ local TOPICS = {
             },
             {
                 text = "Looks up the latest published GitHub release. If its version is greater than yours, everything is downloaded from that release: the modules that actually changed first, then the plugin file. If it is not greater, nothing happens. Work the author has pushed but not released never reaches you.\n\nWhen only modules changed, type 'snd reload' afterwards to apply them. When the plugin file is replaced it reloads on its own. Your database and settings are never touched by an update.",
-            },
-            {
-                heading = "snd dev update",
-                text    = "Pulls modules and the plugin file from a branch rather than a release, for testing work in progress: main by default, or the branch you name ('snd dev update my-branch'). Always a full re-download, since a branch's version does not change between pushes, and it says clearly that you are on a development build. Run a normal 'snd update' to get back onto releases -- it only moves you when a release newer than your version exists, so 'snd force update' re-downloads the latest release over a development build.",
             },
             {
                 heading = "snd force update",
@@ -1738,7 +1825,7 @@ local TOPICS = {
                 text    = "Controls whether express mobs are grouped together and where in the route they appear:\n\n'off' (default) — express and non-express areas are interleaved; the entire list is ordered by area difficulty then hop count.\n\n'first' — area groups containing at least one express mob are placed before all non-express area groups.  Within each half, groups are sorted by difficulty then hop count.\n\n'last' — express area groups are placed after non-express groups.\n\nWhen an area contains both express and non-express mobs, the group is treated as an express group (for 'first'/'last' purposes) and the express mobs within the group are listed first.",
             },
         },
-        see_also = { "level buffer", "xcp", "express" },
+        see_also = { "level buffer", "xcp", "express", "xset favorites" },
     },
 
     {

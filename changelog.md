@@ -1,3 +1,76 @@
+# v6.2.2.19
+
+## Added
+
+- **Which key opens this door?** When a door answers "You do not have a key
+  for ...", S&D now looks it up in the Gaardian Map Archives
+  (maps.gaardian.com), where mappers have recorded the locked doors of most
+  areas, and tells you the key's name, what the mapper wrote about who has it
+  (including whether the mob is noscan, nowhere or nohunt) and the room it is
+  found in when they gave one. For example, the tower door in Fury City names
+  the tower key and Philip the rat.
+- It works out which door you mean from the area, the room, the direction you
+  last tried, the door's name and the rooms the mapper has beside you, and it
+  lists every door that still fits when it cannot tell.
+- Nothing is bundled: an area's page is fetched once, the first time you meet a
+  locked door there, and its doors are kept in S&D's own database. The list of
+  maps is fetched once too. `xkey [direction]` asks by hand, and
+  `xset doorkeys [on|off]` (also in the settings window) turns it off.
+- The answer credits the Gaardian Map Archives and the mappers of each map.
+- **`xmap keys [here]`** lists every locked door of the area you are in: the
+  room, the direction, the door, its key and what the mapper wrote about who has
+  it. **`xmap cexits [here]`** lists the custom exits (the ones that are not a
+  compass direction, up or down, such as 'enter grate' or 'say glass') and where
+  each leads. With `here` they show only the room you are standing in. Both say
+  so when the archives have no map for the area or nothing to list.
+
+- **Favorite areas.** `xset area edit <key> favorite on` marks an area, and
+  with `xset favorites on` (also in the settings window, off by default) every
+  target in a favorite area is listed first in your campaign or global quest,
+  whatever route the pathing worked out. Favorites keep the route's order among
+  themselves and the rest follow, with the hop counts matching the order shown;
+  `xcp` therefore goes to them first. `xset area edit <key> favorite off`
+  unmarks one.
+- **Two mobs of one name in one area, told apart by level.** A mob can share a
+  name with another in the same area (a level 18 roc in one part of Autumn, a
+  superhero roc in another). `xset mob levelroom <mob> <min>-<max> [here|roomid]`
+  sets the room for campaigns taken at those levels, for example `roc 1-100`
+  where you stand, and `roc 201+` from the other room. A matching room is used
+  like an express room: `xcp` goes straight to it. The narrowest range wins,
+  other levels use the usual room, `xset mob levelroom <mob> clear` removes
+  them and `xset mob levelroom list` shows them.
+
+## Changed
+
+- **Dead is not killed: `xcp dead off|express|all`.** A target is *dead* when
+  the list shows it dead but the campaign or global quest still wants it, and
+  *killed* when you finished it off yourself. A killed target is never gone
+  after again. `xcp dead` says what `xcp` does about dead ones: `off` (the
+  default) skips them and refuses `xcp <n>` on one, saying it is dead but still
+  a target; `express` goes after dead targets marked express; `all` goes after
+  every dead target still wanted. A dead *area* campaign target is always gone
+  after as if it were alive. It also works on campaigns, not only global quests, and it
+  is in the settings window under Behavior. `xset gqdead on|off` still works and
+  means `xcp dead all|off`. `xcp 1` on a row you just killed still means "the
+  next one"; `xcp <n>` on another killed row says it is already killed. This
+  also fixes `xcp 1` refusing a dead first target with "all dead or location
+  unknown".
+
+## Fixed
+
+- **'xcp' on an area campaign target nobody has met before no longer says "No
+  path could be identified".** When S&D has never seen or killed the mob in
+  that area there is no room to send you to, which is ordinary: it still runs
+  you to the area's start, but it now says that no room is recorded yet, not
+  that a path failed. With `xcp mode off` it also says nothing will look for
+  the mob on arrival, and that `xcp mode qw` or `xcp mode ht` will.
+
+## Removed
+
+- **`snd dev update` is gone.** It pulled unfinished work from a branch, and
+  it was not being used. `snd update` and `snd force update` follow releases,
+  as before.
+
 # v6.2.2.18
 
 ## Fixed

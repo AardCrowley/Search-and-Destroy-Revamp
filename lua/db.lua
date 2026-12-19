@@ -258,6 +258,23 @@ end
 -- sends 'mobdeaths here hs' and parses the output.
 -- levels is a JSON-encoded array of integers, e.g. '[10,12,15]'.
 -- Used by consider output to guess mob level from CON_DETAILS difficulty ranges.
+-- A room for a mob at a range of campaign levels. The same name can be two
+-- different mobs in one area (a level 18 roc, and a superhero one elsewhere);
+-- the level the campaign was taken at says which. No foreign key: nothing here
+-- should stand in the way of removing an area.
+local function create_mob_level_rooms_table(db)
+    dbcheck(db, db:exec([[
+        CREATE TABLE IF NOT EXISTS mob_level_rooms (
+            mob       TEXT    NOT NULL COLLATE NOCASE,
+            zone      TEXT    NOT NULL,
+            min_level INTEGER NOT NULL,
+            max_level INTEGER NOT NULL,
+            roomid    INTEGER NOT NULL,
+            PRIMARY KEY (mob, zone, min_level, max_level)
+        )
+    ]]), "create mob_level_rooms")
+end
+
 local function create_mob_duplicates_table(db)
     dbcheck(db, db:exec([[
         CREATE TABLE IF NOT EXISTS mob_duplicates (
@@ -440,6 +457,7 @@ local function migration_step2_create_tables(db)
         ), "add mob_tags.difficulty column")
     end
     create_maze_rooms_table(db)
+    create_mob_level_rooms_table(db)
     create_mob_duplicates_table(db)
     create_room_links_table(db)
     create_marks_table(db)

@@ -1,5 +1,5 @@
 {
-  "version": "6.2.2.18",
+  "version": "6.2.2.19",
   "files": [
     {
       "file": "constants.lua",
@@ -13,8 +13,8 @@
     },
     {
       "file": "db.lua",
-      "hash": "248155e8",
-      "size": 41449
+      "hash": "d6da1f0c",
+      "size": 42220
     },
     {
       "file": "settings.lua",
@@ -32,14 +32,19 @@
       "size": 53324
     },
     {
+      "file": "doorkeys.lua",
+      "hash": "fd199710",
+      "size": 24537
+    },
+    {
       "file": "maze.lua",
       "hash": "755bcf9a",
       "size": 92098
     },
     {
       "file": "mobs.lua",
-      "hash": "97d50c00",
-      "size": 25114
+      "hash": "3276682a",
+      "size": 30701
     },
     {
       "file": "keywords.lua",
@@ -48,23 +53,23 @@
     },
     {
       "file": "targets.lua",
-      "hash": "6777e848",
-      "size": 144086
+      "hash": "397c69ea",
+      "size": 149948
     },
     {
       "file": "pathing.lua",
-      "hash": "a643e342",
-      "size": 73397
+      "hash": "96364dda",
+      "size": 74007
     },
     {
       "file": "express.lua",
-      "hash": "13bbd9ea",
-      "size": 3947
+      "hash": "11d2a618",
+      "size": 4121
     },
     {
       "file": "navigation.lua",
-      "hash": "48b0a760",
-      "size": 93781
+      "hash": "e6bc06c8",
+      "size": 97593
     },
     {
       "file": "hunting.lua",
@@ -88,8 +93,8 @@
     },
     {
       "file": "settings_popup.lua",
-      "hash": "36b93a36",
-      "size": 38113
+      "hash": "3c095b0e",
+      "size": 38509
     },
     {
       "file": "history_popup.lua",
@@ -108,8 +113,8 @@
     },
     {
       "file": "help.lua",
-      "hash": "9264398a",
-      "size": 138733
+      "hash": "fd9044d6",
+      "size": 146147
     },
     {
       "file": "changelog.lua",

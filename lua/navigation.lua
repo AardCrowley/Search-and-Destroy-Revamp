@@ -330,6 +330,20 @@ local function fall_back_to_area(arid, rmid)
     if not ok then error(err, 0) end
 end
 
+-- An area target the database has never seen or killed anywhere: there is no
+-- room to send you to, which is ordinary, not a failed path. Said plainly, with
+-- what happens next, and with a pointer when 'xcp mode' is off since then
+-- nothing will look for the mob once you are there.
+local function no_room_for_area_target(t)
+    InfoNote("SnD: No room is recorded yet for '", tostring(t.mob), "' in ",
+             tostring(t.arid), " -- it has not been seen or killed there before.")
+    if snd_get_setting("xcp_action_mode", "qw") == "off" then
+        InfoNote("SnD: 'xcp mode' is off, so nothing will look for it on arrival. ",
+                 "'xcp mode qw' (where) or 'xcp mode ht' (hunt) will.")
+    end
+    fall_back_to_area(t.arid)
+end
+
 local function no_path_to_mob(t)
     InfoNote("SnD: No path could be identified for '", tostring(t.mob), "'.")
     fall_back_to_area(t.arid)
@@ -721,14 +735,36 @@ end
 local _repop = nil        -- the target a repop wait may be started for
 local _room_list_for = nil  -- the mob whose found rooms 'nx' is walking
 
-local function gq_dead_on()
-    return snd_get_setting("gq_dead", "off") == "on"
+-- 'dead' and 'killed' are different things. A DEAD mob is still a target: the
+-- list shows it dead (someone else got it, or it has not repopped) but the
+-- campaign still wants it. A KILLED one is a target you finished off yourself
+-- (player_killed), and is never gone after again.
+--
+-- 'xcp dead off|express|all' says which dead targets xcp goes after: none (the
+-- default), only those marked express, or all of them. A dead AREA campaign
+-- target is always gone after as if it were alive. The setting replaces 'xset gqdead',
+-- which stays as a way to say 'all' or 'off'.
+function xcp_dead_mode()
+    local m = snd_get_setting("xcp_dead", "")
+    if m == "off" or m == "express" or m == "all" then return m end
+    return snd_get_setting("gq_dead", "off") == "on" and "all" or "off"
 end
 
--- A dead gq mob that xcp should go after anyway. Never one you finished off.
+local function gq_dead_on()
+    return xcp_dead_mode() ~= "off"
+end
+
+-- A dead target that xcp should go after. Never one you killed yourself.
+function xcp_hunts_dead(e)
+    if e.is_dead ~= "yes" or e.player_killed then return false end
+    if e.link_type == "area" and current_activity == "cp" then return true end
+    local m = xcp_dead_mode()
+    if m == "all" then return true end
+    return m == "express" and is_express_target(e)
+end
+
 local function gq_hunts_dead(e)
-    return current_activity == "gq" and e.is_dead == "yes"
-        and not e.player_killed and gq_dead_on()
+    return current_activity == "gq" and xcp_hunts_dead(e)
 end
 
 -- Rooms in the target's area where its mob has been seen or killed, nearest
@@ -975,9 +1011,33 @@ function xset_gq_nearest(name, line, wildcards)
         or  "SnD: gqnearest OFF -- xcp picks rooms as usual.")
 end
 
+-- 'xcp dead [off|express|all]'.
+function xcp_dead_command(name, line, wildcards)
+    local mode = Trim(tostring(wildcards and wildcards.mode or "")):lower()
+    if mode == "" then
+        InfoNote("SnD: xcp dead is ", xcp_dead_mode():upper(), ".")
+        return
+    end
+    if mode == "on" then mode = "all" end
+    if mode ~= "off" and mode ~= "express" and mode ~= "all" then
+        UsageNote("SnD: 'xcp dead' takes off, express or all.")
+        return
+    end
+    snd_set_setting("xcp_dead", mode, false)
+    snd_set_setting("gq_dead", mode == "off" and "off" or "on", false)
+    if mode == "off" then _repop = nil end
+    if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
+    InfoNote(({
+        off     = "SnD: xcp dead OFF -- xcp skips dead targets (a dead area campaign target is still gone after as if alive).",
+        express = "SnD: xcp dead EXPRESS -- xcp goes after dead targets marked express, and skips the rest.",
+        all     = "SnD: xcp dead ALL -- xcp goes after every dead target that is still wanted.",
+    })[mode])
+end
+
 function xset_gq_dead(name, line, wildcards)
     local state = toggle_setting("gq_dead", wildcards, "xset gqdead")
     if not state then return end
+    snd_set_setting("xcp_dead", state == "on" and "all" or "off", false)
     if state == "off" then _repop = nil end
     InfoNote(state == "on"
         and "SnD: gqdead ON -- xcp goes after dead gquest mobs too. One 'where'; if missed, again when the area repops."
@@ -1156,9 +1216,15 @@ function xcp_goto_target(index)
             -- walks straight to one room instead of the area entrance, which
             -- looks like ordinary routing gone wrong unless you are told --
             -- and it is the first thing to know when reporting one.
-            InfoNote("SnD: Express target — going straight to room ",
-                     tostring(t.roomid), ", where you have killed it before. ",
-                     "'nx' cycles the other rooms of that name.")
+            if t.level_pinned then
+                InfoNote("SnD: Going straight to room ", tostring(t.roomid),
+                         ", the room you set for this level ('xset mob levelroom'). ",
+                         "'nx' cycles the other rooms of that name.")
+            else
+                InfoNote("SnD: Express target — going straight to room ",
+                         tostring(t.roomid), ", where you have killed it before. ",
+                         "'nx' cycles the other rooms of that name.")
+            end
             goto_room_id(tostring(t.roomid), t.arid)
 
             -- Also find and display all similarly-named rooms so the player
@@ -1225,7 +1291,7 @@ function xcp_goto_target(index)
             return
         end
         if arrival then execute_in_area(t.arid, arrival) end
-        no_path_to_mob(t)
+        no_room_for_area_target(t)
 
     else
         -- Room CP: find all matching rooms, display list, and navigate to the
@@ -1314,7 +1380,7 @@ function xcp_noarg()
     end
 
     for i, mob in ipairs(main_target_list) do
-        if (mob.is_dead == "no" or gq_hunts_dead(mob))
+        if (mob.is_dead == "no" or xcp_hunts_dead(mob))
         and (mob.link_type == "area" or mob.link_type == "room") then
             xcp_goto_target(i)
             if type(xg_draw_window) == "function" then xg_draw_window() end
@@ -1356,11 +1422,22 @@ function xcp_arg(name, line, wildcards)
         InfoNote("\nSnD: 'xcp' aborted — target list is empty.\n")
     elseif not index or index < 0 or index > #main_target_list then
         InfoNote("\nSnD: 'xcp' aborted — index " .. tostring(index) .. " out of range.\n")
-    elseif index == 1 and main_target_list[1].is_dead == "yes"
-    and not gq_hunts_dead(main_target_list[1]) then
-        -- Right after a kill the first row can be the mob just killed: 1 means
-        -- "the next one", so go to the first one still alive.
-        xcp_noarg()
+    elseif main_target_list[index].player_killed then
+        -- You killed this one. Row 1 is usually the mob just killed, and 1 means
+        -- "the next one", so go to the first target still wanted.
+        if index == 1 then
+            xcp_noarg()
+        else
+            InfoNote("\nSnD: '" .. tostring(main_target_list[index].mob) ..
+                     "' is already killed.\n")
+        end
+    elseif main_target_list[index].is_dead == "yes"
+    and not xcp_hunts_dead(main_target_list[index]) then
+        -- Dead is not killed: it is still a target, but xcp stays away from it
+        -- unless 'xcp dead' says otherwise.
+        InfoNote("\nSnD: '" .. tostring(main_target_list[index].mob) ..
+                 "' is dead but still a target. 'xcp dead express' or 'xcp dead all' " ..
+                 "lets xcp go after dead targets.\n")
     elseif main_target_list[index].link_type == "unknown" then
         -- 'go' and 'nx' must not carry on with the last mob's rooms.
         local t = main_target_list[index]
@@ -1440,7 +1517,7 @@ function xcp_retry(activity)
     for i, e in ipairs(main_target_list) do
         if was and e.mob == was.mob and e.arid == was.arid
         and e.roomName == was.roomName
-        and (e.is_dead ~= "yes" or gq_hunts_dead(e)) then
+        and (e.is_dead ~= "yes" or xcp_hunts_dead(e)) then
             xcp_goto_target(i)
             return
         end

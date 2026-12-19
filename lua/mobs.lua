@@ -424,6 +424,135 @@ function mob_get_priority_room(mob, zone)
     return result
 end
 
+-- ─── ROOMS BY LEVEL ──────────────────────────────────────────────────────────
+
+-- 'xset mob levelroom <mob> <min>-<max> [here|roomid]': where this mob is when
+-- the campaign was taken at a level in that range. For a name that is two
+-- different mobs in one area. Rows are one per (mob, zone, range).
+function mob_level_room_set(mob, zone, min_level, max_level, roomid)
+    local db = db_open()
+    local ok = dbguard(db, db:exec(string.format(
+        "INSERT OR REPLACE INTO mob_level_rooms (mob, zone, min_level, max_level, roomid) " ..
+        "VALUES (%s, %s, %d, %d, %d)",
+        fixsql(mob), fixsql(zone), min_level, max_level, roomid)), "mob_level_room_set")
+    db_close(db)
+    return ok ~= false
+end
+
+-- Removes every level room of a mob in a zone; returns how many there were.
+function mob_level_room_clear(mob, zone)
+    local db = db_open()
+    local n = 0
+    for row in db:nrows("SELECT COUNT(*) AS n FROM mob_level_rooms WHERE mob=" ..
+                        fixsql(mob) .. " AND zone=" .. fixsql(zone)) do n = row.n end
+    dbguard(db, db:exec("DELETE FROM mob_level_rooms WHERE mob=" .. fixsql(mob) ..
+                        " AND zone=" .. fixsql(zone)), "mob_level_room_clear")
+    db_close(db)
+    return n
+end
+
+-- { {mob, min_level, max_level, roomid}, ... } for a zone.
+function mob_level_rooms_list(zone)
+    local out = {}
+    local db = db_open()
+    pcall(function()
+        for row in db:nrows("SELECT mob, min_level, max_level, roomid FROM mob_level_rooms " ..
+                            "WHERE zone=" .. fixsql(zone) .. " ORDER BY mob, min_level") do
+            out[#out + 1] = { mob = row.mob, min_level = row.min_level,
+                              max_level = row.max_level, roomid = row.roomid }
+        end
+    end)
+    db_close(db)
+    return out
+end
+
+-- "18-60" or "201+": { min, max }, or nil when it is not a range.
+function mob_level_range(tok)
+    tok = tostring(tok or "")
+    local a, b = tok:match("^(%d+)%-(%d+)$")
+    if a then
+        a, b = tonumber(a), tonumber(b)
+        if a > b then a, b = b, a end
+        return a, b
+    end
+    a = tok:match("^(%d+)%+$")
+    if a then return tonumber(a), 9999 end
+    return nil
+end
+
+-- 'xset mob levelroom [list | <mob> clear | <mob> <min>-<max> [here|roomid]]'
+function xset_mob_levelroom(name, line, wildcards)
+    local args = Trim(tostring(wildcards and wildcards.args or ""))
+    local zone = current_room and current_room.arid or ""
+    local function usage()
+        InfoNote("Usage: xset mob levelroom <mob> <min>-<max> [here|roomid]   (e.g. roc 1-100, roc 201+)")
+        InfoNote("       xset mob levelroom <mob> clear      xset mob levelroom list")
+    end
+    if zone == "" then
+        InfoNote("SnD: Not in a known area (no GMCP zone data).")
+        return
+    end
+    if args == "" or args:lower() == "list" then
+        local rows = mob_level_rooms_list(zone)
+        if #rows == 0 then
+            InfoNote("SnD: no level rooms set for ", zone, ".")
+            usage()
+            return
+        end
+        InfoNote("SnD: level rooms in ", zone, ":")
+        for _, r in ipairs(rows) do
+            InfoNote(string.format("  %-30s levels %d-%s  ->  room %d", r.mob, r.min_level,
+                r.max_level >= 9999 and "up" or tostring(r.max_level), r.roomid))
+        end
+        return
+    end
+
+    local toks = {}
+    for t in args:gmatch("%S+") do toks[#toks + 1] = t end
+    local mob, clear = nil, false
+    if #toks >= 2 and toks[#toks]:lower() == "clear" then
+        mob, clear = table.concat(toks, " ", 1, #toks - 1), true
+    end
+    if clear then
+        local n = mob_level_room_clear(mob, zone)
+        InfoNote(n > 0 and string.format("SnD: cleared %d level room%s for '%s' (%s).", n, n == 1 and "" or "s", mob, zone)
+                       or string.format("SnD: '%s' has no level rooms in %s.", mob, zone))
+        if n > 0 then
+            if type(snd_route_dirty) == "function" then snd_route_dirty() end
+            if type(build_main_target_list) == "function" and (current_activity == "cp" or current_activity == "gq") then
+                build_main_target_list(current_activity, area_room_type)
+            end
+        end
+        return
+    end
+
+    local minl, maxl, roomtok
+    local last, prev = toks[#toks], toks[#toks - 1]
+    if mob_level_range(last) then
+        minl, maxl = mob_level_range(last)
+        mob = table.concat(toks, " ", 1, #toks - 1)
+    elseif prev and mob_level_range(prev) and (last:lower() == "here" or tonumber(last)) then
+        minl, maxl = mob_level_range(prev)
+        roomtok = last
+        mob = table.concat(toks, " ", 1, #toks - 2)
+    end
+    if not minl or not mob or mob == "" then usage() return end
+
+    local roomid = tonumber(current_room.rmid)
+    if roomtok and roomtok:lower() ~= "here" then roomid = tonumber(roomtok) end
+    if not roomid or roomid <= 0 then
+        InfoNote("SnD: Not in a known room. Stand where you find it, or give a room ID.")
+        return
+    end
+    if not mob_level_room_set(mob, zone, minl, maxl, roomid) then return end
+    InfoNote(string.format("SnD: '%s' (%s): campaign levels %d-%s go to room %d.", mob, zone, minl,
+        maxl >= 9999 and "up" or tostring(maxl), roomid))
+    if type(snd_route_dirty) == "function" then snd_route_dirty() end
+    if type(build_main_target_list) == "function" and (current_activity == "cp" or current_activity == "gq") then
+        build_main_target_list(current_activity, area_room_type)
+    end
+end
+
 -- ─── MOB DIFFICULTY ───────────────────────────────────────────────────────────
 
 -- Per-mob difficulty on the same 1-5 scale as areas.difficulty.

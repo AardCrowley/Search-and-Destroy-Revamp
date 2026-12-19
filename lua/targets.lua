@@ -445,6 +445,47 @@ end
 -- nobody used them apart from express, and they could desync from it).
 -- Overriding the roomid here rather than at navigation time means the
 -- window, the hop counts and 'xcp' all agree about where the target is.
+-- The level a pin by level is matched against: the one the campaign (or
+-- gquest) was taken at, else the character's own.
+local function level_pin_level()
+    local lvl
+    if current_activity == "gq" then lvl = tonumber(gq_info_efflvl)
+    else lvl = tonumber(cp_info_level) end
+    if lvl and lvl > 0 then return lvl end
+    return tonumber(gmcp("char.status.level")) or 0
+end
+
+local function attach_level_rooms(list, arids)
+    local lvl = level_pin_level()
+    if lvl <= 0 then return end
+    local best = {}     -- arid -> { [mob_lc] = { room, span } }
+    pcall(function()
+        local db = db_open()
+        for row in db:nrows(
+            "SELECT zone, mob, min_level, max_level, roomid FROM mob_level_rooms " ..
+            "WHERE min_level <= " .. lvl .. " AND max_level >= " .. lvl ..
+            " AND zone IN (" .. table.concat(arids, ",") .. ")"
+        ) do
+            local z, m = tostring(row.zone), tostring(row.mob):lower()
+            local span = (tonumber(row.max_level) or 0) - (tonumber(row.min_level) or 0)
+            best[z] = best[z] or {}
+            -- the narrowest range that fits is the most specific
+            if not best[z][m] or span < best[z][m].span then
+                best[z][m] = { room = tonumber(row.roomid), span = span }
+            end
+        end
+        db_close(db)
+    end)
+    for _, entry in ipairs(list) do
+        local hit = entry.arid and entry.mob and best[entry.arid]
+                    and best[entry.arid][tostring(entry.mob):lower()]
+        if hit and hit.room then
+            entry.roomid, entry.pinned_room, entry.level_pinned = hit.room, true, true
+            if entry.link_type == "area" then entry.link_type = "room" end
+        end
+    end
+end
+
 local function attach_priority_rooms(list)
     if not list or #list == 0 then return end
 
@@ -479,6 +520,7 @@ local function attach_priority_rooms(list)
     end)
 
     for _, entry in ipairs(list) do
+        entry.level_pinned = nil
         if entry.arid and entry.mob then
             local by_zone = pinned[entry.arid]
             local rid     = by_zone and by_zone[tostring(entry.mob):lower()]
@@ -491,6 +533,8 @@ local function attach_priority_rooms(list)
             end
         end
     end
+    -- A room set for the level the campaign was taken at wins over a plain pin.
+    attach_level_rooms(list, arids)
 end
 
 -- Entry point: build and store main_target_list, then refresh the window.
@@ -606,6 +650,91 @@ local function carry_forward_kills(old_list, new_list)
             end
         end
     end
+end
+
+-- ─── FAVORITE AREAS ──────────────────────────────────────────────────────────
+-- 'xset area edit <key> favorite on' marks an area. With 'xset favorites on',
+-- targets in favorite areas are always listed first, whatever route the
+-- pathing worked out. Which areas are favorites is about the area, not the
+-- character; whether they come first is the character's own switch.
+
+local FAVORITE_SETTING = "favorite_areas"
+
+local function favorite_set()
+    local set = {}
+    for key in tostring(snd_get_setting(FAVORITE_SETTING, "") or ""):gmatch("[^,]+") do
+        set[key] = true
+    end
+    return set
+end
+
+-- True only while favorites are switched on AND the area is one.
+function area_is_favorite(arid)
+    if snd_get_setting("favorites_first", "off") ~= "on" then return false end
+    return arid ~= nil and favorite_set()[tostring(arid):lower()] == true
+end
+
+-- Puts the rows of favorite areas first, each group keeping its order, and
+-- renumbers. Returns true when anything moved.
+function favorites_to_front(list)
+    if type(list) ~= "table" or #list < 2 then return false end
+    if snd_get_setting("favorites_first", "off") ~= "on" then return false end
+    local favs, rest = {}, {}
+    for _, e in ipairs(list) do
+        if area_is_favorite(e.arid) then favs[#favs + 1] = e else rest[#rest + 1] = e end
+    end
+    if #favs == 0 or #rest == 0 then return false end
+    local moved = false
+    for i, e in ipairs(favs) do if list[i] ~= e then moved = true break end end
+    if not moved then return false end
+    for i, e in ipairs(favs) do list[i] = e end
+    for i, e in ipairs(rest) do list[#favs + i] = e end
+    for i, e in ipairs(list) do e.index = i end
+    return true
+end
+
+local function favorites_changed()
+    if type(snd_route_dirty) == "function" then snd_route_dirty() end
+    if type(build_main_target_list) == "function"
+    and (current_activity == "cp" or current_activity == "gq") then
+        build_main_target_list(current_activity, area_room_type)
+    end
+end
+
+function xset_area_edit_favorite(name, line, wildcards)
+    local key = tostring(wildcards.key or ""):lower()
+    local on  = ({ on = true, ["1"] = true })[tostring(wildcards.val or ""):lower()] == true
+    local set = favorite_set()
+    set[key] = on or nil
+    local keys = {}
+    for k in pairs(set) do keys[#keys + 1] = k end
+    table.sort(keys)
+    snd_set_install_setting(FAVORITE_SETTING, table.concat(keys, ","))
+    InfoNote("SnD: area '", key, "' favorite ", on and "ON" or "OFF",
+             snd_get_setting("favorites_first", "off") == "on" and "."
+             or " -- favorites come first only while 'xset favorites on'.")
+    InfoNote("SnD: favorite areas: ", #keys > 0 and table.concat(keys, ", ") or "none")
+    favorites_changed()
+end
+
+-- 'xset favorites [on|off]'
+function xset_favorites(name, line, wildcards)
+    local state = tostring(wildcards and wildcards.state or ""):lower():match("^%s*(.-)%s*$")
+    if state == "" then
+        state = snd_get_setting("favorites_first", "off") == "on" and "off" or "on"
+    end
+    if state ~= "on" and state ~= "off" then
+        InfoNote("Syntax: xset favorites [on|off]")
+        return
+    end
+    snd_set_setting("favorites_first", state, false)
+    if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
+    local keys = {}
+    for k in pairs(favorite_set()) do keys[#keys + 1] = k end
+    table.sort(keys)
+    InfoNote("SnD: favorite areas first: ", state:upper(), ". Favorites: ",
+             #keys > 0 and table.concat(keys, ", ") or "none (mark one with 'xset area edit <key> favorite on')")
+    favorites_changed()
 end
 
 -- ─── GQUEST REPOPS ───────────────────────────────────────────────────────────
@@ -754,7 +883,9 @@ local _routed_with = nil   -- the routing settings the shown order came from
 
 local function route_settings()
     return tostring(snd_get_setting("pathing_enabled", "on")) .. "/" ..
-           tostring(snd_get_setting("pathing_express_group", "off"))
+           tostring(snd_get_setting("pathing_express_group", "off")) .. "/" ..
+           tostring(snd_get_setting("favorites_first", "off")) .. "/" ..
+           tostring(snd_get_setting("favorite_areas", ""))
 end
 
 -- Something the route depends on changed (a rating, an express flag).
@@ -885,6 +1016,9 @@ function build_main_target_list(cp_or_gq, area_or_room, from_check)
         optimize_target_order()
         _routed_with = routing
     end
+
+    -- Favorite areas lead, whatever the route said (and with routing off).
+    favorites_to_front(main_target_list)
 
     -- After the sort: positions are final from here.
     remap_list_positions(cp_or_gq)

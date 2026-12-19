@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.18"
+SND_VERSION = "6.2.2.19"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -265,7 +265,7 @@ end
 --
 SND_RAW_URL = "https://raw.githubusercontent.com/AardCrowley/Search-and-Destroy-Revamp/%s/%s"
 
--- The branch 'snd dev update' pulls from by default, and the fallback for
+-- The fallback for
 -- anything that names no ref. Players never get their updates from it:
 -- 'snd update' follows the latest GitHub RELEASE (SND_RELEASE_API) and fetches
 -- everything -- modules, manifest, plugin file -- from that release's
@@ -276,11 +276,6 @@ SND_BRANCH  = "main"
 -- Where 'snd update' learns what the newest release is. An update exists only
 -- when that release's version is greater than the running one.
 SND_RELEASE_API = "https://api.github.com/repos/AardCrowley/Search-and-Destroy-Revamp/releases/latest"
-
--- Where 'snd dev update' pulls from when no branch is named: a branch, not a
--- tag, because the point is to test work in progress without cutting a release
--- for it.
-SND_DEV_BRANCH = "main"
 
 -- Repo-relative path -> full raw URL.  `branch` overrides SND_BRANCH, which is
 -- what the updater uses to pull a specific release.
@@ -334,7 +329,7 @@ function init_xml_settings()
     last_installed_version      = snd_get_setting("last_installed_version",   "")
     -- Which branch the last update came from. The version string alone cannot
     -- answer this: a development build is not obliged to carry a distinct
-    -- version, so someone running 'snd dev update' against an unbumped tree
+    -- version, so someone updated from an unbumped branch
     -- would look identical to a release install.
     snd_update_channel          = snd_get_setting("snd_update_channel",       "")
     apply_xset_gqalias()
@@ -2070,6 +2065,7 @@ end
 
 function OnPluginSend(text)
     if type(scan_typed) == "function" then scan_typed(text) end
+    if type(doorkeys_on_send) == "function" then pcall(doorkeys_on_send, text) end
     if type(maze_on_send) == "function" then
         local ok, held = pcall(maze_on_send, text)
         if not ok and type(DebugNote) == "function" then
@@ -2877,28 +2873,12 @@ function snd_fetch_latest_release(callback)
     end
 end
 
--- A branch name for 'snd dev update', or nil when it could not be one. It goes
--- into a URL, so only characters a branch legitimately has are let through.
-function snd_dev_branch(name)
-    if name == nil or name == "" then return SND_DEV_BRANCH end
-    if type(name) ~= "string" or #name > 100 then return nil end
-    if not name:match("^[%w][%w._/-]*$") or name:find("..", 1, true) then
-        return nil
-    end
-    return name
-end
-
--- 'snd update': follow the latest release. A named ref (a branch, from 'snd
--- dev update') has no release to compare, so it goes straight to the updater.
+-- 'snd update': follow the latest release.
 -- force re-downloads even when the release is not newer.
 --
 -- When GitHub cannot say what the latest release is, nothing is updated: the
 -- fallback would be main, which is exactly where unreleased work sits.
-function _snd_smart_update(force, ref)
-    if ref then
-        _snd_smart_update_from(force, ref, false)
-        return
-    end
+function _snd_smart_update(force)
     ColourNote("silver", "", "SnD: Checking for updates...")
     snd_fetch_latest_release(function(tag, err)
         if not tag then
@@ -3032,7 +3012,7 @@ end
 --
 -- Releases compare versions first; a dev branch cannot, since its version does
 -- not change between pushes. Testing plugin-file changes is the main reason
--- 'snd dev update' exists, so it always takes the branch's copy.
+-- the updater's copy is always taken here.
 -- Modules finished downloading and want a reload, which has not happened yet
 -- because the plugin file may be about to be replaced -- and replacing it
 -- reloads on its own.
@@ -3126,7 +3106,7 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
         return (wrote and closed) and true or false
     end
 
-    -- 'snd dev update' always fetches this file. Writing an identical one
+    -- This file is always fetched. Writing an identical one
     -- would replace the backup of the last different version with a copy of
     -- what is already installed.
     local current = read_all(path)
@@ -4651,6 +4631,7 @@ local _snd_modules = {
     "settings.lua",
     "characters.lua",
     "areas.lua",
+    "doorkeys.lua",
     "maze.lua",
     "mobs.lua",
     "keywords.lua",
@@ -5976,21 +5957,6 @@ function xset_snd_force_update(name, line, wildcards)
     _snd_smart_update(true)
 end
 
--- Alias handler: 'snd dev update'.
---
--- Pulls modules and the plugin file from the development branch. Forced,
--- because a dev branch's version does not change between pushes, so nothing
--- would look stale.
-function xset_snd_dev_update(name, line, wildcards)
-    local want   = wildcards and (wildcards.branch or wildcards[1])
-    local branch = snd_dev_branch(want ~= "" and want or nil)
-    if not branch then
-        ErrorNote("SnD: '", tostring(want), "' is not a usable branch name.")
-        return
-    end
-    _snd_smart_update(true, branch)
-end
-
 -- ─── EAGER LOCAL LOAD ────────────────────────────────────────────────────────
 -- MUSHClient validates trigger/alias subroutines immediately after this script
 -- block, before OnPluginInstall fires.  Load local modules now (synchronously)
@@ -6063,24 +6029,25 @@ local _snd_subroutines = {
     "sp_toggle", "spoof_level", "toggle_automatic_update_checking", "trigger_campaign_rewards_bonus_qp",
     "trigger_campaign_rewards_gold", "trigger_campaign_rewards_practices", "trigger_campaign_rewards_qp", "trigger_campaign_rewards_tps",
     "trigger_campaign_rewards_trains", "trigger_damage_done", "gq_won", "gq_finished", "history_gq_reward", "history_gq_mob_qp", "history_gq_info_line", "history_cp_info_line", "trigger_quest_premonition", "trigger_receive_xp",
+    "doorkey_trigger", "doorkey_alias", "xset_doorkeys", "xmap_keys", "xmap_cexits",
     "xcp_arg", "xcp_noarg", "xcp_set_action_mode", "xcp_toggle_quest_targeting",
     "xdb_clean", "xg_window_command", "xg_window_tabs_command", "xmap_rooms_linking_here",
     "xmapper_move", "xmark_list", "xmobdeaths_cmd", "xq_command",
     "xrt_noarg", "xrun_to_alias", "xset_area_delete", "xset_area_edit_difficulty", "xset_area_edit_include",
-    "xset_area_edit_lock", "xset_area_edit_longrepop", "xset_area_edit_max", "xset_area_edit_min", "xset_area_edit_name",
+    "xset_area_edit_lock", "xset_area_edit_longrepop", "xset_area_edit_favorite", "xset_favorites", "xset_area_edit_max", "xset_area_edit_min", "xset_area_edit_name",
     "xset_area_edit_noquest", "xset_area_edit_start", "xset_area_edit_vidblain", "xset_area_list",
     "xset_area_list_unset", "ht_here", "xset_ascii", "xset_autonav", "xset_autoreload", "xset_cols",
     "xset_con_overwrite", "xset_cp_reroll",
-    "xset_debug", "xset_express", "xset_gq_dead", "xset_gq_nearest", "xset_kill_check", "xset_gq_refresh", "xset_gqalias", "xset_cpalias", "xset_qw_notes", "xset_window_buttons",  "xset_import_area_vars", "xset_kw",
+    "xset_debug", "xset_express", "xset_gq_dead", "xcp_dead_command", "xset_gq_nearest", "xset_kill_check", "xset_gq_refresh", "xset_gqalias", "xset_cpalias", "xset_qw_notes", "xset_window_buttons",  "xset_import_area_vars", "xset_kw",
     "xset_kw_list", "xset_kw_fix", "xset_kw_restore",
     "xset_index_areas", "xset_index_resetlevels", "xset_level_area", "xset_level_area_reset", "xset_level_buffer",
     "xset_mark_current", "xset_mark_set", "xset_marks_delete", "xset_marks_edit",
     "xset_marks_list", "xset_marks_search", "xset_maze", "xset_maze_delete",
-    "xset_maze_list", "xset_smartscan", "xset_scan_players", "xset_scan_window", "xset_scan_colour", "xset_scan_hide", "scan_command", "scan_clear", "xset_scan_remember", "xset_room_window", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_mstep_auto", "xset_maze_express", "maze_exits_head", "maze_exits_line", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_alink", "xset_winreset", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express",
+    "xset_maze_list", "xset_smartscan", "xset_scan_players", "xset_scan_window", "xset_scan_colour", "xset_scan_hide", "scan_command", "scan_clear", "xset_scan_remember", "xset_room_window", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_mstep_auto", "xset_maze_express", "maze_exits_head", "maze_exits_line", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_alink", "xset_winreset", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express", "xset_mob_levelroom",
     "xset_mob_levelok", "xset_mob_noaction", "xset_mob_nohunt", "xset_mob_noscan",
     "xset_mob_nowhere", "xset_mob_tags", "xset_mob_unexpress", "xset_mob_unique",
     "xset_noexp_tnl", "xset_nx", "xset_pathing", "xset_pathing_express",
-    "xset_quick_kill_command", "xset_rlink", "xset_silent_mode", "xset_snd_dev_update",
+    "xset_quick_kill_command", "xset_rlink", "xset_silent_mode",
     "xset_snd_force_update", "xset_snd_update", "xset_sound", "xset_table_notes",
     "xset_table_width", "xset_to_mark", "xset_vidblain", "xset_vidblain_setlevel",
     "xtest_areadata", "xtest_debug", "xtest_debug_gquest", "xtest_findpath",
@@ -6108,6 +6075,7 @@ end
 	]]>
     </script>
     <triggers>
+        <trigger match="^You do not have a key for (?&lt;what&gt;.+?)\.?$" script="doorkey_trigger" name="trg_doorkey" enabled="y" regexp="y" sequence="100" keep_evaluating="y" send_to="12"></trigger>
         <trigger match="^Obvious exits from \[ .+ \]:" script="maze_exits_head" group="snd_maze_exit_head" enabled="n" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="y"></trigger>
         <trigger match="^\s{0,3}\(?(?&lt;dir&gt;north|east|south|west|up|down)\)?\s+:\s+(?&lt;name&gt;.+?)\s*(?:\[\*\*&gt; PK &lt;\*\*\])?$" script="maze_exits_line" group="snd_maze_exit_line" enabled="n" ignore_case="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="y"></trigger>
         <trigger match="^\s{0,3}Custom\s+:\s+(?&lt;custom&gt;.+?)\s*$" script="maze_exits_line" group="snd_maze_exit_cust" enabled="n" ignore_case="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="y"></trigger>
@@ -6357,7 +6325,6 @@ end
         <alias enabled="y" match="^(?:xhelp|snd help)(?:\s(?<search>.*))?$" regexp="y" script="onHelp" sequence="100" ignore_case="y">
         </alias>
 
-        <alias match="^snd dev update(?: (?&lt;branch&gt;\S+))?$" script="xset_snd_dev_update" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias enabled="y" match="^snd force update$" script="xset_snd_force_update" regexp="y" sequence="100">
         </alias>
@@ -6395,11 +6362,16 @@ end
 
         <alias match="^(?:gq|gquest) (?:c|ch|che|chec|check)$" script="do_gq_check" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
+        <alias match="^xset doorkeys(?: (?&lt;state&gt;on|off))?$" script="xset_doorkeys" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^(?:xmap|xmapper) keys(?: (?&lt;where&gt;here))?$" script="xmap_keys" enabled="y" regexp="y" sequence="98" ignore_case="y" send_to="12"></alias>
+        <alias match="^(?:xmap|xmapper) cexits(?: (?&lt;where&gt;here))?$" script="xmap_cexits" enabled="y" regexp="y" sequence="98" ignore_case="y" send_to="12"></alias>
+        <alias match="^xkey(?: (?&lt;dir&gt;\w+))?$" script="doorkey_alias" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <!-- xcp commands  -->
         <alias match="^xcp$" script="xcp_noarg" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xcp (?<index>[0-9]+)$" script="xcp_arg" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
+        <alias match="^xcp dead(?: (?&lt;mode&gt;\w+))?$" script="xcp_dead_command" enabled="y" regexp="y" sequence="99" ignore_case="y" send_to="12"></alias>
         <alias match="^xcp mode(?: (?<option>ht|qw|off))?$" script="xcp_set_action_mode" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset killcheck(?: (?<state>\w+))?$" script="xset_kill_check" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
@@ -6695,6 +6667,8 @@ if current_activity == "gq" then do_gq_info() else do_cp_info() end</send>
         <alias match="^xset area edit (?<key>\w+) include(?: (?<range>.+))?$" script="xset_area_edit_include" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) lock (?<lock>\d{1,3})$" script="xset_area_edit_lock" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) longrepop (?<val>on|off|0|1)$" script="xset_area_edit_longrepop" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset area edit (?&lt;key&gt;\w+) favorite (?&lt;val&gt;on|off|0|1)$" script="xset_area_edit_favorite" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset favorites(?: (?&lt;state&gt;\w+))?$" script="xset_favorites" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) noquest (?<val>on|off|0|1)$" script="xset_area_edit_noquest" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) vidblain (?<val>on|off|0|1)$" script="xset_area_edit_vidblain" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) name (?<aname>.+)$" script="xset_area_edit_name" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
@@ -6713,6 +6687,7 @@ if current_activity == "gq" then do_gq_info() else do_cp_info() end</send>
         <alias match="^xset mob levelok (?<mob>.+)$" script="xset_mob_levelok" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset mob express\s*(?<args>.*)$" script="xset_mob_express" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
+        <alias match="^xset mob levelroom\s*(?&lt;args&gt;.*)$" script="xset_mob_levelroom" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset mob unexpress (?<mob>.+)$" script="xset_mob_unexpress" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset mob tags?(?:\s+(?<zone>\w+))?$" script="xset_mob_tags" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
