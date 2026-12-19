@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.19"
+SND_VERSION = "6.2.2.20"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -3181,6 +3181,7 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
 
     -- The write below reloads, which covers the modules too.
     _snd_pending_module_reload = false
+    if type(snd_save_activity_for_reload) == "function" then snd_save_activity_for_reload() end
     if "" == GetAlphaOption("script_prefix") then
         SetAlphaOption("script_prefix", "\\\\\\")
     end
@@ -3331,7 +3332,38 @@ function _snd_reload_or_prompt()
     sndReload()
 end
 
+-- A reload empties what S&D knew about your campaign and global quest, and
+-- nothing tells it again until you ask the game. So before S&D reloads itself
+-- (an update, 'snd reload') it notes which of the two you are on, and the
+-- fresh copy asks the game about exactly those -- nothing when you are on
+-- neither. The note is only good for a few minutes: it is for a reload, not
+-- for the next time the world is opened.
+SND_RELOAD_NOTE_SECS = 300
+
+function snd_save_activity_for_reload()
+    local cp = rawget(_G, "player_on_cp") == "yes" and "1" or "0"
+    local gq = rawget(_G, "player_on_gq") == "yes" and "1" or "0"
+    SetVariable("snd_reload_activity", string.format("%s,%s,%d", cp, gq, os.time()))
+end
+
+-- Called once the modules are loaded again. Sends 'cp check' and/or 'gq check'
+-- for what was noted, a few seconds on so the game and S&D are both ready.
+function snd_resume_activity_after_reload()
+    local note = GetVariable("snd_reload_activity")
+    if not note or note == "" then return end
+    SetVariable("snd_reload_activity", "")
+    local cp, gq, at = tostring(note):match("^([01]),([01]),(%d+)$")
+    if not cp or os.time() - tonumber(at) > SND_RELOAD_NOTE_SECS then return end
+    if cp == "1" then
+        DoAfterSpecial(3, "if type(do_cp_check) == 'function' then do_cp_check() end", sendto.script)
+    end
+    if gq == "1" then
+        DoAfterSpecial(cp == "1" and 4.5 or 3, "if type(do_gq_check) == 'function' then do_gq_check() end", sendto.script)
+    end
+end
+
 function sndReload()
+    snd_save_activity_for_reload()
     Execute(
         GetAlphaOption("script_prefix") ..
             'DoAfterSpecial(1, "ReloadPlugin(\'' .. GetPluginID() .. '\')", sendto.script)'
@@ -6038,7 +6070,7 @@ local _snd_subroutines = {
     "xset_area_edit_noquest", "xset_area_edit_start", "xset_area_edit_vidblain", "xset_area_list",
     "xset_area_list_unset", "ht_here", "xset_ascii", "xset_autonav", "xset_autoreload", "xset_cols",
     "xset_con_overwrite", "xset_cp_reroll",
-    "xset_debug", "xset_express", "xset_gq_dead", "xcp_dead_command", "xset_gq_nearest", "xset_kill_check", "xset_gq_refresh", "xset_gqalias", "xset_cpalias", "xset_qw_notes", "xset_window_buttons",  "xset_import_area_vars", "xset_kw",
+    "xset_debug", "xset_express", "xset_gq_dead", "xcp_override_command", "xset_gq_nearest", "xset_kill_check", "xset_gq_refresh", "xset_gqalias", "xset_cpalias", "xset_qw_notes", "xset_window_buttons",  "xset_import_area_vars", "xset_kw",
     "xset_kw_list", "xset_kw_fix", "xset_kw_restore",
     "xset_index_areas", "xset_index_resetlevels", "xset_level_area", "xset_level_area_reset", "xset_level_buffer",
     "xset_mark_current", "xset_mark_set", "xset_marks_delete", "xset_marks_edit",
@@ -6371,7 +6403,7 @@ end
 
         <alias match="^xcp (?<index>[0-9]+)$" script="xcp_arg" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
-        <alias match="^xcp dead(?: (?&lt;mode&gt;\w+))?$" script="xcp_dead_command" enabled="y" regexp="y" sequence="99" ignore_case="y" send_to="12"></alias>
+        <alias match="^xcp override(?: (?&lt;state&gt;\w+))?$" script="xcp_override_command" enabled="y" regexp="y" sequence="99" ignore_case="y" send_to="12"></alias>
         <alias match="^xcp mode(?: (?<option>ht|qw|off))?$" script="xcp_set_action_mode" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset killcheck(?: (?<state>\w+))?$" script="xset_kill_check" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>

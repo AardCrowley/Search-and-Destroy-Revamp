@@ -695,32 +695,28 @@ local TOPICS = {
                 text    = "'xcp' handles both, but there is only the one command -- it acts on whichever you last ran a check or info command for.  If you are running both at once and that isn't the one you meant, switch to its tab in the miniwindow first (or click a target row there); S&D notices the mismatch and switches to match before acting.",
             },
         },
-        see_also = { "xcp mode", "xcp dead", "xcp quest", "cp|gq" },
+        see_also = { "xcp mode", "xcp override", "xcp quest", "cp|gq" },
     },
 
     {
-        key      = "xcp dead",
+        key      = "xcp override",
         category = "Campaign & Quest",
-        syntax   = { "xcp dead [off|express|all]" },
-        summary  = "Whether xcp goes after targets that are dead but still wanted.",
+        syntax   = { "xcp override [on|off]" },
+        summary  = "Whether 'xcp <n>' may go to a target that is dead.",
         sections = {
             {
-                text = "S&D keeps two things apart.  A target is DEAD when the list shows it dead but the campaign or global quest still wants it (someone else got it, or it has not repopped).  It is KILLED when you finished it off yourself, and a killed target is never gone after again.  'xcp dead' decides what xcp does about dead ones.  Without an argument it shows the current setting.",
+                text = "'xcp' is lazy: it only goes after targets that are still alive, and bare 'xcp' always picks the first live one.  A target is DEAD when the list shows it dead but the campaign or global quest still wants it (someone else got it, or it has not repopped).  It is KILLED when you finished it off yourself.  Without an argument, 'xcp override' shows the setting.",
             },
             {
                 heading = "off",
-                text    = "The default.  Bare 'xcp' skips dead targets, and 'xcp <n>' on a dead one says it is dead and still a target instead of walking there.  A dead AREA campaign target is the exception: it is gone after as if it were alive, because only the area is known anyway.",
+                text    = "The default.  'xcp <n>' on a dead row goes to the first live target after row n, and says so.  If no live target follows, it says that instead.",
             },
             {
-                heading = "express",
-                text    = "xcp goes after dead targets that are marked express, and skips the rest.  An express target's room is already known, so it is worth walking to and waiting.",
+                heading = "on",
+                text    = "'xcp <n>' goes to row n even when it is dead.  On a gquest a dead mob is approached as 'xset gqdead' always has: the closest recorded room, then 'where', and again when its area repops.  Bare 'xcp' still goes to live targets only.",
             },
             {
-                heading = "all",
-                text    = "xcp goes after every dead target that is still wanted.  On a gquest a dead mob is approached as 'xset gqdead' always has: the closest recorded room, then 'where', and again when its area repops.",
-            },
-            {
-                text = "'xcp 1' on a row you just killed means 'the next one', since row 1 is usually the mob you just finished.  'xcp <n>' on any other killed row says it is already killed.  'xset gqdead on' is the same as 'xcp dead all', and 'off' as 'xcp dead off'.  Also in the settings window under Behavior.",
+                text = "Either way, 'xcp <n>' never goes back to a target you killed yourself: it goes to the first live target after it.  'xset gqdead on' is the same switch as 'xcp override on'.  Also in the settings window under Behavior.",
             },
         },
         see_also = { "xcp", "xcp mode", "xset gqdead", "express" },
@@ -972,7 +968,7 @@ local TOPICS = {
                 text = "Off by default.  When on, xcp on a global quest goes to the nearest room (by map distance) where the mob has been seen or killed, then runs your 'xcp mode' action.  If the gquest names a room, only recorded rooms of that name count.  'nx' tries the others.  Express mobs behave as before, and so does a mob with no recorded room.  Campaigns are not affected.",
             },
         },
-        see_also = { "xcp", "xcp dead", "xset gqnearest", "xset gqdead", "xset area" },
+        see_also = { "xcp", "xcp override", "xset gqnearest", "xset gqdead", "xset area" },
     },
 
     {
@@ -995,13 +991,13 @@ local TOPICS = {
         key      = "xset gqdead",
         category = "Campaign & Quest",
         syntax   = { "xset gqdead [on|off]" },
-        summary  = "On a gquest, let xcp go after dead mobs and wait for them to repop (same as xcp dead all).",
+        summary  = "On a gquest, let xcp go after dead mobs and wait for them to repop (same as xcp override on).",
         sections = {
             {
                 text = "Off by default.  When on, bare xcp no longer skips dead mobs (it never returns for one you have finished off).  A dead, non-express mob is approached like 'xset gqnearest': the closest recorded room, or its area if none is recorded, then 'where'.  If 'where' does not find a gquest mob, it is flagged 'repop'.  Stay in its area and 'where' is asked once more when the game says the area repopped.  With this on or off, a mob a gq check shows as dead is also tagged 'repop'.  Leave the area and the next tick lists a repop mob alive again, unless its area is set with 'xset area edit <key> longrepop on'.  While you are in the area it waits for the area to repop.",
             },
         },
-        see_also = { "xcp", "xcp dead", "xset gqnearest", "xset gqdead", "xset area" },
+        see_also = { "xcp", "xcp override", "xset gqnearest", "xset gqdead", "xset area" },
     },
 
     {

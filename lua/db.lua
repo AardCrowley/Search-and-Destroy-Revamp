@@ -964,5 +964,11 @@ function init_plugin_after_load()
         cl_check_new_version()
     end
 
+    -- 11. After a reload (an update, 'snd reload'): ask the game about the
+    --     campaign and gquest you were on, and only those.
+    if type(snd_resume_activity_after_reload) == "function" then
+        snd_resume_activity_after_reload()
+    end
+
     InfoNote("SnD: Search & Destroy v" .. snd_version() .. " loaded.")
 end

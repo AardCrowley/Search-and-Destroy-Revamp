@@ -740,27 +740,23 @@ local _room_list_for = nil  -- the mob whose found rooms 'nx' is walking
 -- campaign still wants it. A KILLED one is a target you finished off yourself
 -- (player_killed), and is never gone after again.
 --
--- 'xcp dead off|express|all' says which dead targets xcp goes after: none (the
--- default), only those marked express, or all of them. A dead AREA campaign
--- target is always gone after as if it were alive. The setting replaces 'xset gqdead',
--- which stays as a way to say 'all' or 'off'.
-function xcp_dead_mode()
-    local m = snd_get_setting("xcp_dead", "")
-    if m == "off" or m == "express" or m == "all" then return m end
-    return snd_get_setting("gq_dead", "off") == "on" and "all" or "off"
+-- 'xcp' is lazy: it only ever goes after targets that are still alive. The
+-- one exception is 'xcp <n>' with 'xcp override on', which goes to row n even
+-- when it is dead. A killed target is never gone after again, override or not.
+-- ('xset gqdead' is the same switch.)
+function xcp_override_on()
+    local v = snd_get_setting("xcp_override", "")
+    if v == "on" or v == "off" then return v == "on" end
+    return snd_get_setting("gq_dead", "off") == "on"
 end
 
 local function gq_dead_on()
-    return xcp_dead_mode() ~= "off"
+    return xcp_override_on()
 end
 
--- A dead target that xcp should go after. Never one you killed yourself.
+-- A dead target that 'xcp <n>' may go to: dead, not killed, override on.
 function xcp_hunts_dead(e)
-    if e.is_dead ~= "yes" or e.player_killed then return false end
-    if e.link_type == "area" and current_activity == "cp" then return true end
-    local m = xcp_dead_mode()
-    if m == "all" then return true end
-    return m == "express" and is_express_target(e)
+    return e.is_dead == "yes" and not e.player_killed and xcp_override_on()
 end
 
 local function gq_hunts_dead(e)
@@ -1011,37 +1007,39 @@ function xset_gq_nearest(name, line, wildcards)
         or  "SnD: gqnearest OFF -- xcp picks rooms as usual.")
 end
 
--- 'xcp dead [off|express|all]'.
-function xcp_dead_command(name, line, wildcards)
-    local mode = Trim(tostring(wildcards and wildcards.mode or "")):lower()
-    if mode == "" then
-        InfoNote("SnD: xcp dead is ", xcp_dead_mode():upper(), ".")
+-- 'xcp override [on|off]'.
+function xcp_override_command(name, line, wildcards)
+    local state = Trim(tostring(wildcards and wildcards.state or "")):lower()
+    if state == "" then
+        InfoNote("SnD: xcp override is ", xcp_override_on() and "ON" or "OFF", ".")
         return
     end
-    if mode == "on" then mode = "all" end
-    if mode ~= "off" and mode ~= "express" and mode ~= "all" then
-        UsageNote("SnD: 'xcp dead' takes off, express or all.")
+    if state == "1" then state = "on" elseif state == "0" then state = "off" end
+    if state ~= "on" and state ~= "off" then
+        UsageNote("SnD: 'xcp override' takes on or off.")
         return
     end
-    snd_set_setting("xcp_dead", mode, false)
-    snd_set_setting("gq_dead", mode == "off" and "off" or "on", false)
-    if mode == "off" then _repop = nil end
+    snd_set_setting("xcp_override", state, false)
+    snd_set_setting("gq_dead", state, false)
+    if state == "off" then _repop = nil end
     if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
-    InfoNote(({
-        off     = "SnD: xcp dead OFF -- xcp skips dead targets (a dead area campaign target is still gone after as if alive).",
-        express = "SnD: xcp dead EXPRESS -- xcp goes after dead targets marked express, and skips the rest.",
-        all     = "SnD: xcp dead ALL -- xcp goes after every dead target that is still wanted.",
-    })[mode])
+    InfoNote(state == "on"
+        and "SnD: xcp override ON -- 'xcp <n>' goes to row n even when it is dead (never one you killed)."
+        or  "SnD: xcp override OFF -- 'xcp <n>' on a dead row goes to the first live target after it.")
 end
 
 function xset_gq_dead(name, line, wildcards)
-    local state = toggle_setting("gq_dead", wildcards, "xset gqdead")
+    -- The switch is xcp_override (the settings window writes only that), so a
+    -- bare 'xset gqdead' flips from its state, not from the old key's.
+    local given = Trim(tostring(wildcards and wildcards.state or "")):lower()
+    local w = { state = given == "" and (xcp_override_on() and "off" or "on") or given }
+    local state = toggle_setting("gq_dead", w, "xset gqdead")
     if not state then return end
-    snd_set_setting("xcp_dead", state == "on" and "all" or "off", false)
+    snd_set_setting("xcp_override", state, false)
     if state == "off" then _repop = nil end
     InfoNote(state == "on"
-        and "SnD: gqdead ON -- xcp goes after dead gquest mobs too. One 'where'; if missed, again when the area repops."
-        or  "SnD: gqdead OFF -- xcp skips dead mobs.")
+        and "SnD: gqdead ON (xcp override) -- 'xcp <n>' goes to dead mobs too. One 'where'; if missed, again when the area repops."
+        or  "SnD: gqdead OFF (xcp override) -- 'xcp <n>' on a dead mob goes to the next live one.")
 end
 
 -- Navigate to target at index in main_target_list.
@@ -1380,7 +1378,7 @@ function xcp_noarg()
     end
 
     for i, mob in ipairs(main_target_list) do
-        if (mob.is_dead == "no" or xcp_hunts_dead(mob))
+        if mob.is_dead == "no" and not mob.player_killed
         and (mob.link_type == "area" or mob.link_type == "room") then
             xcp_goto_target(i)
             if type(xg_draw_window) == "function" then xg_draw_window() end
@@ -1388,6 +1386,49 @@ function xcp_noarg()
         end
     end
     InfoNote("\nSnD: 'xcp' aborted — no reachable targets (all dead or location unknown).\n")
+end
+
+-- 'xcp <n>' on the list. A live row is gone to. A dead row is too when
+-- 'xcp override' is on; otherwise, and for a row you killed yourself, it is the
+-- first live row after it that is gone to.
+function xcp_go_index(index)
+    local row = main_target_list[index]
+    if not row then return end
+    -- The list is about to be replaced: what is dead or killed on it now says
+    -- nothing about the new one, so the request waits for it.
+    if xcp_refresh_pending() then
+        xcp_queue({ index = index, row = row })
+        return
+    end
+    local killed = row.player_killed
+    if not killed and (row.is_dead ~= "yes" or xcp_hunts_dead(row)) then
+        if row.link_type == "unknown" then
+            -- 'go' and 'nx' must not carry on with the last mob's rooms.
+            xcp_clear_target(true)
+            no_path_to_mob(row)
+        else
+            xcp_goto_target(index)
+            if type(xg_draw_window) == "function" then xg_draw_window() end
+        end
+        return
+    end
+    for j = index + 1, #main_target_list do
+        local e = main_target_list[j]
+        -- The same rows bare 'xcp' would pick: alive, killed by no one, and
+        -- somewhere S&D can go.
+        if e.is_dead == "no" and not e.player_killed
+        and (e.link_type == "area" or e.link_type == "room") then
+            InfoNote("\nSnD: '" .. tostring(row.mob) .. "' is " ..
+                     (killed and "already killed" or "dead") ..
+                     " -- going to '" .. tostring(e.mob) .. "' instead.\n")
+            xcp_goto_target(j)
+            if type(xg_draw_window) == "function" then xg_draw_window() end
+            return
+        end
+    end
+    InfoNote("\nSnD: '" .. tostring(row.mob) .. "' is " ..
+             (killed and "already killed" or "dead") ..
+             " and no reachable live target follows it.\n")
 end
 
 -- xcp <index> alias handler.
@@ -1422,30 +1463,8 @@ function xcp_arg(name, line, wildcards)
         InfoNote("\nSnD: 'xcp' aborted — target list is empty.\n")
     elseif not index or index < 0 or index > #main_target_list then
         InfoNote("\nSnD: 'xcp' aborted — index " .. tostring(index) .. " out of range.\n")
-    elseif main_target_list[index].player_killed then
-        -- You killed this one. Row 1 is usually the mob just killed, and 1 means
-        -- "the next one", so go to the first target still wanted.
-        if index == 1 then
-            xcp_noarg()
-        else
-            InfoNote("\nSnD: '" .. tostring(main_target_list[index].mob) ..
-                     "' is already killed.\n")
-        end
-    elseif main_target_list[index].is_dead == "yes"
-    and not xcp_hunts_dead(main_target_list[index]) then
-        -- Dead is not killed: it is still a target, but xcp stays away from it
-        -- unless 'xcp dead' says otherwise.
-        InfoNote("\nSnD: '" .. tostring(main_target_list[index].mob) ..
-                 "' is dead but still a target. 'xcp dead express' or 'xcp dead all' " ..
-                 "lets xcp go after dead targets.\n")
-    elseif main_target_list[index].link_type == "unknown" then
-        -- 'go' and 'nx' must not carry on with the last mob's rooms.
-        local t = main_target_list[index]
-        xcp_clear_target(true)
-        no_path_to_mob(t)
     else
-        xcp_goto_target(index)
-        if type(xg_draw_window) == "function" then xg_draw_window() end
+        xcp_go_index(index)
     end
 end
 
@@ -1510,15 +1529,14 @@ function xcp_retry(activity)
     end
     -- 1 means "the next one" on the new list. Any other number meant a mob.
     if request.index == 1 and main_target_list[1] then
-        xcp_goto_target(1)
+        xcp_go_index(1)
         return
     end
     local was = request.row
     for i, e in ipairs(main_target_list) do
         if was and e.mob == was.mob and e.arid == was.arid
-        and e.roomName == was.roomName
-        and (e.is_dead ~= "yes" or xcp_hunts_dead(e)) then
-            xcp_goto_target(i)
+        and e.roomName == was.roomName then
+            xcp_go_index(i)
             return
         end
     end

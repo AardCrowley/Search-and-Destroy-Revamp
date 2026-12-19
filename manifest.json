@@ -1,5 +1,5 @@
 {
-  "version": "6.2.2.19",
+  "version": "6.2.2.20",
   "files": [
     {
       "file": "constants.lua",
@@ -13,8 +13,8 @@
     },
     {
       "file": "db.lua",
-      "hash": "d6da1f0c",
-      "size": 42220
+      "hash": "6f317392",
+      "size": 42473
     },
     {
       "file": "settings.lua",
@@ -68,8 +68,8 @@
     },
     {
       "file": "navigation.lua",
-      "hash": "e6bc06c8",
-      "size": 97593
+      "hash": "678b165c",
+      "size": 98203
     },
     {
       "file": "hunting.lua",
@@ -93,8 +93,8 @@
     },
     {
       "file": "settings_popup.lua",
-      "hash": "3c095b0e",
-      "size": 38509
+      "hash": "b584d860",
+      "size": 38476
     },
     {
       "file": "history_popup.lua",
@@ -113,8 +113,8 @@
     },
     {
       "file": "help.lua",
-      "hash": "fd9044d6",
-      "size": 146147
+      "hash": "9030ced8",
+      "size": 145738
     },
     {
       "file": "changelog.lua",

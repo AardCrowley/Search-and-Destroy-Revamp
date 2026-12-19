@@ -22,9 +22,9 @@ one in full. `snd settings` opens a point-and-click window for the options.
 - **Kill checks.** After each kill S&D can run `campaign check` or
   `gquest check` for you (`xset killcheck`). `xset cpalias` and `xset gqalias`
   give you short commands for them.
-- **Dead is not killed.** `xcp dead off|express|all` decides whether `xcp` goes
-  after targets that are dead but still wanted (never ones you killed yourself).
-  On a global quest it waits for a dead mob to repop. `xset gqnearest` runs you to the closest room the mob has been
+- **A lazy `xcp`.** It goes after live targets; `xcp <n>` on a dead one goes to
+  the first live target after it, unless `xcp override on` (never a target you
+  killed yourself). On a global quest it waits for a dead mob to repop. `xset gqnearest` runs you to the closest room the mob has been
   recorded in. `xset gqrefresh` reloads the list whenever you send a command of
   your choosing.
 - **Which area?** When a mob's room name fits several areas, S&D picks the

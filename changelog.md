@@ -1,3 +1,33 @@
+# v6.2.2.20
+
+## Added
+
+- **Campaign and gquest status survive a reload.** Before S&D reloads itself
+  (after `snd update`, or `snd reload`) it notes whether you are on a campaign
+  and whether you are on a global quest. When the new copy has loaded it sends
+  `cp check` if you were on a campaign and `gq check` if you were on a global
+  quest, a few seconds later, and nothing for the one you were not on. The note
+  is only good for five minutes and is used once, so opening the world later
+  never sends a stray check.
+
+## Fixed
+
+- **The xcp dead setting had its own "Behavior" heading.** It sat apart from
+  the other Behavior rows and showed the heading twice. It is with the rest
+  now, and a test keeps every category in one block.
+
+## Changed
+
+- **`xcp dead off|express|all` is replaced by a simple `xcp override`.** `xcp`
+  is always lazy: it goes after live targets, and bare `xcp` picks the first
+  live one. With `xcp override off` (the default), `xcp <n>` on a dead row goes
+  to the first live target after row n, and says so. With `xcp override on`,
+  `xcp <n>` goes to row n even when it is dead. Either way, `xcp <n>` never
+  goes back to a target you killed yourself; it goes to the first live one
+  after it. This also fixes `xcp dead off` still going after dead targets known
+  by their area alone. `xset gqdead on|off` is the same switch, and the setting
+  is in the settings window under Behavior ("xcp Override").
+
 # v6.2.2.19
 
 ## Added

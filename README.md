@@ -259,7 +259,7 @@ Everything below is documented there in more detail.
 | `cp info` / `gq info` | Load campaign or global-quest targets into the window |
 | `cp check` / `gq check` | Run `campaign check` / `gquest check` |
 | `xcp` | Navigate to a campaign or gquest target by index |
-| `xcp dead off\|express\|all` | Whether `xcp` goes after targets that are dead but still wanted |
+| `xcp override [on\|off]` | Whether `xcp <n>` may go to a dead target (off: the first live one after it) |
 | `xkey` | Which key opens the locked door in this room (also looked up automatically) |
 | `xmap keys` / `xmap cexits` | The area's locked doors and keys, or its custom exits; add `here` for this room |
 | `xq` | Reload and display current quest information |
@@ -359,9 +359,9 @@ read [changelog.md](changelog.md).
   ...", S&D looks the key up in the Gaardian Map Archives and tells you its
   name and who has it. `xkey` asks by hand; `xmap keys` lists every locked door
   of the area, and `xmap cexits` its custom exits ('enter grate').
-* **Dead is not killed.** `xcp dead off|express|all` decides whether `xcp` goes
-  after targets that are dead but still wanted. A target you killed yourself is
-  never gone after again.
+* **`xcp` is lazy.** It only goes after live targets. `xcp <n>` on a dead one
+  goes to the first live target after it, unless `xcp override on`. A target
+  you killed yourself is never gone after again.
 * **Favorite areas.** Mark them with `xset area edit <key> favorite on`, and
   with `xset favorites on` their targets are always listed first.
 * **Two mobs, one name.** `xset mob levelroom <mob> <min>-<max>` gives each its
