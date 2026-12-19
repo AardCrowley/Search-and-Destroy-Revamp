@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.16"
+SND_VERSION = "6.2.2.17"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -2063,12 +2063,19 @@ function quest_timer_tick()
 end
 -- Watches for the command chosen with 'xset gqrefresh'. Must return true, or
 -- the command is not sent.
+-- Everything shown on screen, notes included (the mapper's search output).
+function OnPluginScreendraw(kind, log, line)
+    if type(maze_on_screen) == "function" then pcall(maze_on_screen, line) end
+end
+
 function OnPluginSend(text)
     if type(scan_typed) == "function" then scan_typed(text) end
     if type(maze_on_send) == "function" then
-        local ok, err = pcall(maze_on_send, text)
+        local ok, held = pcall(maze_on_send, text)
         if not ok and type(DebugNote) == "function" then
-            DebugNote("SnD: maze watch failed: ", tostring(err))
+            DebugNote("SnD: maze watch failed: ", tostring(held))
+        elseif ok and held == true then
+            return false        -- a recall held while mstep walks the maze out
         end
     end
     if type(snd_gq_refresh_watch) == "function" then

@@ -1,3 +1,31 @@
+# v6.2.2.17
+
+## Fixed
+
+- **`mstep exit` in Prosper's Island now walks you out to the Imaginarium
+  (2010).** The links between rooms are kept, but the exit that leads back
+  moves at every repop, and `mstep exit` only used directions it had walked
+  since the repop: it found none, said everything was linked, and stopped. It
+  now tries the exits not yet tried, those named for the next room first, and
+  stops when it reaches 2010. `mstep explore` finishes the same way.
+- **Partroxis:** the only way out of the maze is to hunt a mob that lives in
+  the area (a cherub or grax, for example), which puts you out in the room
+  before the maze. `mstep exit` there now says so, and the help says so too,
+  instead of walking back to the start.
+- **Recall from inside a maze.** The mapper cannot leave a maze (norecall
+  stops recall and `home`, noportal stops portals, a prison is both). With
+  automatic mstep on, in a maze the mapper knows as norecall (and in Partroxis
+  and Prosper's Island), `recall` and `home` are now held; S&D walks out as
+  `mstep exit` does, then sends it. `mstop` drops it. In Partroxis it says to
+  hunt a mob instead.
+- **The mapper finding no path.** S&D now reads the mapper's search output.
+  When a `mapper goto` reports that it could not find a path, S&D steps in: a
+  room behind a maze becomes a walk of its own, as if you had used `go`; from
+  inside a maze that cannot be left, the command is held, the maze walked out
+  of, and the command sent again. Nothing you type is read, and the mapper is
+  not changed.
+- No more `xset maze forget` needed to get `mstep exit` moving after a repop.
+
 # v6.2.2.16
 
 ## Changed

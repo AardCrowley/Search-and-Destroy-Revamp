@@ -40,6 +40,9 @@ local _stepped = nil      -- { from, dir }: the last mstep
 local _generation = 0     -- changes whenever guidance starts or stops
 local _auto = nil          -- automatic mstep run: { id, steps, waits }
 local _auto_id = 0
+local _held = nil          -- a recall held while mstep walks the maze out: the command
+local release_held         -- sends it, once out of the maze (defined with the guard)
+local RECALL = { recall = true, rec = true, home = true }
 local auto_begin           -- starts an automatic run on a walk (defined with 'xset mstep auto')
 local _links   = {}       -- [area] = { [from] = { [to] = true } }  (cache)
 local _trip    = nil      -- { target, area, graph, entered }
@@ -58,6 +61,7 @@ local listed_member       -- (area, id) -> true for a room of a listed maze (not
 -- room, and picks the exit whose room name is the next room's. { room name, mob }.
 local ORDERED = {
     partroxis = {
+        hunt   = "Hunt a mob that lives in the area (a cherub, for example): that puts you out, in the room before the maze.",
         first  = 5763,
         custom = { [5777] = "enter gate", [5792] = "enter gate" },   -- the mapper lacks the second
         rooms  = {
@@ -318,6 +322,7 @@ function maze_on_send(text)
     local cmd = tostring(text or ""):lower():match("^%s*(.-)%s*$")
     local now = maze_now()
     local dir = DIRECTIONS[cmd]
+    if RECALL[cmd] and maze_recall_guard and maze_recall_guard(cmd) then return true end
     if _mstep_sending and dir then
         -- mstep's own move: it knows the room and the exit it chose, so nothing
         -- sent around it needs watching.
@@ -541,12 +546,13 @@ local advice
 
 -- In a maze of named rooms: of the exits not yet tried, those whose room name
 -- (as the 'exits' listing showed it) is the next room's go first.
-local function chain_narrow(area, room, to, left)
+local function chain_narrow(area, room, to, left, graph)
     local chain, names = ORDERED[area], _exitnames[room.rmid]
     if not names or #left < 2 then return left end
+    graph = graph or (_trip and _trip.graph)
     local want
     if not chain then
-        want = _trip.graph.name[to] and _trip.graph.name[to]:lower()
+        want = graph and graph.name[to] and graph.name[to]:lower()
     elseif chain.names then
         want = chain.names[to] and chain.names[to]:lower()
     else
@@ -653,9 +659,11 @@ end
 -- Do the exit names help here? In a listed maze always; in any other maze when
 -- its rooms have names that differ, so that a name tells one room from another.
 local function chain_trip()
-    if not _trip then return false end
-    if ORDERED[_trip.area] ~= nil then return true end
-    local g = _trip.graph
+    local area, g
+    if _trip then area, g = _trip.area, _trip.graph
+    elseif _auto and _auto.mode and _auto.graph and _here then area, g = _here.arid, _auto.graph end
+    if not area then return false end
+    if ORDERED[area] ~= nil then return true end
     if g.named == nil then
         local first
         g.named = false
@@ -695,7 +703,7 @@ end
 -- True when they are known, or the listing never came.
 local function exit_names_ready(room)
     if not chain_trip() or _exitnames[room.rmid] then return true end
-    if not ORDERED[_trip.area] then
+    if _trip and not ORDERED[_trip.area] then
         -- A maze not listed: the names only matter when the way is not already
         -- known (a direction learned this repop, or a custom exit).
         local to, _, sure = advice(room)
@@ -834,6 +842,10 @@ function maze_stop(quiet)
         EnableTriggerGroup("snd_maze_exit_head", false)
         EnableTriggerGroup("snd_maze_exit_line", false)
         EnableTriggerGroup("snd_maze_exit_cust", false)
+    end
+    if _held then
+        if not quiet then InfoNote("SnD: '", _held, "' was not sent.") end
+        _held = nil
     end
     if _auto then _auto = nil; if not quiet then InfoNote("SnD: mstep auto: stopped.") end end
     if _trip and not quiet then InfoNote("SnD: maze guidance stopped.") end
@@ -1528,6 +1540,10 @@ end
 local function auto_stop(why)
     if not _auto then return end
     _auto = nil
+    if _held then
+        InfoNote("SnD: '", _held, "' was not sent: you are still in the maze.")
+        _held = nil
+    end
     if why then InfoNote("SnD: mstep auto: stopped -- ", why, ".") end
 end
 
@@ -1555,6 +1571,14 @@ local function leads_back(room)
 end
 
 -- Is this room part of the maze for the free-roam modes?
+-- The landing of a listed maze (outside it, and the way out of it).
+local function is_landing(id)
+    for _, c in pairs(ORDERED) do
+        if c.outside and c.outside[id] then return true end
+    end
+    return false
+end
+
 local function in_maze_now(a)
     return _here and (_here.maze or is_maze_room(_here.arid, _here.rmid))
 end
@@ -1572,9 +1596,13 @@ end
 -- to the first room 'wanted' accepts. Returns dir, kind or nil.
 local function route(a, wanted)
     local area, here = _here.arid, _here.rmid
+    local chain = ORDERED[area]
     local path = walk_to(function(at)
         if at ~= here and not is_maze_room(area, at) then return {} end
         local out = {}
+        if chain and chain.links then          -- every link of a listed maze is known
+            for to in pairs(a.graph.next[at] or {}) do if to ~= at then out[to] = true end end
+        end
         for _, to in pairs(dirs_of(area, at)) do if to ~= at then out[to] = true end end
         for to in pairs(area_links(area)[at] or {}) do if to ~= at then out[to] = true end end
         for to in pairs(a.graph.custom[at] or {}) do if to ~= at then out[to] = true end end
@@ -1585,6 +1613,23 @@ local function route(a, wanted)
     if dir then return dir, "dir" end
     local cmd = (a.graph.custom[here] or {})[path[2]]
     if cmd and not cmd:find("wait(", 1, true) then return cmd, "custom" end
+    if cmd then return nil end
+    -- The connection is known but not the direction (the exits move at every
+    -- repop): the exits not yet tried, those named for that room first.
+    local left = untried(area, _here)
+    if #left == 0 then
+        if _dirs[area] then _dirs[area][here] = nil end
+        left = untried(area, _here)
+    end
+    if #left == 0 then return nil end
+    if not exit_names_ready(_here) then return nil, "wait" end
+    left = chain_narrow(area, _here, path[2], left, a.graph)
+    if _stepped and _stepped.from == here then      -- still here after trying one: the next
+        for i, d in ipairs(left) do
+            if d == _stepped.dir then return left[i % #left + 1], "dir" end
+        end
+    end
+    return left[1], "dir"
 end
 
 -- A way out of the maze through what has been learned: the first hop of the
@@ -1602,6 +1647,7 @@ local function way_out(a)
     end
     return route(a, function(at)
         if is_maze_room(area, at) or is_start(at) then return false end
+        if is_landing(at) then return true end
         for to in pairs(a.graph.next[at] or {}) do          -- a room that only leads back to the start
             if is_start(to) then return false end
         end
@@ -1625,8 +1671,9 @@ local function free_tick(id)
 
     if not in_maze_now(a) then
         -- Out of the maze.
-        if a.mode == "exit" and not leads_back(_here) then
+        if a.mode == "exit" and (is_landing(_here.rmid) or not leads_back(_here)) then
             InfoNote("SnD: mstep exit: you are out of the maze, at ", label(_here.rmid), ".")
+            if release_held then release_held() end
             return auto_stop()
         end
         local last = a.last
@@ -1655,6 +1702,7 @@ local function free_tick(id)
     end
     if a.mode == "exit" then
         local dir, kind = way_out(a)
+        if kind == "wait" and a.explored then return wait() end     -- reading the exits
         if dir and (a.explored or kind == "custom") then
             a.waits, a.steps = 0, a.steps + 1
             send_dir(dir, kind)
@@ -1662,12 +1710,18 @@ local function free_tick(id)
         end
         if a.explored and not dir then
             -- Every link is filled in and the only ways out lead back to the start.
+            local listed = ORDERED[_here.arid]
+            if listed and listed.hunt then
+                InfoNote("SnD: mstep exit: no way out of this maze is found by walking. ", listed.hunt)
+                return auto_stop()
+            end
             if is_start(_here.rmid) then
                 if a.noexit then InfoNote("SnD: mstep exit: back at the start of the maze.") end
                 InfoNote("SnD: mstep exit: no other non-maze exit was found.")
                 return auto_stop()
             end
             local back, how = route(a, function(at) return at ~= _here.rmid and is_start(at) end)
+            if how == "wait" then return wait() end
             if not back then
                 if a.noexit then return auto_stop("no way back to the start of the maze was found") end
                 return auto_stop()      -- no start is known: nothing to return to
@@ -1750,6 +1804,111 @@ function auto_begin()
     _auto = { id = _auto_id, steps = 0, waits = 0, guided = true }
     InfoNote("SnD: mstep auto: walking the maze. 'mstop' ends it.")
     DoAfterSpecial(0.5, string.format("maze_auto_tick(%d)", _auto.id), sendto.script)
+end
+
+-- ─── LEAVING A MAZE FIRST ────────────────────────────────────────────────────
+-- Recall, 'home' and the mapper's own walks all fail from a room the mapper
+-- cannot get out of: a norecall room stops recall and 'home', a noportal room
+-- stops portals, and a prison is both. With automatic mstep on, a command that
+-- needs the way out is held, the maze is walked out of, and it is then sent.
+
+-- Does the mapper know this room as norecall (the flag a prison carries too)?
+local function room_norecall(id)
+    if not mapper_db_file then return false end
+    local flagged = false
+    local db = sqlite3.open(mapper_db_file)
+    pcall(function()
+        for r in db:nrows("SELECT norecall FROM rooms WHERE uid = " .. fixsql(tostring(id))) do
+            flagged = tonumber(r.norecall) == 1
+        end
+    end)
+    db:close()
+    return flagged
+end
+
+function release_held()
+    local cmd = _held
+    _held = nil
+    if not cmd then return end
+    InfoNote("SnD: out of the maze: sending '", cmd, "'.")
+    DoAfterSpecial(0.5, string.format("Execute(%q)", cmd), sendto.script)
+end
+
+-- Holds 'cmd' and walks out of the maze. True when it was held back.
+local function hold_for_exit(cmd)
+    if _held then return true end                        -- one is already waiting
+    local listed = ORDERED[_here.arid]
+    if listed and listed.hunt then
+        InfoNote("SnD: '", cmd, "' cannot be used from inside this maze, so it was not sent. ", listed.hunt)
+        return true
+    end
+    if _auto then
+        if _auto.mode ~= "exit" then
+            InfoNote("SnD: '", cmd, "' cannot be used from inside a maze, so it was not sent. ",
+                     "'mstop', then 'mstep exit' to walk out.")
+            return true
+        end
+        _held = cmd
+        InfoNote("SnD: '", cmd, "' is held until mstep is out of the maze.")
+        return true
+    end
+    _held = cmd
+    _auto_id = _auto_id + 1
+    _auto = { id = _auto_id, steps = 0, waits = 0, mode = "exit", graph = load_graph(_here.arid) }
+    InfoNote("SnD: you are in a maze that blocks '", cmd, "': walking out first, then sending it. ",
+             "'mstop' ends both.")
+    DoAfterSpecial(0.1, string.format("maze_auto_tick(%d)", _auto.id), sendto.script)
+    return true
+end
+
+-- Standing in a maze room, with automatic mstep on, that the mapper cannot leave
+-- (known norecall, or one of the listed mazes).
+local function stuck_in_maze()
+    if not auto_on() or not _here or _trip or _atrip then return false end
+    if current_character_state ~= "3" then return false end
+    if not in_maze_now(_auto) then return false end
+    return ORDERED[_here.arid] ~= nil or room_norecall(_here.rmid)
+end
+
+-- OnPluginSend: recall and 'home' (which is recall). True when held back.
+function maze_recall_guard(cmd)
+    if not stuck_in_maze() then return false end
+    return hold_for_exit(cmd)
+end
+
+-- The mapper's own search output, as it is shown (OnPluginScreendraw). When a
+-- walk it was asked for finds no path ("There was 1 match which I could not
+-- find a path to ..." and the room, with its number), S&D steps in: a room
+-- behind a maze is taken over as a walk of its own; from inside a maze that
+-- cannot be left, the command is held, the maze walked out of, and it is sent
+-- again. Nothing typed or sent is read or changed, and the mapper is left alone.
+local _nopath  = nil        -- { at }: the "could not find a path" line was just shown
+local _found_at = nil       -- when a search that only lists ('mapper find') last said "Found"
+
+function maze_nopath_act(id)
+    if _trip or _atrip or _auto or not guide_on() then return end
+    if maze_takeover(id) then return end
+    if stuck_in_maze() then hold_for_exit("mapper goto " .. id) end
+end
+
+function maze_on_screen(line)
+    line = tostring(line or "")
+    if line:sub(1, 6) == "Found " and line:find("^Found %d+ targets?") then
+        _found_at = maze_now()
+        return
+    end
+    if line:sub(1, 6) == "There " and line:find("^There w%a+ 1 match which I could not find a path to") then
+        local now = maze_now()
+        if _found_at and now - _found_at < 10 then return end     -- a search, not a walk
+        _nopath = { at = now }
+        return
+    end
+    if not _nopath then return end
+    if maze_now() - _nopath.at > 5 then _nopath = nil return end
+    local id = line:match("%((%d+)%)%s*$")
+    if not id then return end
+    _nopath = nil
+    DoAfterSpecial(0.3, string.format("maze_nopath_act(%d)", tonumber(id)), sendto.script)
 end
 
 -- 'mstep' [exit|explore]
