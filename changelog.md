@@ -1,3 +1,16 @@
+# v6.2.2.21
+
+## Fixed
+
+- **A "quest_flash_tick could not be found" error when loading.** The timer that
+  flashes the quest tab named its function in the plugin file. When the plugin
+  file was newer than the `snd_modules` folder next to it (a manual copy, or an
+  update that stopped part-way), MUSHclient refused that timer with
+  "The timer (quest_flash_timer) subroutine named quest_flash_tick could not be
+  found". The timer now calls the function only when it exists, so the plugin
+  loads either way. If you see it, `snd update` or reinstalling the full zip
+  brings the modules up to date.
+
 # v6.2.2.20
 
 ## Added

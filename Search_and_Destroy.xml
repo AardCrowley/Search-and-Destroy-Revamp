@@ -32,7 +32,7 @@
              (see xg_flash_quest_tab in window.lua); ticks the quest tab
              between normal and the flash color for 5 seconds, then disables
              itself. Starting disabled means idle players pay nothing for it. -->
-        <timer name="quest_flash_timer" script="quest_flash_tick" second="1" enabled="n" send_to="12"></timer>
+        <timer name="quest_flash_timer" second="1" enabled="n" send_to="12"><send>if type(quest_flash_tick) == "function" then quest_flash_tick() end</send></timer>
 
         <!-- Status tick timer removed: per-second Repaint() competed with scroll
              repaints and caused jumpy scrolling.  Elapsed display was removed;
@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.20"
+SND_VERSION = "6.2.2.21"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
