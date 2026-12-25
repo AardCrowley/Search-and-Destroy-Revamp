@@ -9,6 +9,12 @@ SCHEMA_VERSION = 7
 
 PLUGIN_VERSION = GetPluginInfo(GetPluginID(), 19)
 
+-- The release these modules belong to. The plugin file compares it with its own
+-- version when it loads, and 'snd doctor' does too: a plugin file that is newer
+-- than the modules next to it (a manual copy, or an update that stopped
+-- part-way) is the usual cause of "function not found" errors on load.
+SND_MODULES_VERSION = "6.2.2.22"
+
 -- The running version as a string.
 --
 -- MUSHclient stores a plugin's `version` attribute as a NUMBER, so

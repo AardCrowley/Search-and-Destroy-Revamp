@@ -30,7 +30,8 @@ one in full. `snd settings` opens a point-and-click window for the options.
 - **Which area?** When a mob's room name fits several areas, S&D picks the
   likeliest and keeps the rest one click away (`mobarea`).
 - **Favorite areas.** Mark areas with `xset area edit <key> favorite on`, and with
-  `xset favorites on` their targets are always listed first, whatever the route.
+  `xset favorites on` their targets are always listed first, whatever the route,
+  and `xset favstar` marks them with a star.
 - **Route planning.** `pathing` orders a campaign's targets to shorten the trip,
   and express mobs can skip the area start room.
 - **Level limits.** `level buffer` and `xset level` control which room targets
@@ -124,8 +125,8 @@ one in full. `snd settings` opens a point-and-click window for the options.
   `snd restore`) goes back to the version you had before the last update.
   `snd check_update` toggles the check at login, and `xset autoreload` reloads
   automatically when it is safe. `snd changelog` shows what changed.
-- **Diagnostics.** `snd version` shows what is installed and where it loaded
-  from. `xset debug` logs activity to a file for bug reports. `xset ascii`
+- **Diagnostics.** `snd doctor` checks the install in one screen. `snd version`
+  shows what is installed and where it loaded from. `xset debug` logs activity to a file for bug reports. `xset ascii`
   switches to plain ASCII.
 
 ---

@@ -1,10 +1,10 @@
 {
-  "version": "6.2.2.21",
+  "version": "6.2.2.22",
   "files": [
     {
       "file": "constants.lua",
-      "hash": "8317186e",
-      "size": 10379
+      "hash": "c63b7420",
+      "size": 10720
     },
     {
       "file": "util.lua",
@@ -13,8 +13,8 @@
     },
     {
       "file": "db.lua",
-      "hash": "6f317392",
-      "size": 42473
+      "hash": "fe97aa52",
+      "size": 43617
     },
     {
       "file": "settings.lua",
@@ -28,8 +28,8 @@
     },
     {
       "file": "areas.lua",
-      "hash": "74bc9908",
-      "size": 53324
+      "hash": "80a17e96",
+      "size": 84282
     },
     {
       "file": "doorkeys.lua",
@@ -53,8 +53,8 @@
     },
     {
       "file": "targets.lua",
-      "hash": "397c69ea",
-      "size": 149948
+      "hash": "fb301486",
+      "size": 154043
     },
     {
       "file": "pathing.lua",
@@ -68,13 +68,13 @@
     },
     {
       "file": "navigation.lua",
-      "hash": "678b165c",
-      "size": 98203
+      "hash": "bad52d8a",
+      "size": 107580
     },
     {
       "file": "hunting.lua",
-      "hash": "c241758e",
-      "size": 22240
+      "hash": "6d6541f0",
+      "size": 30498
     },
     {
       "file": "scanning.lua",
@@ -83,18 +83,18 @@
     },
     {
       "file": "history.lua",
-      "hash": "5a82df32",
-      "size": 51767
+      "hash": "816cf02e",
+      "size": 56556
     },
     {
       "file": "window.lua",
-      "hash": "1a05d5d2",
-      "size": 139180
+      "hash": "4397603c",
+      "size": 139752
     },
     {
       "file": "settings_popup.lua",
-      "hash": "b584d860",
-      "size": 38476
+      "hash": "62a0cbc8",
+      "size": 40976
     },
     {
       "file": "history_popup.lua",
@@ -112,9 +112,14 @@
       "size": 12578
     },
     {
+      "file": "reroll_popup.lua",
+      "hash": "d7926462",
+      "size": 14980
+    },
+    {
       "file": "help.lua",
-      "hash": "9030ced8",
-      "size": 145738
+      "hash": "2104d56e",
+      "size": 157719
     },
     {
       "file": "changelog.lua",

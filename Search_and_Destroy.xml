@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.21"
+SND_VERSION = "6.2.2.22"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -471,10 +471,12 @@ function OnPluginDisable()
     if type(xg_save_window_state) == "function" then xg_save_window_state() end
     if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
     if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
+    if type(reroll_popup_save_state) == "function" then reroll_popup_save_state() end
     if type(sp_save_state) == "function" then sp_save_state() end
     if type(hp_save_state) == "function" then hp_save_state() end
     if type(rooms_popup_destroy) == "function" then rooms_popup_destroy() end
     if type(scan_popup_destroy) == "function" then scan_popup_destroy() end
+    if type(reroll_popup_destroy) == "function" then reroll_popup_destroy() end
     if type(InfoNote) == "function" then
         InfoNote("Disabled ", "Search and Destroy")
     end
@@ -2092,6 +2094,7 @@ end
 function OnPluginSaveState()
     if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
     if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
+    if type(reroll_popup_save_state) == "function" then reroll_popup_save_state() end
     if type(xg_save_window_state) == "function" then
         xg_save_window_state()
     end
@@ -2100,8 +2103,10 @@ end
 function OnPluginClose()
     if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
     if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
+    if type(reroll_popup_save_state) == "function" then reroll_popup_save_state() end
     if type(rooms_popup_destroy) == "function" then rooms_popup_destroy() end
     if type(scan_popup_destroy) == "function" then scan_popup_destroy() end
+    if type(reroll_popup_destroy) == "function" then reroll_popup_destroy() end
     if type(xg_save_window_state) == "function" then
         xg_save_window_state()
     end
@@ -2117,8 +2122,10 @@ end
 function OnPluginDisconnect()
     if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
     if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
+    if type(reroll_popup_save_state) == "function" then reroll_popup_save_state() end
     if type(rooms_popup_destroy) == "function" then rooms_popup_destroy() end
     if type(scan_popup_destroy) == "function" then scan_popup_destroy() end
+    if type(reroll_popup_destroy) == "function" then reroll_popup_destroy() end
     if type(maze_reset) == "function" then maze_reset() end
     -- Keep a place the window was dragged to since the last save.
     if type(xg_save_window_state) == "function" then
@@ -2148,6 +2155,9 @@ function OnPluginConnect()
 end
 
 function set_speed(name, line, wildcards)
+    -- The saved choice is the truth; the global is only its mirror, and starts
+    -- as "run" on every load.
+    speed = snd_get_setting("move_speed", "run")
     if (wildcards.speed ~= "") then
         speed = wildcards.speed
     else
@@ -2157,7 +2167,10 @@ function set_speed(name, line, wildcards)
             speed = "walk"
         end
     end
-    InfoNote("Move speed:", speed)
+    snd_set_setting("move_speed", speed, false)
+    InfoNote("Move speed: ", speed, speed == "walk"
+        and " -- trips use 'mapper walkto' (no portals or recall)."
+        or  " -- trips use 'mapper goto'.")
 end
 
 -- Internal Utilities
@@ -3407,6 +3420,35 @@ local function _pwar_open_existing(path, what, handles)
     return db
 end
 
+-- Keeps the newest `keep` dated database backups (<db>.pre-migrate.<time>.bak)
+-- and removes the rest. The first one, <db>.pre-migrate.bak, holds the data as
+-- it was before any import and is never touched. Returns how many it removed.
+function pwar_prune_backups(db_path, keep)
+    if not (db_path and lfs and lfs.dir) then return 0 end
+    local dir, base = db_path:match("^(.*[/\\])([^/\\]+)$")
+    if not dir then dir, base = "./", db_path end
+    local prefix = base .. ".pre-migrate."
+    local found = {}
+    local ok = pcall(function()
+        for name in lfs.dir(dir) do
+            if name:sub(1, #prefix) == prefix then
+                local stamp = name:sub(#prefix + 1):match("^(%d+)%.bak$")
+                if stamp then found[#found + 1] = { name = name, stamp = tonumber(stamp) } end
+            end
+        end
+    end)
+    if not ok then return 0 end
+    table.sort(found, function(a, b) return a.stamp > b.stamp end)
+    local removed = 0
+    for i = (keep or 5) + 1, #found do
+        if os.remove(dir .. found[i].name) then removed = removed + 1 end
+    end
+    if removed > 0 then
+        InfoNote("SnD: removed ", removed, " older database backup(s); the newest ", keep or 5, " are kept.")
+    end
+    return removed
+end
+
 -- Copies the plugin database aside. Never overwrites an earlier backup: after
 -- a first import, that one holds the only copy of the original data.
 local function _pwar_backup(db)
@@ -3434,6 +3476,7 @@ local function _pwar_backup(db)
               ". Nothing was changed.", 0)
     end
     InfoNote("Backed up your current database to " .. path)
+    pwar_prune_backups(snd_db_file, 5)
 end
 
 local function _pwar_import(handles)
@@ -4679,6 +4722,7 @@ local _snd_modules = {
     "history_popup.lua",
     "rooms_popup.lua",
     "scan_popup.lua",
+    "reroll_popup.lua",
     "help.lua",
     "changelog.lua",
 }
@@ -4868,6 +4912,7 @@ function _snd_bootstrap(on_complete)
     if #needed == 0 then
         -- All present — load synchronously.
         _snd_load_modules()
+        _snd_modules_loaded = true
         _snd_run_seed()
         on_complete()
         return
@@ -4914,6 +4959,7 @@ function _snd_bootstrap(on_complete)
                 end
                 ColourNote("silver", "", "SnD: Download complete. Loading modules...")
                 _snd_load_modules()
+                _snd_modules_loaded = true
                 _snd_warn_if_dev_path()
                 _snd_run_seed()
                 on_complete()
@@ -5922,6 +5968,117 @@ end
 
 -- ─── ALIAS HANDLERS ───────────────────────────────────────────────────────────
 
+-- 'snd doctor': one screen that says whether this install is sound. It lives
+-- here, in the plugin file, so it still answers when a module is missing or
+-- broken -- which is when it is wanted. Everything that needs a module is
+-- checked for first.
+local function _snd_doc(ok, text, hint)
+    ColourNote(ok and "lime" or "red", "", (ok and "  [ ok ] " or "  [FAIL] ") .. text)
+    if not ok and hint then ColourNote("silver", "", "         " .. hint) end
+    return ok
+end
+
+function snd_doctor()
+    local problems = 0
+    local function check(ok, text, hint) if not _snd_doc(ok, text, hint) then problems = problems + 1 end end
+    ColourNote("silver", "", "SnD doctor -- v" .. _snd_version_str())
+
+    -- Plugin file and modules agree.
+    local stamp = rawget(_G, "SND_MODULES_VERSION")
+    check(stamp ~= nil and stamp == _snd_version_str(),
+        "modules match the plugin file (plugin v" .. _snd_version_str() ..
+            ", modules " .. (stamp and ("v" .. tostring(stamp)) or "unstamped, older than this plugin file") .. ")",
+        "Run 'snd update', or install the full release zip. A plugin file newer than its modules causes errors on load.")
+
+    local missing = {}
+    for _, fname in ipairs(_snd_modules) do
+        if not _snd_resolve(fname) then missing[#missing + 1] = fname end
+    end
+    check(#missing == 0, "all " .. #_snd_modules .. " modules are present",
+        "Missing: " .. table.concat(missing, ", ") .. ". Run 'snd update' or reinstall.")
+    check(_snd_modules_loaded == true, "modules loaded at start",
+        "They did not load when the plugin started. Run 'snd reload' and read the red lines above it.")
+    if _snd_dev_enabled then
+        ColourNote("silver", "", "  [info] the .dev file is present: modules come from the lua folder beside the plugin.")
+    end
+
+    -- The database.
+    if type(db_open) == "function" and snd_db_file then
+        local dbh
+        local ok, err = pcall(function()
+            local db = db_open()
+            dbh = db
+            local quick = "?"
+            for row in db:nrows("PRAGMA quick_check(1)") do quick = tostring(row.quick_check or row[1] or "?") end
+            check(quick == "ok", "database passes SQLite's quick check", "SQLite said: " .. quick)
+
+            local fk = 0
+            for _ in db:nrows("PRAGMA foreign_key_check") do fk = fk + 1 end
+            check(fk == 0, "no rows point at missing areas", fk .. " row(s) refer to an area that does not exist.")
+
+            local twins = 0
+            for row in db:nrows(
+                "SELECT COUNT(*) AS n FROM areas s JOIN areas r ON LOWER(r.name) = LOWER(s.name) " ..
+                "AND r.key != s.key WHERE s.source = 'stub' AND r.source != 'stub'") do
+                twins = tonumber(row.n) or 0
+            end
+            check(twins == 0, "no duplicate area rows",
+                twins .. " placeholder area(s) share a name with a real one. They are folded in when S&D next loads ('snd reload').")
+
+            local n_areas = 0
+            for row in db:nrows("SELECT COUNT(*) AS n FROM areas") do n_areas = tonumber(row.n) or 0 end
+            check(n_areas > 0, "areas are loaded (" .. n_areas .. ")", "The area list is empty. Run 'xset index areas'.")
+            db_close(db)
+            dbh = nil
+        end)
+        if dbh then pcall(db_close, dbh) end
+        if not ok then check(false, "database could be opened", tostring(err)) end
+    else
+        check(false, "database is available", "Not ready yet. Try again in a moment.")
+    end
+
+    local mapper_ok = rawget(_G, "mapper_db_file") and io.open(mapper_db_file, "r")
+    if mapper_ok then mapper_ok:close() end
+    check(mapper_ok and true or false, "the Aardwolf mapper database was found",
+        "Room lookups for quests need it. Is the Aardwolf mapper plugin installed and has it run once?")
+
+    -- Backups.
+    local info = snd_backup_info()
+    ColourNote("silver", "", "  [info] saved copy for 'snd revert': " ..
+        (info and ("v" .. info.version .. ", " .. tostring(info.date)) or "none yet"))
+
+    -- Settings that are not at their default.
+    if type(snd_settings_changed) == "function" then
+        local ok, list = pcall(snd_settings_changed)
+        if ok and #list > 0 then
+            ColourNote("silver", "", "  [info] " .. #list .. " setting(s) are not at their default:")
+            for _, s in ipairs(list) do
+                ColourNote("silver", "", string.format("           %s = %s (default %s)", s.label, s.value, s.default))
+            end
+        elseif ok then
+            ColourNote("silver", "", "  [info] every setting is at its default.")
+        end
+    end
+
+    if problems == 0 then
+        ColourNote("lime", "", "SnD doctor: nothing wrong found.")
+    else
+        ColourNote("red", "", "SnD doctor: " .. problems .. " problem(s) found.")
+    end
+end
+
+-- At load: a plugin file newer than its modules gets one clear line instead of
+-- a pile of "could not be found" errors.
+function snd_warn_if_modules_stale()
+    local stamp = rawget(_G, "SND_MODULES_VERSION")
+    if stamp == _snd_version_str() then return end
+    ColourNote("white", "red",
+        "SnD: the modules (" .. (stamp and ("v" .. tostring(stamp)) or "unstamped") ..
+        ") are not the plugin file's version (v" .. _snd_version_str() .. ").")
+    ColourNote("silver", "",
+        "SnD: run 'snd update', or install the full release zip. 'snd doctor' says more.")
+end
+
 -- Alias handler: 'snd version'.
 --
 -- Placed after the bootstrap's locals so it can report where modules are
@@ -6010,6 +6167,7 @@ do
         _snd_load_modules()
         _snd_warn_if_dev_path()
         _snd_modules_loaded = true
+        snd_warn_if_modules_stale()
     end
 end
 
@@ -6057,7 +6215,7 @@ local _snd_subroutines = {
     "roomchars_start", "scan_door_nearby", "scan_empty", "scan_end",
     "scan_location_current_room", "scan_location_nearby_room", "scan_mob", "scan_start",
     "set_mob_keyword", "set_speed", "simulate_cp",
-    "simulate_quest", "sndReload", "snd_debug_cmd", "snd_restore_cmd", "snd_revert_cmd", "snd_show_version",
+    "simulate_quest", "sndReload", "snd_debug_cmd", "snd_restore_cmd", "snd_revert_cmd", "snd_show_version", "snd_doctor", "snd_pace", "xpreview", "xset_export", "xset_import", "snd_import_mobber_cmd", "snd_zones_cmd", "snd_near_cmd", "xreroll_cmd", "xset_reroll_window", "xset_reroll_color",
     "sp_toggle", "spoof_level", "toggle_automatic_update_checking", "trigger_campaign_rewards_bonus_qp",
     "trigger_campaign_rewards_gold", "trigger_campaign_rewards_practices", "trigger_campaign_rewards_qp", "trigger_campaign_rewards_tps",
     "trigger_campaign_rewards_trains", "trigger_damage_done", "gq_won", "gq_finished", "history_gq_reward", "history_gq_mob_qp", "history_gq_info_line", "history_cp_info_line", "trigger_quest_premonition", "trigger_receive_xp",
@@ -6070,7 +6228,7 @@ local _snd_subroutines = {
     "xset_area_edit_noquest", "xset_area_edit_start", "xset_area_edit_vidblain", "xset_area_list",
     "xset_area_list_unset", "ht_here", "xset_ascii", "xset_autonav", "xset_autoreload", "xset_cols",
     "xset_con_overwrite", "xset_cp_reroll",
-    "xset_debug", "xset_express", "xset_gq_dead", "xcp_override_command", "xset_gq_nearest", "xset_kill_check", "xset_gq_refresh", "xset_gqalias", "xset_cpalias", "xset_qw_notes", "xset_window_buttons",  "xset_import_area_vars", "xset_kw",
+    "xset_debug", "xset_express", "xset_gq_dead", "xcp_override_command", "xset_feedback", "xset_favorite_star", "xset_gq_nearest", "xset_kill_check", "xset_gq_refresh", "xset_gqalias", "xset_cpalias", "xset_qw_notes", "xset_window_buttons",  "xset_import_area_vars", "xset_kw",
     "xset_kw_list", "xset_kw_fix", "xset_kw_restore",
     "xset_index_areas", "xset_index_resetlevels", "xset_level_area", "xset_level_area_reset", "xset_level_buffer",
     "xset_mark_current", "xset_mark_set", "xset_marks_delete", "xset_marks_edit",
@@ -6365,6 +6523,17 @@ end
 
         <alias match="^snd restore$" script="snd_restore_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
+        <alias match="^snd pace(?: (?&lt;arg&gt;\w+))?$" script="snd_pace" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xpreview(?: (?&lt;which&gt;\d+))?$" script="xpreview" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset export(?: (?&lt;file&gt;\S+))?$" script="xset_export" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd import (?:mobber|mobs|loot)(?: (?&lt;file&gt;.+?))?\s*$" script="snd_import_mobber_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset import (?&lt;file&gt;\S+)$" script="xset_import" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd zones(?: (?&lt;arg&gt;.+?))?\s*$" script="snd_zones_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xnear(?: (?&lt;n&gt;\d+))?\s*$" script="snd_near_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xreroll$" script="xreroll_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset rerollwin(?: (?&lt;state&gt;on|off))?$" script="xset_reroll_window" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset rerollcolor(?: (?&lt;level&gt;[1-5]|unrated)(?: (?&lt;colour&gt;.+?))?)?\s*$" script="xset_reroll_color" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd doctor$" script="snd_doctor" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^snd version$" script="snd_show_version" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias enabled="y" match="snd check_update" script="toggle_automatic_update_checking" sequence="100">
@@ -6376,7 +6545,7 @@ end
         <!-- Auto-hunt commands-->
         <alias match="^ah (?<arg>\w.+)$" script="auto_hunt" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
-        <alias match="^(?:aha|ah0)$" script="auto_hunt_abort" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^(?:aha|ah ?0)$" script="auto_hunt_abort" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^ah$" script="auto_hunt_noarg" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
@@ -6403,6 +6572,8 @@ end
 
         <alias match="^xcp (?<index>[0-9]+)$" script="xcp_arg" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
+        <alias match="^xset feedback(?: (?&lt;state&gt;\w+))?$" script="xset_feedback" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset favstar(?: (?&lt;state&gt;\w+))?$" script="xset_favorite_star" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xcp override(?: (?&lt;state&gt;\w+))?$" script="xcp_override_command" enabled="y" regexp="y" sequence="99" ignore_case="y" send_to="12"></alias>
         <alias match="^xcp mode(?: (?<option>ht|qw|off))?$" script="xcp_set_action_mode" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
@@ -6692,7 +6863,7 @@ if current_activity == "gq" then do_gq_info() else do_cp_info() end</send>
         <!-- Custom area management (non-JSON areas) -->
         <alias match="^xset area list$" script="xset_area_list" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area list unset$" script="xset_area_list_unset" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
-        <alias match="^xset area del(?:ete)? (?<key>\w+)$" script="xset_area_delete" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset area del(?:ete)? (?<key>\S.*?)\s*$" script="xset_area_delete" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) start (?<roomid>\d+)$" script="xset_area_edit_start" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) min (?<level>\d{1,3})$" script="xset_area_edit_min" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset area edit (?<key>\w+) max (?<level>\d{1,3})$" script="xset_area_edit_max" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>

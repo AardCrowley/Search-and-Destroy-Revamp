@@ -508,11 +508,16 @@ local function migration_step4_keywords(db)
     if not table_exists(db, "mob_keyword_exceptions") then return end
 
     -- Same FK requirement as step 3: stub-insert any area_name values not in areas.
+    -- Old exceptions sometimes hold an area's display name ("Chakra Spire")
+    -- rather than its key ("chakra"). Those go in under the real key; only a
+    -- name no area has becomes a stub.
     dbcheck(db, db:exec([[
         INSERT OR IGNORE INTO areas (key, name, source, difficulty)
         SELECT DISTINCT area_name, area_name, 'stub', 0
         FROM mob_keyword_exceptions
         WHERE area_name IS NOT NULL AND area_name != ''
+          AND area_name NOT IN (SELECT key FROM areas)
+          AND LOWER(area_name) NOT IN (SELECT LOWER(name) FROM areas WHERE source != 'stub')
     ]]), "step4: stub missing area zones")
 
     local before = 0
@@ -522,7 +527,13 @@ local function migration_step4_keywords(db)
 
     dbcheck(db, db:exec([[
         INSERT OR IGNORE INTO mob_keywords (char_id, zone, mob_name, keyword)
-        SELECT NULL, area_name, mob_name, keyword FROM mob_keyword_exceptions
+        SELECT NULL,
+               COALESCE((SELECT a.key FROM areas a WHERE a.key = e.area_name),
+                        (SELECT a.key FROM areas a WHERE LOWER(a.name) = LOWER(e.area_name)
+                           AND a.source != 'stub' LIMIT 1),
+                        e.area_name),
+               e.mob_name, e.keyword
+        FROM mob_keyword_exceptions e
     ]]), "step4: mob_keywords insert")
     local moved = db:changes()
 
@@ -767,6 +778,19 @@ local function add_late_columns(db)
     dbcheck(db, db:exec(
         "UPDATE areas SET maxlvl = 201 WHERE key = 'sohtwo' AND maxlvl = 175"
     ), "sohtwo level range")
+    -- One row per target finished on a campaign or global quest, with the
+    -- seconds since the one before: 'snd pace'.
+    dbcheck(db, db:exec([[
+        CREATE TABLE IF NOT EXISTS target_pace (
+            id      INTEGER PRIMARY KEY AUTOINCREMENT,
+            char_id INTEGER,
+            kind    TEXT    NOT NULL,
+            zone    TEXT    NOT NULL,
+            mob     TEXT    NOT NULL,
+            secs    INTEGER NOT NULL,
+            at      INTEGER NOT NULL
+        )
+    ]]), "create target_pace")
     if not column_exists(db, "mob_tags", "unique_mob") then
         dbcheck(db, db:exec(
             "ALTER TABLE mob_tags ADD COLUMN unique_mob INTEGER NOT NULL DEFAULT 0"

@@ -1291,3 +1291,104 @@ function print_cp_prediction()
         row.n
     ))
 end
+
+-- ─── PACE ─────────────────────────────────────────────────────────────────────
+--
+-- How long targets take. Every target finished on a campaign or global quest
+-- is stored with the seconds since the one before it, and 'snd pace' shows the
+-- average overall and by area. The first kill after a break (more than ten
+-- minutes since the last) only starts the clock: it was not the previous
+-- target's doing.
+
+local PACE_MAX_GAP = 600
+local PACE_KEEP    = 5000
+local _pace_last   = {}     -- activity -> time of its last kill
+local _pace_writes = 0
+
+function pace_record_kill(activity, zone, mob)
+    local kind = activity == "gq" and "gq" or (activity == "cp" and "cp" or nil)
+    if not kind or not zone or not mob then return end
+    local now, prev = os.time(), _pace_last[kind]
+    _pace_last[kind] = now
+    if not prev then return end
+    local secs = now - prev
+    if secs < 1 or secs > PACE_MAX_GAP then return end
+    local char_id = get_current_char_id and get_current_char_id()
+    local db = db_open()
+    db:exec(string.format(
+        "INSERT INTO target_pace (char_id, kind, zone, mob, secs, at) VALUES (%s, %s, %s, %s, %d, %d)",
+        char_id and tostring(tonumber(char_id)) or "NULL", fixsql(kind), fixsql(zone), fixsql(mob), secs, now))
+    _pace_writes = _pace_writes + 1
+    if _pace_writes % 200 == 0 then
+        db:exec("DELETE FROM target_pace WHERE id NOT IN (SELECT id FROM target_pace ORDER BY id DESC LIMIT " ..
+                PACE_KEEP .. ")")
+    end
+    db_close(db)
+end
+
+function pace_clock(secs)
+    secs = math.floor((secs or 0) + 0.5)
+    return string.format("%d:%02d", math.floor(secs / 60), secs % 60)
+end
+
+-- 'snd pace [cp|gq|areas]'
+function snd_pace(name, line, wildcards)
+    local arg = Trim(tostring(wildcards and wildcards.arg or "")):lower()
+    local kind = (arg == "cp" or arg == "gq") and arg or nil
+    if arg ~= "" and arg ~= "areas" and not kind then
+        UsageNote("SnD: Usage: snd pace [cp|gq|areas]")
+        return
+    end
+    local char_id = get_current_char_id and get_current_char_id()
+    local who = char_id and (" AND char_id = " .. tonumber(char_id)) or ""
+    local db = db_open()
+    local totals = {}
+    for r in db:nrows("SELECT kind, COUNT(*) AS n, AVG(secs) AS avg, MIN(secs) AS lo, MAX(secs) AS hi " ..
+                      "FROM target_pace WHERE 1=1" .. who .. " GROUP BY kind ORDER BY kind") do
+        totals[#totals + 1] = r
+    end
+    if #totals == 0 then
+        db_close(db)
+        InfoNote("SnD: no pace data yet. It builds up as you finish targets on campaigns and global quests.")
+        return
+    end
+    local sep = string.rep("-", 62)
+    ColourNote("#E0E0E0", "", sep)
+    ColourNote(NOTE_COLORS and NOTE_COLORS.INFO_HIGHLIGHT or "white", "", " Pace: time between finished targets")
+    ColourNote("#E0E0E0", "", sep)
+    for _, t in ipairs(totals) do
+        local per_hour = (t.avg or 0) > 0 and (3600 / t.avg) or 0
+        ColourNote("#E0E0E0", "", string.format(" %-4s %5d targets   average %s   fastest %s   slowest %s   ~%d/hour",
+            t.kind == "cp" and "cp" or "gq", t.n, pace_clock(t.avg), pace_clock(t.lo), pace_clock(t.hi), per_hour))
+    end
+    local kind_sql = kind and (" AND kind = " .. fixsql(kind)) or ""
+    local rows = {}
+    for r in db:nrows("SELECT zone, COUNT(*) AS n, AVG(secs) AS avg FROM target_pace WHERE 1=1" ..
+                      who .. kind_sql .. " GROUP BY zone HAVING n >= 3 ORDER BY avg DESC") do
+        rows[#rows + 1] = r
+    end
+    db_close(db)
+    if #rows == 0 then
+        ColourNote("#E0E0E0", "", sep)
+        InfoNote("SnD: areas appear here once you have three targets in them.")
+        return
+    end
+    local show = (arg == "areas") and #rows or 8
+    ColourNote("#E0E0E0", "", sep)
+    ColourNote("#E0E0E0", "", " Slowest areas" .. (kind and (" (" .. kind .. ")") or "") .. " -- time per target")
+    for i = 1, math.min(show, #rows) do
+        local r = rows[i]
+        ColourNote("#E0E0E0", (i % 2 == 0) and "#000040" or "",
+            string.format("  %-24s %5d targets   %s", ellipsify(tostring(r.zone), 24), r.n, pace_clock(r.avg)))
+    end
+    if arg ~= "areas" and #rows > show then
+        ColourNote("#E0E0E0", "", " Fastest areas")
+        for i = #rows, math.max(show + 1, #rows - 4), -1 do
+            local r = rows[i]
+            ColourNote("#E0E0E0", "", string.format("  %-24s %5d targets   %s",
+                ellipsify(tostring(r.zone), 24), r.n, pace_clock(r.avg)))
+        end
+    end
+    ColourNote("#E0E0E0", "", sep)
+    InfoNote("SnD: 'snd pace areas' lists them all; 'snd pace cp' or 'snd pace gq' narrows it. Gaps over ten minutes are left out.")
+end

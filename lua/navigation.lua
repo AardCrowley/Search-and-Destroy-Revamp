@@ -349,7 +349,15 @@ local function no_path_to_mob(t)
     fall_back_to_area(t.arid)
 end
 
+-- 'xset speed walk': plain walking for every trip that does not ask for a
+-- speed itself. 'run' (the default) is the mapper's usual goto.
+local function chosen_speed()
+    if snd_get_setting("move_speed", "run") == "walk" then return "walk" end
+    return nil
+end
+
 function do_mapper_goto(rmid, speed, arid)
+    speed = speed or chosen_speed()
     if held_back(rmid) then
         fall_back_to_area(arid, rmid)
         return
@@ -520,6 +528,19 @@ end
 
 -- ─── GO / NX / NX- ───────────────────────────────────────────────────────────
 
+-- Outer Space (sohtwo) is a field of rooms that are all called "Outer Space".
+-- A target there is "somewhere in Outer Space", and a player already standing
+-- in one of them is where the search begins: running back to the start of the
+-- zone first only wastes the walk.  Other areas are left alone, because a name
+-- repeated in an ordinary area can mean a different room.
+function already_in_target_space(arid, room_name)
+    if arid ~= "sohtwo" and arid ~= "soh" then return false end
+    if tostring(room_name or ""):lower() ~= "outer space" then return false end
+    if gmcp("room.info.zone") ~= "sohtwo" then return false end
+    local here = strip_colours(gmcp("room.info.name") or ""):lower()
+    return here == "outer space"
+end
+
 -- Alias handler: 'go [<index>]'
 -- With no index: navigate to gotoList[1] if the list is populated; otherwise
 --   navigate to the current CP/GQ/quest target (room-link-aware).
@@ -540,6 +561,12 @@ function goto_number(name, line, wildcards)
     end
     gotoIndex = idx
     local dest = gotoList[gotoIndex]
+    -- A bare 'go' while already in the target's Outer Space stays put.
+    if dest and not tonumber(wildcards.index) and type(current_target) == "table"
+    and already_in_target_space(current_target.area or gotoArea, current_target.room_name) then
+        InfoNote("SnD: You are already in Outer Space (sohtwo); not going back to the zone start. 'go <n>' or 'nx' still move you.")
+        return
+    end
     if dest then
         if not tonumber(dest) then
             set_going_to_room(get_start_room(dest, true))
@@ -1308,6 +1335,16 @@ function xcp_goto_target(index)
             rid = tostring(gotoList[1])
         end
 
+        -- Already in Outer Space: start from here, not from the zone's entrance.
+        local here = tostring(gmcp("room.info.num"))
+        if already_in_target_space(t.arid, t.roomName)
+        and not (t.pinned_room and rid and rid ~= here) then
+            next_room = here
+            InfoNote("SnD: You are already in Outer Space (sohtwo); searching from here instead of the zone start.")
+            if arrival then arrival() end
+            return
+        end
+
         if rid then
             -- A room-CP target can have a configured 'xset rlink' too, the
             -- same way an express target can (see above) -- go_to_current_target
@@ -1380,12 +1417,42 @@ function xcp_noarg()
     for i, mob in ipairs(main_target_list) do
         if mob.is_dead == "no" and not mob.player_killed
         and (mob.link_type == "area" or mob.link_type == "room") then
+            if i > 1 and feedback_on() then
+                local d, k, u = 0, 0, 0
+                for j = 1, i - 1 do
+                    local e = main_target_list[j]
+                    if e.player_killed then k = k + 1
+                    elseif e.is_dead == "yes" then d = d + 1
+                    else u = u + 1 end
+                end
+                local parts = {}
+                if d > 0 then parts[#parts + 1] = d .. " dead" end
+                if k > 0 then parts[#parts + 1] = k .. " killed" end
+                if u > 0 then parts[#parts + 1] = u .. " with no known location" end
+                InfoNote("SnD: xcp skipped " .. table.concat(parts, ", ") ..
+                         " -- going to '" .. tostring(mob.mob) .. "' (row " .. i .. ").")
+            end
             xcp_goto_target(i)
             if type(xg_draw_window) == "function" then xg_draw_window() end
             return
         end
     end
     InfoNote("\nSnD: 'xcp' aborted — no reachable targets (all dead or location unknown).\n")
+end
+
+-- 'xset feedback': the short notes that say why S&D did something other than
+-- what was typed (which targets xcp skipped). On by default. Failures and
+-- anything that needs an answer are always said.
+function feedback_on()
+    return snd_get_setting("feedback", "on") == "on"
+end
+
+function xset_feedback(name, line, wildcards)
+    local state = toggle_with_default("feedback", "on", wildcards, "xset feedback")
+    if not state then return end
+    InfoNote(state == "on"
+        and "SnD: feedback ON -- S&D says when xcp skips a target and why."
+        or  "SnD: feedback OFF -- those notes are not shown. Failures still are.")
 end
 
 -- 'xcp <n>' on the list. A live row is gone to. A dead row is too when
@@ -1401,6 +1468,9 @@ function xcp_go_index(index)
         return
     end
     local killed = row.player_killed
+    DebugNote(string.format("SnD: xcp %d '%s': dead=%s killed=%s override=%s",
+        index, tostring(row.mob), tostring(row.is_dead), tostring(killed == true),
+        xcp_override_on() and "on" or "off"))
     if not killed and (row.is_dead ~= "yes" or xcp_hunts_dead(row)) then
         if row.link_type == "unknown" then
             -- 'go' and 'nx' must not carry on with the last mob's rooms.
@@ -1418,9 +1488,11 @@ function xcp_go_index(index)
         -- somewhere S&D can go.
         if e.is_dead == "no" and not e.player_killed
         and (e.link_type == "area" or e.link_type == "room") then
-            InfoNote("\nSnD: '" .. tostring(row.mob) .. "' is " ..
-                     (killed and "already killed" or "dead") ..
-                     " -- going to '" .. tostring(e.mob) .. "' instead.\n")
+            if feedback_on() then
+                InfoNote("\nSnD: '" .. tostring(row.mob) .. "' is " ..
+                         (killed and "already killed" or "dead") ..
+                         " -- going to '" .. tostring(e.mob) .. "' instead.\n")
+            end
             xcp_goto_target(j)
             if type(xg_draw_window) == "function" then xg_draw_window() end
             return
@@ -2292,5 +2364,142 @@ function xset_level_area_reset(name, line, wildcards)
     else
         snd_set_setting("area_level_overrides", new, true)
         InfoNote(string.format("SnD: Level override for '%s' cleared.", arid))
+    end
+end
+
+-- ─── ROUTE PREVIEW ───────────────────────────────────────────────────────────
+--
+-- 'xpreview [n]': says how S&D would get you to a target, and moves nothing.
+-- With no number it is the current target; with one, row n of the list.
+
+local function preview_room_facts(rooms)
+    local info = {}
+    if not mapper_db_file or mapper_db_file == "" or #rooms == 0 then return info end
+    pcall(function()
+        local mapdb = sqlite3.open(mapper_db_file)
+        if not mapdb then return end
+        local ids = {}
+        for _, r in ipairs(rooms) do
+            if tonumber(r) then ids[#ids + 1] = fixsql(tostring(tonumber(r))) end
+        end
+        if #ids > 0 then
+            for row in mapdb:nrows("SELECT uid, name, area FROM rooms WHERE uid IN (" ..
+                                   table.concat(ids, ",") .. ")") do
+                info[tostring(row.uid)] = { name = row.name, area = row.area }
+            end
+        end
+        mapdb:close()
+    end)
+    return info
+end
+
+-- The room a trip to this row or target would head for, and what it is.
+local function preview_destination(t, from_current)
+    local rid, kind
+    if from_current then
+        rid = tonumber(t.roomid)
+        if (not rid or rid <= 0) and gotoList and tonumber(gotoList[gotoIndex or 1]) then
+            rid = tonumber(gotoList[gotoIndex or 1])
+        end
+        kind = "its room"
+        if not rid or rid <= 0 then rid = get_start_room(t.area, false); kind = "the start of its area" end
+    else
+        rid = (t.link_type == "room") and tonumber(t.roomid) or nil
+        kind = "its room"
+        if not rid or rid <= 0 then rid = get_start_room(t.arid, false); kind = "the start of its area" end
+    end
+    return rid, kind
+end
+
+function xpreview(name, line, wildcards)
+    local n = tonumber(wildcards and wildcards.which)
+    local t, label, rid, kind
+    if n then
+        t = main_target_list[n]
+        if not t then
+            InfoNote("SnD: xpreview: there is no row " .. n .. ".")
+            return
+        end
+        label = tostring(t.mob)
+        rid, kind = preview_destination(t, false)
+    else
+        if not current_target then
+            InfoNote("SnD: xpreview: no target. Give a row number, or pick a target first.")
+            return
+        end
+        t, label = current_target, tostring(current_target.name or "the target")
+        rid, kind = preview_destination(t, true)
+    end
+    if not rid then
+        InfoNote("SnD: xpreview: no room is known for '" .. label .. "', so there is no route to show.")
+        return
+    end
+
+    local here = tonumber(gmcp("room.info.num"))
+    if not here then
+        InfoNote("SnD: xpreview: your location is not known yet.")
+        return
+    end
+
+    InfoNote("\nSnD: route preview to '" .. label .. "' (nothing is moved)")
+    local near = find_room_link_near(rid)
+    local aim = rid
+    if near then
+        aim = tonumber(near) or rid
+        InfoNote("  a room link is set for room " .. rid .. ": the trip goes to its near side, room " ..
+                 aim .. ", first.")
+    end
+    if type(is_maze_room) == "function" and is_maze_room(rid) then
+        InfoNote("  room " .. rid .. " is in a maze" ..
+                 (snd_get_setting("maze_guide", "on") == "on"
+                  and "; S&D guides you through it ('mstep', 'maze guide')." or "."))
+    end
+    if type(is_vidblain_area) == "function" and is_vidblain_area(rid) then
+        InfoNote("  the destination is in Vidblain: S&D uses its Vidblain route.")
+    end
+    if here == aim then
+        InfoNote("  you are already in room " .. aim .. ".")
+        return
+    end
+
+    local steps = type(snd_bfs_path) == "function" and snd_bfs_path(here, aim) or nil
+    if not steps then
+        InfoNote("  no route from room " .. here .. " to room " .. aim ..
+                 " is known to the mapper (level limits, a closed area, or a maze in between).")
+        InfoNote("  'go' would still try; S&D would fall back to the area start or a maze takeover.")
+        return
+    end
+
+    local rooms = { here, aim }
+    local uses_portal, uses_recall, mazes = false, false, {}
+    for _, s in ipairs(steps) do
+        rooms[#rooms + 1] = s.room
+        local via = tostring(s.via or "")
+        if via:find("portal", 1, true) then uses_portal = true end
+        if via:find("recall", 1, true) then uses_recall = true end
+        if type(is_maze_room) == "function" and is_maze_room(s.room) then mazes[#mazes + 1] = s.room end
+    end
+    local facts = preview_room_facts(rooms)
+    local function describe(r)
+        local f = facts[tostring(r)]
+        return f and string.format("%s (%s, %s)", tostring(r), tostring(f.name or "?"), tostring(f.area or "?"))
+                  or tostring(r)
+    end
+    local seen, areas = {}, {}
+    for _, s in ipairs(steps) do
+        local f = facts[tostring(s.room)]
+        if f and f.area and not seen[f.area] then seen[f.area] = true; areas[#areas + 1] = f.area end
+    end
+
+    InfoNote(string.format("  from room %s", describe(here)))
+    InfoNote(string.format("  to   room %s -- %s", describe(aim), kind))
+    InfoNote(string.format("  %d step(s)%s%s", #steps,
+        uses_portal and ", starts with a portal" or "", uses_recall and ", starts with a recall" or ""))
+    if #areas > 1 then InfoNote("  crosses areas: " .. table.concat(areas, " -> ")) end
+    if #mazes > 0 then
+        InfoNote("  passes through " .. #mazes .. " maze room(s); their exits change when the area repops.")
+    end
+    if snd_get_setting("move_speed", "run") == "walk" then
+        InfoNote("  speed is 'walk' ('xset speed'): the trip uses walkto, so no portal or recall.")
     end
 end

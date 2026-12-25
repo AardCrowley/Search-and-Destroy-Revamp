@@ -1172,6 +1172,9 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
                     and is_express_target(entry)
 
     local cx = c.mob
+    if type(favorite_star_for) == "function" and favorite_star_for(entry.arid) then
+        cx = cx + WindowText(win, FONT_ID, "\226\152\133 ", cx, ty, 0, 0, EXPRESS_GOLD, true)
+    end
     if entry.unlikely then
         cx = cx + WindowText(win, FONT_ID, "(U) ", cx, ty, 0, 0, P.muted, false)
     end
@@ -1239,11 +1242,15 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
 
     -- ── Dest column ───────────────────────────────────────────────────────────
     local dest_str, dest_clr, room_row
-    if entry.link_type == "area" then
+    -- An express target goes to a room, so the room is what it shows.
+    local rlabel = (entry.link_type == "room" or (express and entry.link_type == "area"))
+                   and type(target_room_label) == "function" and target_room_label(entry)
+                   or entry.roomName
+    if entry.link_type == "area" and not (express and rlabel) then
         dest_str = tostring(entry.arid or "?")
         dest_clr = P.muted
-    elseif entry.link_type == "room" then
-        dest_str = (entry.roomName or "?") .. " (" .. (entry.arid or "?") .. ")"
+    elseif entry.link_type == "room" or entry.link_type == "area" then
+        dest_str = (rlabel or "?") .. " (" .. (entry.arid or "?") .. ")"
         room_row = true
         dest_clr = rgb(125, 195, 140)
     else
@@ -1275,7 +1282,7 @@ local function draw_target_row(entry, index, row_x, row_y, row_h, row_right)
     local dest_avail  = rx - ax - 4
     dest_avail = math.max(0, dest_avail)
     local dest_shown = room_row
-        and xg_room_dest_px(win, FONT_ID, entry.roomName or "?", entry.arid or "?", dest_avail)
+        and xg_room_dest_px(win, FONT_ID, rlabel or "?", entry.arid or "?", dest_avail)
         or fit_text(win, FONT_ID, dest_str, dest_avail)
     ax = ax + WindowText(win, FONT_ID, dest_shown,
                          ax, ty, 0, 0, dest_clr, false)
@@ -2702,6 +2709,7 @@ end
 function xset_winreset()
     xg_create_window()
     if scan_popup_reset then scan_popup_reset() end
+    if reroll_popup_reset then reroll_popup_reset() end
     if rooms_popup_reset then rooms_popup_reset() end
     if hp_reset_position then hp_reset_position() end
     if sp_reset_position then sp_reset_position() end

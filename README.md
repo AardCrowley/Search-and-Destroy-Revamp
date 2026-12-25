@@ -305,6 +305,16 @@ persistent.
 | `xset pathing` | Control campaign route optimization and express mob ordering |
 | `xset favorites` | List the targets of your favorite areas first, whatever the route |
 | `xset doorkeys` | Turn the automatic key lookup at locked doors on or off |
+| `snd doctor` | Check this install: modules, database, mapper, and every setting that is not at its default |
+| `snd pace [cp\|gq\|areas]` | How long your targets take, overall and by area |
+| `xpreview [n]` | Show the route to the current target, or row n, without moving |
+| `xreroll` | Oracle: open the Campaign Reroll window (game order, colored by difficulty); `xset rerollwin on\|off`, `xset rerollcolor <1-5\|unrated> <color>` |
+| `xnear [n]` | Find a mob to hunt near a target that cannot be hunted (same room first, then closest); `xnear <n>` auto-hunts it |
+| `snd zones [mobs\|rooms\|level] [text]` | List every area with its level range and how many mobs and rooms are on record |
+| `snd import mobber [file]` | Bring in a mobber.db, mobs.db or Mob Logger loot.db: mob locations, area ranges and hand-set keywords (adds only) |
+| `xset export [name]` / `xset import <name>` | Write your area edits, keywords, level rooms and favorites to a file, or read one back |
+| `xset favstar [on\|off]` | Mark the rows of favorite areas with a star |
+| `xset feedback [on\|off]` | Say why `xcp` skipped targets |
 | `snd stats` | Per-level stats, a daily summary, or area kill counts; add `win` to open them in a window |
 | `snd history` | Your recent campaigns, quests and global quests; add `win` for the statistics window |
 | `xset buttons` | Show or hide the row of command buttons under the title bar |
@@ -364,6 +374,17 @@ read [changelog.md](changelog.md).
   you killed yourself is never gone after again.
 * **Favorite areas.** Mark them with `xset area edit <key> favorite on`, and
   with `xset favorites on` their targets are always listed first.
+* **`snd doctor`** checks the install in one screen (modules match the plugin
+  file, database, mapper, settings that are off their defaults) and says what to
+  do about anything wrong. A plugin file newer than its modules now says so when
+  it loads instead of failing with "could not be found".
+* **`snd pace`** shows how long your targets take, overall and by area.
+  **`xpreview [n]`** shows the route to a target without moving.
+  **`xset export`** and **`xset import`** share your area edits, keywords, level
+  rooms and favorites between characters or players.
+* **Favorite areas get a star** (`xset favstar`), and **`xset feedback`** says
+  when `xcp` skips targets. `xset speed walk` now really walks. Database
+  backups keep the newest five.
 * **Two mobs, one name.** `xset mob levelroom <mob> <min>-<max>` gives each its
   own room by campaign level.
 * **Automatic mstep** (`xset mstep auto`) walks mazes for you, with `mstep exit`

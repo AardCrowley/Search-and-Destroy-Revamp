@@ -1,3 +1,102 @@
+# v6.2.2.22
+
+## Added
+
+- **`snd doctor`.** One screen that checks the install: the modules match the
+  plugin file's version, every module is present and loaded, the database
+  passes SQLite's quick check and has no rows pointing at missing areas or
+  duplicate areas, the areas list and the mapper database are there, and what
+  `snd revert` would restore. It lists every setting that is not at its default,
+  and tells you what to do about each failure. It lives in the plugin file, so
+  it still answers when a module will not load.
+- **A plugin file newer than its modules says so.** Each release stamps its
+  modules with the version. When the plugin file loads and they differ, S&D
+  prints one line saying to run `snd update` or reinstall, instead of a pile of
+  "could not be found" errors.
+- **`snd pace`.** Every target you finish on a campaign or global quest is
+  stored with the time since the one before. `snd pace` shows the average,
+  fastest, slowest and targets per hour, then the areas that cost the most time
+  per target; `snd pace cp`, `gq` or `areas` narrows or widens it. Breaks of
+  over ten minutes are not counted.
+- **`xpreview [n]`.** Shows how S&D would get you to the current target, or row
+  n of the list: the room it heads for, how many steps, whether it starts with a
+  portal or recall, the areas crossed, mazes on the way, and a room link's near
+  side. Nothing is sent to the game.
+- **`xset export` and `xset import`.** Writes the areas you edited, favorite and
+  long-repop areas, mob keywords and level rooms to a text file in the plugin
+  folder, and reads one back on another character or install. Importing only
+  adds and updates, and a base area takes only its difficulty rating.
+- **`snd import mobber [file]` and `snd import loot [file]`.** Brings the data
+  of mobber (mobber.db, or the older mobs.db) and the Mob Logger (loot.db) into
+  S&D: where each mob was seen, each area's level range, and the keywords
+  somebody set by hand. Mobber's automatic guesses are not carried over. It
+  only adds, never changes what S&D has, and only reads the file you name.
+- **Campaign Reroll window for Oracles.** The game numbers campaign targets in
+  the order its premonition listed them, not the route order S&D's window uses.
+  `xreroll` (and the premonition itself, automatically) opens a window listing
+  them in the game's order, colored by difficulty (the mob's own rating, else
+  its area's) with your usual pace in that area. Click a row, then Reroll.
+  Colors are in the settings window ("Colors -- Campaign Reroll") or
+  `xset rerollcolor <1-5|unrated> <color>`; `xset rerollwin on|off` turns the
+  automatic opening off. The window closes as soon as the one reroll is used.
+- **Already in Outer Space (sohtwo)? `xcp` and a bare `go` work from where you
+  are** instead of walking back to the start of the zone first. Only for a
+  target "in Outer Space" while standing in an Outer Space room; `go <n>` and
+  `nx` still move you.
+- **Express and pinned targets in an area quest show `Room (areakey)`** in the
+  window and the printed list, not `? (areakey)`: the room's name is looked up
+  from the mapper.
+- **`xnear` finds a mob to hunt near a target that cannot be hunted** (such as
+  a campaign mob). It lists the other mobs seen in the target's room whose
+  keyword would not also pick the target; with none, the mobs seen closest to
+  it, nearest first. `xnear <n>` auto-hunts item n and keeps your target.
+- **`snd zones [mobs|rooms|level] [text]`.** Lists every area with its level
+  range, how many mobs and rooms S&D has on record there, and whether it has a
+  start room. Sort it, or give a word to narrow it to matching areas.
+- **Favorite areas carry a star** in the window (and `[*]` in the printed list).
+  `xset favstar on|off`, also in the settings window under Pathing.
+- **`xset feedback on|off`** (on by default, in settings under Behavior). Bare
+  `xcp` says how many dead, killed or unreachable targets it skipped, and
+  `xcp <n>` says when it swapped a dead row for the next live one. Off keeps
+  them quiet; failures are always said.
+- `xcp <n>` writes a debug line (`dead=`, `killed=`, `override=`) so a report
+  about the wrong target can be read at a glance.
+
+## Changed
+
+- **Database backups keep the newest five.** The dated copies a Pwar import
+  makes (`<db>.pre-migrate.<time>.bak`) are pruned to the five most recent. The
+  first copy, from before any import, is never removed. The file backup for
+  `snd revert` still keeps one earlier version.
+- **`xset speed walk` now walks.** The flag was only a note before. It is saved
+  per character, and every trip that does not ask for a speed itself uses
+  `mapper walkto`.
+- **Duplicate area rows are folded into the real area.** When the areas table
+  holds a placeholder with the same name as a real area, its keywords, kills,
+  sightings and the rest move to the real key and the placeholder is removed,
+  once, the next time S&D loads. Keywords the real area already has are kept
+  as they were, and a placeholder with no real twin is left alone.
+
+## Fixed
+
+- **"No rooms found." for a quest whose room `go` could reach.** The quest code
+  found the room, but searched for it under the wrong area, so the room list
+  came up empty. Two things fed it a wrong area. An area can have a second
+  row, made by an old keyword exception that named the area by its display name
+  ("Chakra Spire") instead of its key ("chakra"), and the name lookup picked
+  that row. And when the game's area name is not the one S&D has on file (the
+  game now says "Wayfarer's Caravan" where S&D has "Gypsy Caravan"), the area
+  stayed the display name. The quest target now takes the area from the room the
+  mapper found, and the name lookup prefers the real area over a stub.
+- **`xset area del` could not take an area key with spaces**, which is exactly
+  what a stray placeholder area has. It takes the whole rest of the line now.
+- **`ah 0` did nothing.** Only `ah0` and `aha` aborted auto-hunt; `ah 0` is the
+  same now.
+- **Keyword migration filed display names as new areas.** Step 4 turned every
+  area name an old exception held into a placeholder area, even when a real area
+  had that name. It now files the keywords under the real key and only makes a
+  placeholder for a name no area has.
+
 # v6.2.2.21
 
 ## Fixed

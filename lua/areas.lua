@@ -73,13 +73,91 @@ function get_start_room(arid, exact)
     return rid and tonumber(rid) or nil
 end
 
+-- Tables whose rows belong to an area, and the column that names it.
+local AREA_OWNED = {
+    { "mob_keywords", "zone" }, { "mob_sightings", "zone" }, { "mob_kills", "zone" },
+    { "maze_rooms", "zone" }, { "mob_tags", "zone" }, { "mob_duplicates", "arid" },
+}
+
+-- A stub area is one the keyword migration made out of a display name
+-- ("Chakra Spire" as a key) when the real area ("chakra") has the same name.
+-- Moves what was filed under the stub to the real key and drops the stub.
+-- Returns how many stubs were folded in. Safe to run any number of times.
+function repair_stub_areas(db)
+    local pairs_found = {}
+    for row in db:nrows(
+        "SELECT s.key AS stub, r.key AS real FROM areas s " ..
+        "JOIN areas r ON LOWER(r.name) = LOWER(s.name) AND r.key != s.key " ..
+        "WHERE s.source = 'stub' AND r.source != 'stub' " ..
+        "ORDER BY s.key, r.key"
+    ) do
+        if not pairs_found[row.stub] then pairs_found[row.stub] = row.real end
+    end
+    local count, moved = 0, 0
+    for stub, real in pairs(pairs_found) do
+        -- One stub at a time, all or nothing: a busy database must not leave
+        -- rows deleted that were never moved.
+        local good = db:exec("SAVEPOINT snd_stub") == 0
+        local moved_here = 0
+        for _, t in ipairs(AREA_OWNED) do
+            if not good then break end
+            local tbl, col = t[1], t[2]
+            -- Rows the real area already has stay as they are.
+            local okp = pcall(function()
+                local function run(sql) if db:exec(sql) ~= 0 then error("stub repair: " .. tostring(db:errmsg())) end end
+                if tbl == "mob_keywords" then
+                    -- char_id is NULL for global keywords and NULLs never
+                    -- collide in the UNIQUE index, so this is checked here.
+                    run("DELETE FROM mob_keywords WHERE zone = " .. fixsql(stub) ..
+                            " AND EXISTS (SELECT 1 FROM mob_keywords k WHERE k.zone = " .. fixsql(real) ..
+                            " AND k.mob_name = mob_keywords.mob_name AND k.char_id IS mob_keywords.char_id)")
+                end
+                run("UPDATE OR IGNORE " .. tbl .. " SET " .. col .. " = " .. fixsql(real) ..
+                    " WHERE " .. col .. " = " .. fixsql(stub))
+                if tbl == "mob_keywords" then moved_here = moved_here + (db:changes() or 0) end
+                run("DELETE FROM " .. tbl .. " WHERE " .. col .. " = " .. fixsql(stub))
+            end)
+            if not okp then good = false end
+        end
+        if good then
+            good = pcall(function()
+                if db:exec("DELETE FROM areas WHERE key = " .. fixsql(stub) .. " AND source = 'stub'") ~= 0 then
+                    error("stub repair: " .. tostring(db:errmsg()))
+                end
+            end)
+        end
+        if good then
+            db:exec("RELEASE snd_stub")
+            count, moved = count + 1, moved + moved_here
+        else
+            db:exec("ROLLBACK TO snd_stub"); db:exec("RELEASE snd_stub")
+        end
+    end
+    if count > 0 and type(InfoNote) == "function" then
+        InfoNote(string.format("SnD: folded %d duplicate area row(s) into the real areas (%d keyword(s) moved).",
+                               count, moved))
+    end
+    return count
+end
+
 -- Build (or rebuild) the in-memory area name → key cross-reference from the DB.
 -- Called once at plugin load; safe to call again after areas table changes.
+--
+-- Two rows can share a name: the real area and a stub that an old keyword
+-- exception filed under the display name. The real one wins, whichever order
+-- the rows come in.
 function build_area_name_xref()
     _area_xref = {}
     local db = db_open()
-    for row in db:nrows("SELECT key, name FROM areas") do
-        _area_xref[row.name:lower()] = row.key
+    if type(repair_stub_areas) == "function" then pcall(repair_stub_areas, db) end
+    local from_stub = {}
+    for row in db:nrows("SELECT key, name, source FROM areas") do
+        local lc = row.name:lower()
+        local is_stub = row.source == "stub"
+        if _area_xref[lc] == nil or (from_stub[lc] and not is_stub) then
+            _area_xref[lc] = row.key
+            from_stub[lc] = is_stub
+        end
     end
     db_close(db)
 end
@@ -1335,4 +1413,544 @@ function check_zone_known(zone)
             15
         )
     end
+end
+
+-- ─── EXPORT / IMPORT ──────────────────────────────────────────────────────────
+--
+-- 'xset export [name]' writes what you have set up to a plain text file in the
+-- plugin folder, and 'xset import <name>' reads one back, on this character or
+-- another, or on another player's install. It carries the areas you edited,
+-- favorites, long-repop areas, keywords and level rooms -- not kill history or
+-- sightings, which are yours alone. Importing only ever adds or updates; it
+-- never removes anything.
+
+local EXPORT_VERSION = 1
+local EXPORT_DEFAULT = "snd_export"
+
+local function export_esc(s)
+    s = tostring(s == nil and "" or s)
+    return (s:gsub("[%%|\r\n]", function(c) return string.format("%%%02X", c:byte()) end))
+end
+
+local function export_unesc(s)
+    return (tostring(s):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+local function export_split(line)
+    local out = {}
+    for field in (line .. "|"):gmatch("([^|]*)|") do out[#out + 1] = export_unesc(field) end
+    return out
+end
+
+-- The file name: letters, digits, dashes and underscores only, so that a name
+-- can never point outside the plugin folder.
+local function export_path(name)
+    name = tostring(name or ""):match("^%s*(.-)%s*$")
+    if name == "" then name = EXPORT_DEFAULT end
+    if not name:match("^[%w_%-]+$") then return nil end
+    return GetPluginInfo(GetPluginID(), 20) .. name .. ".txt", name
+end
+
+local function csv_list(setting)
+    local out = {}
+    for key in tostring(snd_get_setting(setting, "") or ""):gmatch("[^,]+") do out[#out + 1] = key end
+    table.sort(out)
+    return out
+end
+
+-- Lines of the export, as an array of strings.
+function snd_export_lines()
+    local lines = { "# S&D export v" .. EXPORT_VERSION .. " (S&D " .. tostring(snd_version()) .. ")" }
+    local db = db_open()
+    for r in db:nrows(
+        "SELECT key, name, minlvl, maxlvl, lock, start_room, noquest, vidblain, difficulty, source " ..
+        "FROM areas WHERE updated_at IS NOT NULL ORDER BY key") do
+        lines[#lines + 1] = table.concat({ "area", export_esc(r.key), export_esc(r.name),
+            r.minlvl, r.maxlvl, r.lock, r.start_room or "", r.noquest, r.vidblain,
+            r.difficulty, export_esc(r.source) }, "|")
+    end
+    local char_id = get_current_char_id and get_current_char_id()
+    local kw = "SELECT zone, mob_name, keyword FROM mob_keywords WHERE char_id IS NULL" ..
+               (char_id and (" OR char_id = " .. tonumber(char_id)) or "") ..
+               " ORDER BY zone, mob_name"
+    for r in db:nrows(kw) do
+        lines[#lines + 1] = table.concat({ "keyword", export_esc(r.zone),
+            export_esc(r.mob_name), export_esc(r.keyword) }, "|")
+    end
+    pcall(function()
+        for r in db:nrows("SELECT mob, zone, min_level, max_level, roomid FROM mob_level_rooms ORDER BY zone, mob") do
+            lines[#lines + 1] = table.concat({ "levelroom", export_esc(r.zone), export_esc(r.mob),
+                r.min_level, r.max_level, r.roomid }, "|")
+        end
+    end)
+    db_close(db)
+    local fav = csv_list("favorite_areas")
+    if #fav > 0 then lines[#lines + 1] = "favorites|" .. export_esc(table.concat(fav, ",")) end
+    local lr = csv_list("gq_longrepop_areas")
+    if #lr > 0 then lines[#lines + 1] = "longrepop|" .. export_esc(table.concat(lr, ",")) end
+    return lines
+end
+
+function xset_export(name, line, wildcards)
+    local path, shown = export_path(wildcards and wildcards.file)
+    if not path then
+        UsageNote("SnD: a name for 'xset export' is letters, digits, - and _ only.")
+        return
+    end
+    local lines = snd_export_lines()
+    local f = io.open(path, "wb")
+    if not f then
+        UsageNote("SnD: could not write " .. path)
+        return
+    end
+    f:write(table.concat(lines, "\n"), "\n")
+    f:close()
+    local counts = {}
+    for i = 2, #lines do
+        local kind = lines[i]:match("^(%a+)|")
+        counts[kind] = (counts[kind] or 0) + 1
+    end
+    InfoNote(string.format("SnD: exported %d area(s), %d keyword(s), %d level room(s)%s%s to %s",
+        counts.area or 0, counts.keyword or 0, counts.levelroom or 0,
+        counts.favorites and ", favorites" or "", counts.longrepop and ", long-repop areas" or "", path))
+    InfoNote("SnD: copy that file to another install and run 'xset import " .. shown .. "' there.")
+end
+
+-- Applies export lines. Returns a table of counts, or nil and a reason.
+function snd_import_lines(lines)
+    if not lines[1] or not lines[1]:match("^# S&D export v(%d+)") then
+        return nil, "that is not an S&D export file"
+    end
+    local version = tonumber(lines[1]:match("^# S&D export v(%d+)"))
+    if version > EXPORT_VERSION then
+        return nil, "it was made by a newer S&D (export v" .. version .. "); run 'snd update' first"
+    end
+    local n = { area = 0, area_skipped = 0, keyword = 0, levelroom = 0, favorites = 0, longrepop = 0 }
+    local db = db_open()
+    local exists = {}
+    for r in db:nrows("SELECT key, source FROM areas") do exists[r.key] = r.source end
+
+    local function num(v, default)
+        local x = tonumber(v)
+        return x and math.floor(x) or default
+    end
+
+    for i = 2, #lines do
+        local f = export_split(lines[i])
+        local kind = f[1]
+        if kind == "area" and f[2] ~= "" then
+            local key = f[2]
+            local minl, maxl, lock = num(f[4], 1), num(f[5], 201), num(f[6], 0)
+            local start = f[7] ~= "" and tostring(num(f[7], -1)) or "NULL"
+            local noq, vid, diff = num(f[8], 0), num(f[9], 0), num(f[10], 0)
+            if exists[key] == nil then
+                local src = (f[11] == "json" or f[11] == "") and "scrape" or f[11]
+                db:exec(string.format(
+                    "INSERT OR IGNORE INTO areas (key, name, minlvl, maxlvl, lock, start_room, noquest, vidblain, difficulty, source, updated_at) " ..
+                    "VALUES (%s, %s, %d, %d, %d, %s, %d, %d, %d, %s, %d)",
+                    fixsql(key), fixsql(f[3]), minl, maxl, lock, start, noq, vid, diff, fixsql(src), os.time()))
+                exists[key] = src
+                n.area = n.area + 1
+            elseif exists[key] == "json" then
+                -- A base area: only the player's own rating is theirs to set.
+                if diff > 0 then
+                    db:exec(string.format("UPDATE areas SET difficulty = %d, updated_at = %d WHERE key = %s",
+                        diff, os.time(), fixsql(key)))
+                    n.area = n.area + 1
+                else
+                    n.area_skipped = n.area_skipped + 1
+                end
+            else
+                -- Only what the file actually says: a blank start room or a
+                -- rating of 0 means "not set there", not "clear it here".
+                local sets = {}
+                if not (minl == 1 and maxl == 201) then
+                    sets[#sets + 1] = "minlvl=" .. minl
+                    sets[#sets + 1] = "maxlvl=" .. maxl
+                end
+                if lock > 0 then sets[#sets + 1] = "lock=" .. lock end
+                if start ~= "NULL" then sets[#sets + 1] = "start_room=" .. start end
+                if noq == 1 then sets[#sets + 1] = "noquest=1" end
+                if vid == 1 then sets[#sets + 1] = "vidblain=1" end
+                if diff > 0 then sets[#sets + 1] = "difficulty=" .. diff end
+                if #sets > 0 then
+                    sets[#sets + 1] = "updated_at=" .. os.time()
+                    db:exec("UPDATE areas SET " .. table.concat(sets, ", ") .. " WHERE key=" .. fixsql(key))
+                    n.area = n.area + 1
+                else
+                    n.area_skipped = n.area_skipped + 1
+                end
+            end
+        elseif kind == "keyword" and f[2] ~= "" and exists[f[2]] ~= nil then
+            local have = false
+            for _ in db:nrows("SELECT 1 FROM mob_keywords WHERE char_id IS NULL AND zone=" .. fixsql(f[2]) ..
+                              " AND mob_name=" .. fixsql(f[3])) do have = true end
+            if not have then
+                db:exec("INSERT INTO mob_keywords (char_id, zone, mob_name, keyword) VALUES (NULL, " ..
+                        fixsql(f[2]) .. ", " .. fixsql(f[3]) .. ", " .. fixsql(f[4]) .. ")")
+                n.keyword = n.keyword + 1
+            end
+        elseif kind == "levelroom" and f[2] ~= "" and exists[f[2]] ~= nil and tonumber(f[6]) then
+            db:exec(string.format(
+                "INSERT OR REPLACE INTO mob_level_rooms (mob, zone, min_level, max_level, roomid) VALUES (%s, %s, %d, %d, %d)",
+                fixsql(f[3]), fixsql(f[2]), num(f[4], 1), num(f[5], 9999), num(f[6], 0)))
+            n.levelroom = n.levelroom + 1
+        elseif kind == "favorites" or kind == "longrepop" then
+            local setting = kind == "favorites" and "favorite_areas" or "gq_longrepop_areas"
+            local set, order = {}, {}
+            for _, k in ipairs(csv_list(setting)) do if not set[k] then set[k] = true; order[#order + 1] = k end end
+            local added = 0
+            for k in tostring(f[2] or ""):gmatch("[^,]+") do
+                k = k:lower()
+                if not set[k] then set[k] = true; order[#order + 1] = k; added = added + 1 end
+            end
+            table.sort(order)
+            if added > 0 then snd_set_install_setting(setting, table.concat(order, ",")) end
+            n[kind] = added
+        end
+    end
+    db_close(db)
+    if type(build_area_name_xref) == "function" then build_area_name_xref() end
+    if type(favorites_changed) == "function" and n.favorites > 0 then favorites_changed() end
+    return n
+end
+
+function xset_import(name, line, wildcards)
+    local path, shown = export_path(wildcards and wildcards.file)
+    if not path then
+        UsageNote("SnD: a name for 'xset import' is letters, digits, - and _ only.")
+        return
+    end
+    local f = io.open(path, "rb")
+    if not f then
+        UsageNote("SnD: no file " .. path .. ". Put the export file in the plugin folder, or run 'xset export' first.")
+        return
+    end
+    local text = f:read("*a")
+    f:close()
+    local lines = {}
+    for l in text:gmatch("[^\r\n]+") do lines[#lines + 1] = l end
+    local n, why = snd_import_lines(lines)
+    if not n then
+        UsageNote("SnD: " .. tostring(why) .. ".")
+        return
+    end
+    InfoNote(string.format(
+        "SnD: imported from %s: %d area(s) (%d base area(s) skipped), %d keyword(s), %d level room(s), %d favorite(s), %d long-repop area(s) added.",
+        shown .. ".txt", n.area, n.area_skipped, n.keyword, n.levelroom, n.favorites, n.longrepop))
+    InfoNote("SnD: nothing was removed. Existing keywords were kept; 'xset favorites' and 'snd reload' pick up the rest.")
+end
+
+-- ─── IMPORT FROM MOBBER / MOB LOGGER ──────────────────────────────────────────
+-- Moves the data of two older plugins into S&D's own tables.
+--   mobber.db  (mobber, and the older mobs.db): where each mob was seen, the
+--              level range of each area, and a keyword per mob.
+--   loot.db    (Nok3 Mob Logger): where each mob was fought, how often, and the
+--              keywords set with 'lm <#> kw'.
+-- Only adds. A row S&D already has is never changed, a real area is never
+-- touched, and the source file is opened and read, never written.
+
+local function mobber_tables(src)
+    local have = {}
+    for r in src:nrows("SELECT name FROM sqlite_master WHERE type='table'") do
+        have[r.name:lower()] = true
+    end
+    return have
+end
+
+-- What the current Rauru_Mobber (2.4.x) guesses: whitespace words with every
+-- non-letter removed, then "a an the of some whelp dragon lizardman sea" dropped,
+-- then four letters of the first and last word left.  "<name> evil/good" is the
+-- name alone.  The older mobber used mobber_guess below.
+local function mobber_guess_current(name)
+    local words = {}
+    for w in tostring(name):lower():gmatch("[^ ]+") do words[#words + 1] = (w:gsub("[^%a]", "")) end
+    local drop = { a = true, an = true, the = true, of = true, some = true,
+                   whelp = true, dragon = true, lizardman = true, sea = true }
+    local kept = {}
+    for _, w in ipairs(words) do
+        if #words == 2 and (w == "evil" or w == "good") then return words[1] end
+        if not drop[w] and w ~= "" then kept[#kept + 1] = w end
+    end
+    if #kept == 0 then return tostring(name):lower() end
+    if #kept == 1 then return kept[1] end
+    return kept[1]:sub(1, 4) .. " " .. kept[#kept]:sub(1, 4)
+end
+
+-- Roughly what mobber itself guessed: four letters of the first and of the
+-- last word that is left once articles and one-letter words are dropped.  A
+-- keyword equal to this was never chosen by anybody, so it is not carried over.
+local function mobber_guess(name)
+    local parts = {}
+    for w in tostring(name):gmatch("[^ ]+") do parts[#parts + 1] = w end
+    if #parts > 1 and parts[1]:find(",", 1, true) == #parts[1] then
+        return (parts[1]:gsub(",$", "")):lower()
+    end
+    local kept = {}
+    for _, w in ipairs(parts) do
+        local lw = w:lower()
+        if lw ~= "an" and lw ~= "the" and lw ~= "of" and lw ~= "some" and #w > 1 then
+            local word = w:match("^[a-zA-Z]+")
+            if word then kept[#kept + 1] = word end
+        end
+    end
+    if #kept == 0 then return tostring(name):lower() end
+    if #kept == 1 then return kept[1]:lower() end
+    return (kept[1]:sub(1, 4) .. " " .. kept[#kept]:sub(1, 4)):lower()
+end
+
+-- Make sure the area exists before anything points at it.  A new area gets
+-- the level range the old plugin had; a bare stub gets filled in; a real one
+-- is left alone.
+local function ensure_import_area(db, key, name, minlvl, maxlvl, start_room, counts)
+    local existing
+    for r in db:nrows("SELECT source FROM areas WHERE key=" .. fixsql(key)) do existing = r.source end
+    if not existing then
+        if name and minlvl then
+            db:exec(string.format(
+                "INSERT INTO areas (key, name, minlvl, maxlvl, start_room, source) VALUES (%s, %s, %d, %d, %s, 'scrape')",
+                fixsql(key), fixsql(name), minlvl, maxlvl, start_room and tostring(start_room) or "NULL"))
+        else
+            db:exec(string.format(
+                "INSERT INTO areas (key, name, source, difficulty) VALUES (%s, %s, 'stub', 0)",
+                fixsql(key), fixsql(name or key)))
+        end
+        counts.area = counts.area + 1
+    elseif existing == "stub" and name and minlvl then
+        db:exec(string.format(
+            "UPDATE areas SET name=%s, minlvl=%d, maxlvl=%d, start_room=COALESCE(start_room, %s), source='scrape' WHERE key=%s",
+            fixsql(name), minlvl, maxlvl, start_room and tostring(start_room) or "NULL", fixsql(key)))
+        counts.area_filled = counts.area_filled + 1
+    end
+end
+
+local function import_keyword(db, zone, mob, keyword, counts)
+    local present = false
+    for _ in db:nrows("SELECT 1 FROM mob_keywords WHERE zone=" .. fixsql(zone) ..
+                      " AND mob_name=" .. fixsql(mob) .. " LIMIT 1") do present = true end
+    if present then counts.keyword_kept = counts.keyword_kept + 1; return end
+    local known = false
+    for _ in db:nrows("SELECT 1 FROM areas WHERE key=" .. fixsql(zone) .. " LIMIT 1") do known = true end
+    if not known then counts.keyword_nozone = counts.keyword_nozone + 1; return end
+    if db:exec("INSERT INTO mob_keywords (char_id, zone, mob_name, keyword) VALUES (NULL, " ..
+               fixsql(zone) .. ", " .. fixsql(mob) .. ", " .. fixsql(keyword) .. ")") == 0 then
+        counts.keyword = counts.keyword + 1
+    end
+end
+
+-- path: a mobber.db, a mobs.db, or a loot.db.  Returns counts, or nil and why.
+function snd_import_mobber(path)
+    local src = sqlite3.open(path, sqlite3.OPEN_READONLY)
+    if not src then return nil, "could not open " .. tostring(path) end
+    local counts = { area = 0, area_filled = 0, sighting = 0, seen = 0, keyword = 0, keyword_kept = 0,
+                     keyword_default = 0, keyword_nozone = 0, kind = "" }
+    local ok, err = pcall(function()
+        local have = mobber_tables(src)
+        local rows_sql, kind
+        if have.mob and have.area then
+            kind = "mobber"
+            rows_sql = "SELECT mob_name AS mob, room_name AS room, room_id AS roomid, zone_name AS zone FROM mob"
+        elseif have.mobs then
+            kind = "mobs"
+            rows_sql = "SELECT mob, room, roomid, zone FROM mobs"
+        elseif have.moblocation and have.mob then
+            kind = "loot"
+        else
+            error("this is not a mobber, mobs or loot database")
+        end
+        counts.kind = kind
+        local db = db_open()
+        local ok2, err2 = pcall(function()
+            execute_in_transaction(db, function(db)
+                local zones_of = {}   -- lower-case mob name -> { zone = true }
+                local function note_zone(mob, zone)
+                    local k = mob:lower()
+                    zones_of[k] = zones_of[k] or {}
+                    zones_of[k][zone] = true
+                end
+
+                if have.area then
+                    for a in src:nrows("SELECT zone_name, area_name, min_lvl, max_lvl, room_id FROM area") do
+                        if a.zone_name and a.zone_name ~= "" then
+                            ensure_import_area(db, a.zone_name, a.area_name, tonumber(a.min_lvl) or 1,
+                                tonumber(a.max_lvl) or 201, tonumber(a.room_id), counts)
+                        end
+                    end
+                end
+
+                local ins = db:prepare("INSERT OR IGNORE INTO mob_sightings " ..
+                    "(mob, room_name, roomid, zone, seen_count) VALUES (?, ?, ?, ?, ?)")
+                local function add_sighting(mob, room, roomid, zone, seen)
+                    mob = tostring(mob or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                    roomid = tonumber(roomid)
+                    zone = tostring(zone or "")
+                    if mob == "" or zone == "" or not roomid or roomid <= 0 then return end
+                    if not zones_of["\0known" .. zone] then
+                        zones_of["\0known" .. zone] = true
+                        ensure_import_area(db, zone, nil, nil, nil, nil, counts)
+                    end
+                    ins:bind_values(mob:lower(), tostring(room or ""), roomid, zone, seen or 1)
+                    ins:step(); ins:reset()
+                    if db:changes() > 0 then counts.sighting = counts.sighting + 1 end
+                    note_zone(mob, zone)
+                end
+
+                if kind == "loot" then
+                    local mapdb = mapper_db_file and sqlite3.open(mapper_db_file, sqlite3.OPEN_READONLY) or nil
+                    local function room_name(id)
+                        if not mapdb then return "" end
+                        for r in mapdb:nrows("SELECT name FROM rooms WHERE uid=" .. fixsql(tostring(id)) .. " LIMIT 1") do
+                            return r.name or ""
+                        end
+                        return ""
+                    end
+                    local okl, errl = pcall(function()
+                        for r in src:nrows("SELECT m.Name AS name, m.Keyword AS keyword, l.Area AS area, " ..
+                                           "l.RoomNumber AS room, l.Occurrences AS occ " ..
+                                           "FROM Mob m JOIN MobLocation l ON l.MobId = m.MobId") do
+                            add_sighting(r.name, room_name(r.room), r.room, r.area, math.max(1, tonumber(r.occ) or 1))
+                            counts.seen = counts.seen + 1
+                        end
+                    end)
+                    if mapdb then mapdb:close() end
+                    if not okl then error(errl, 0) end
+                    -- Keywords set with 'lm <#> kw' were chosen by hand.
+                    for r in src:nrows("SELECT m.Name AS name, m.Keyword AS keyword, l.Area AS area " ..
+                                       "FROM Mob m JOIN MobLocation l ON l.MobId = m.MobId " ..
+                                       "WHERE m.Keyword IS NOT NULL AND m.Keyword != ''") do
+                        import_keyword(db, tostring(r.area or ""), tostring(r.name or ""):lower(), r.keyword, counts)
+                    end
+                else
+                    for r in src:nrows(rows_sql) do add_sighting(r.mob, r.room, r.roomid, r.zone, 1) end
+                    if have.keyword then
+                        for k in src:nrows("SELECT mob_name, mob_keyword FROM keyword") do
+                            local name, kw = tostring(k.mob_name or ""), tostring(k.mob_keyword or "")
+                            local zs = zones_of[name:lower()]
+                            if name == "" or kw == "" then
+                                -- nothing to carry
+                            elseif not zs then
+                                counts.keyword_nozone = counts.keyword_nozone + 1
+                            elseif kw:lower() == mobber_guess(name) or kw:lower() == mobber_guess_current(name) then
+                                counts.keyword_default = counts.keyword_default + 1
+                            else
+                                for zone in pairs(zs) do
+                                    local mine = type(gmkw_algorithm) == "function" and gmkw_algorithm(name, zone) or nil
+                                    if mine and mine:lower() == kw:lower() then
+                                        counts.keyword_default = counts.keyword_default + 1
+                                    else
+                                        import_keyword(db, zone, name:lower(), kw, counts)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+                ins:finalize()
+            end)
+        end)
+        db_close(db)
+        if not ok2 then error(err2, 0) end
+    end)
+    src:close()
+    if not ok then return nil, tostring(err) end
+    return counts
+end
+
+function snd_import_mobber_cmd(name, line, wildcards)
+    local arg = tostring(wildcards and wildcards.file or ""):match("^%s*(.-)%s*$")
+    arg = arg:gsub('^"(.*)"$', "%1")      -- a path pasted with 'Copy as path'
+    local candidates = {}
+    if arg ~= "" then
+        candidates[1] = arg
+        if not arg:find("[/\\]") then
+            candidates[#candidates + 1] = GetPluginInfo(GetPluginID(), 20) .. arg
+        end
+    else
+        -- Rauru_Mobber keeps mobber.db in its own plugin folder (and a daily copy,
+        -- mobber.db.backup, in db_backups).
+        local plug = GetInfo(60) or ""
+        local dirs = { GetPluginInfo(GetPluginID(), 20), GetInfo(66) or "", (GetInfo(66) or "") .. "Logs\\",
+                       plug .. "ThirdParty\\Rauru\\mobber\\", plug .. "Rauru\\mobber\\", plug .. "mobber\\",
+                       GetPluginInfo(GetPluginID(), 20) .. "..\\..\\Rauru\\mobber\\" }
+        for _, d in ipairs(dirs) do
+            for _, f in ipairs({ "mobber.db", "mobs.db", "loot.db", "db_backups\\mobber.db.backup" }) do
+                candidates[#candidates + 1] = d .. f
+            end
+        end
+    end
+    local path
+    for _, c in ipairs(candidates) do
+        local f = io.open(c, "rb")
+        if f then f:close(); path = c; break end
+    end
+    if not path then
+        UsageNote("SnD: no database found. Give the file: 'snd import mobber <path to mobber.db, mobs.db or loot.db>'.")
+        return
+    end
+    InfoNote("SnD: importing from " .. path .. " ... this can take a few seconds.")
+    local c, why = snd_import_mobber(path)
+    if not c then
+        UsageNote("SnD: import failed: " .. tostring(why) .. ". Nothing was changed.")
+        return
+    end
+    InfoNote(string.format("SnD: imported from the %s database: %d mob location(s) added, %d area(s) added, %d area(s) filled in.",
+        c.kind, c.sighting, c.area, c.area_filled))
+    if c.kind == "loot" then
+        InfoNote(string.format("SnD: %d keyword(s) set by hand were added (%d already had one and were kept).",
+            c.keyword, c.keyword_kept))
+    else
+        InfoNote(string.format("SnD: %d keyword(s) you had changed were added (%d already had one and were kept; %d were just the old automatic guess and %d belong to a mob with no known area).",
+            c.keyword, c.keyword_kept, c.keyword_default, c.keyword_nozone))
+    end
+    InfoNote("SnD: the file you named was only read. Nothing S&D already had was changed.")
+end
+
+-- ─── SND ZONES ──────────────────────────────────────────────────────────────
+-- 'snd zones [mobs|rooms|level|name] [text]': every area S&D knows, with how
+-- many different mobs and rooms it has on record.  Read-only.
+function snd_zones_cmd(name, line, wildcards)
+    local arg = Trim(tostring(wildcards and wildcards.arg or "")):lower()
+    local sort, filter = "name", nil
+    for word in arg:gmatch("%S+") do
+        if word == "mobs" or word == "rooms" or word == "level" or word == "name" then
+            sort = word
+        else
+            filter = (filter and (filter .. " ") or "") .. word
+        end
+    end
+    local db = db_open()
+    local rows = {}
+    for r in db:nrows(
+        "SELECT a.key, a.name, a.minlvl, a.maxlvl, a.start_room, a.source, " ..
+        "(SELECT COUNT(DISTINCT s.mob)    FROM mob_sightings s WHERE s.zone = a.key) AS mobs, " ..
+        "(SELECT COUNT(DISTINCT s.roomid) FROM mob_sightings s WHERE s.zone = a.key) AS rooms " ..
+        "FROM areas a") do
+        local hay = (tostring(r.key) .. " " .. tostring(r.name)):lower()
+        if not filter or hay:find(filter, 1, true) then rows[#rows + 1] = r end
+    end
+    db_close(db)
+    if #rows == 0 then
+        InfoNote("SnD: no areas" .. (filter and (" match '" .. filter .. "'") or "") .. ".")
+        return
+    end
+    table.sort(rows, function(a, b)
+        if sort == "mobs" and a.mobs ~= b.mobs then return a.mobs > b.mobs end
+        if sort == "rooms" and a.rooms ~= b.rooms then return a.rooms > b.rooms end
+        if sort == "level" and a.minlvl ~= b.minlvl then return a.minlvl < b.minlvl end
+        if sort == "level" and a.maxlvl ~= b.maxlvl then return a.maxlvl < b.maxlvl end
+        return tostring(a.key) < tostring(b.key)
+    end)
+    local bar = string.rep("-", 78)
+    InfoNote("  " .. bar)
+    InfoNote(string.format("  %-14s  %-9s  %5s  %5s  %-5s  %s", "Key", "Levels", "Mobs", "Rooms", "Start", "Name"))
+    InfoNote("  " .. bar)
+    local tm, tr = 0, 0
+    for _, r in ipairs(rows) do
+        tm, tr = tm + r.mobs, tr + r.rooms
+        InfoNote(string.format("  %-14s  %-9s  %5d  %5d  %-5s  %s", r.key,
+            tostring(r.minlvl) .. "-" .. tostring(r.maxlvl), r.mobs, r.rooms,
+            r.start_room and "yes" or "no", tostring(r.name)))
+    end
+    InfoNote("  " .. bar)
+    InfoNote(string.format("  %d area(s), %d mob(s) on record in %d room(s) (sorted by %s)", #rows, tm, tr, sort))
 end

@@ -362,10 +362,10 @@ local TOPICS = {
         aliases  = { "speed" },
         category = "Navigation",
         syntax   = { "xset speed <walk|run>", "xset speed          (switch between walk and run)" },
-        summary  = "Set the walk/run flag.",
+        summary  = "Walk (no portals) or run for the trips S&D sends you on.",
         sections = {
             {
-                text = "Sets a walk/run flag; with no argument it switches between the two.  The flag does not currently change how you are moved, and it is not saved.  To go to a room without portals, use 'xmap <roomID> walk'.",
+                text = "'run' (the default) sends trips with the mapper's 'goto', which may use portals and recall.  'walk' sends them with 'walkto', so every trip is on foot.  With no argument it switches between the two.  The choice is saved for the character.  A trip that asks for a speed itself, such as 'xmap <roomID> walk', keeps it.",
             },
         },
         see_also = { "xrt|xrun", "nx" },
@@ -543,13 +543,13 @@ local TOPICS = {
     {
         key      = "ah|aha",
         aliases  = { "ah", "aha",
-            "ah0", "auto hunt",
+            "ah0", "ah 0", "auto hunt",
         },
         category = "Scanning & Hunting",
         syntax   = {
             "ah       (start auto-hunt on current target)",
             "ah <mob> (start auto-hunt on a named mob)",
-            "aha      (abort auto-hunt; also 'ah0' and 'ah abort')",
+            "aha      (abort auto-hunt; also 'ah0', 'ah 0' and 'ah abort')",
         },
         summary  = "Automatically follow hunt directions until you find the target.",
         sections = {
@@ -766,7 +766,7 @@ local TOPICS = {
                 text = "'campaign reroll <n>' (the full word) is a deliberate escape hatch: it is never translated, and always sends exactly the number you type. Use it once you already know the game's own number for a target.",
             },
         },
-        see_also = { "xcp", "cp|gq" },
+        see_also = { "xcp", "cp|gq", "xreroll" },
     },
 
     {
@@ -988,13 +988,101 @@ local TOPICS = {
     },
 
     {
+        key      = "xset favstar",
+        category = "Campaign & Quest",
+        syntax   = { "xset favstar [on|off]" },
+        summary  = "Mark the rows of favorite areas with a star.",
+        sections = {
+            {
+                text = "Rows whose area is a favorite ('xset area edit <key> favorite on') carry a star in the window, and '[*]' in the printed list.  It does not depend on 'xset favorites', which only decides whether those rows are listed first.  On by default; it is also in the settings window under Pathing.  The star is a single character: turn this off if your window font draws it as a box.",
+            },
+        },
+        see_also = { "xset favorites", "xset area" },
+    },
+
+    {
+        key      = "xset feedback",
+        category = "Campaign & Quest",
+        syntax   = { "xset feedback [on|off]" },
+        summary  = "Say why xcp went somewhere other than where you pointed it.",
+        sections = {
+            {
+                text = "With feedback on (the default), S&D tells you when 'xcp' skips targets ('xcp skipped 2 dead, 1 killed -- going to ...') and when 'xcp <n>' on a dead or killed row goes to the next live one instead.  Turn it off for a quiet window.  A failure, such as no live target to go to, is always said.  Also in the settings window under Behavior ('Explain What xcp Skips').",
+            },
+        },
+        see_also = { "xcp", "xcp override" },
+    },
+
+    {
+        key      = "snd doctor",
+        category = "System",
+        syntax   = { "snd doctor" },
+        summary  = "Check that this install is sound, and say what is wrong.",
+        sections = {
+            {
+                text = "Checks, in one screen: that the modules are the plugin file's version, that every module is present and loaded, that the database passes SQLite's quick check, has no rows pointing at missing areas and no duplicate area rows, that the areas list and the Aardwolf mapper database are there, and what 'snd revert' would restore.  It also lists every setting that is not at its default, which is usually the quickest way to see why two people's S&D act differently.  Each failure says what to do about it.  Paste the output when you report a problem.  It works even when a module failed to load, because it lives in the plugin file.",
+            },
+        },
+        see_also = { "snd version", "snd update", "snd reload", "snd revert" },
+    },
+
+    {
+        key      = "snd pace",
+        category = "System",
+        syntax   = {
+            "snd pace            (overall, plus the slowest and fastest areas)",
+            "snd pace cp|gq      (campaigns or global quests only)",
+            "snd pace areas      (every area with three or more targets)",
+        },
+        summary  = "How long your targets take, overall and by area.",
+        sections = {
+            {
+                text = "Each target you finish on a campaign or global quest is stored with the time since the one before it.  'snd pace' shows the average, fastest and slowest, and targets per hour, then the areas that cost you the most time per target.  An area needs three targets to appear.  The first kill after a break of more than ten minutes only starts the clock, so time away is not counted.  The last 5000 targets are kept.",
+            },
+        },
+        see_also = { "snd stats", "snd history" },
+    },
+
+    {
+        key      = "xpreview",
+        category = "Navigation",
+        syntax   = {
+            "xpreview        (the current target)",
+            "xpreview <n>    (row n of the campaign or global quest list)",
+        },
+        summary  = "Show how S&D would get you to a target, without moving.",
+        sections = {
+            {
+                text = "Prints the room the trip would head for (the target's room, or the start of its area), where you are now, how many steps the route is, whether it starts with a portal or a recall, which areas it crosses, and whether it runs through a maze or a Vidblain stretch.  A room link you set with 'xset rlink' is shown too: the trip goes to its near side first.  Nothing is sent to the game.  The route is S&D's own reading of the mapper's exits, which is what it uses to order a campaign, so the mapper may choose a different path when you do go.",
+            },
+        },
+        see_also = { "go", "xcp", "xset rlink", "xset speed" },
+    },
+
+    {
+        key      = "xset export",
+        category = "System",
+        syntax   = {
+            "xset export [name]     (write your setup to <name>.txt in the plugin folder)",
+            "xset import <name>     (read it back, on this or another install; the name is required)",
+        },
+        summary  = "Share your area settings, keywords and favorites between characters or players.",
+        sections = {
+            {
+                text = "'xset export' writes a plain text file (snd_export.txt, or the name you give; letters, digits, - and _ only) with the areas you have edited, your favorite areas, long-repop areas, mob keywords and level rooms.  Kill history and sightings are not included.  Copy the file to the plugin folder of another install and run 'xset import' there.  Importing only adds and updates: nothing is removed, a keyword you already have is kept, a base area from areas.json takes only its difficulty rating, and a favorite or long-repop area is added to your list.  An area the file mentions that you do not have is created.  Keywords and level rooms for areas you lack are skipped.",
+            },
+        },
+        see_also = { "xset area", "xset favorites", "kw|keyword", "xset mob", "xset import" },
+    },
+
+    {
         key      = "xset gqdead",
         category = "Campaign & Quest",
         syntax   = { "xset gqdead [on|off]" },
         summary  = "On a gquest, let xcp go after dead mobs and wait for them to repop (same as xcp override on).",
         sections = {
             {
-                text = "Off by default.  When on, bare xcp no longer skips dead mobs (it never returns for one you have finished off).  A dead, non-express mob is approached like 'xset gqnearest': the closest recorded room, or its area if none is recorded, then 'where'.  If 'where' does not find a gquest mob, it is flagged 'repop'.  Stay in its area and 'where' is asked once more when the game says the area repopped.  With this on or off, a mob a gq check shows as dead is also tagged 'repop'.  Leave the area and the next tick lists a repop mob alive again, unless its area is set with 'xset area edit <key> longrepop on'.  While you are in the area it waits for the area to repop.",
+                text = "Off by default.  The same switch as 'xcp override': when on, 'xcp <n>' goes to row n even when it is dead (it never returns for one you have finished off); bare 'xcp' always stays with live targets.  A dead, non-express mob is approached like 'xset gqnearest': the closest recorded room, or its area if none is recorded, then 'where'.  If 'where' does not find a gquest mob, it is flagged 'repop'.  Stay in its area and 'where' is asked once more when the game says the area repopped.  With this on or off, a mob a gq check shows as dead is also tagged 'repop'.  Leave the area and the next tick lists a repop mob alive again, unless its area is set with 'xset area edit <key> longrepop on'.  While you are in the area it waits for the area to repop.",
             },
         },
         see_also = { "xcp", "xcp override", "xset gqnearest", "xset gqdead", "xset area" },
@@ -1714,7 +1802,7 @@ local TOPICS = {
         summary  = "Import mob sighting data from Pwar's Search & Destroy.",
         sections = {
             {
-                text = "Replaces your mob sightings and shared keywords with those from the original Pwar S&D database, and imports its area start rooms. Your kill history is kept, and your current database is backed up first (SnDdb.db.pre-migrate.bak). If anything cannot be read, nothing is changed.  The source file must be named 'WinkleGold_Database.db' and located in your MUSHclient plugins folder.  Run this once after switching from Pwar's version.",
+                text = "Replaces your mob sightings and shared keywords with those from the original Pwar S&D database, and imports its area start rooms. Your kill history is kept, and your current database is backed up first (SnDdb.db.pre-migrate.bak; a later run saves a dated copy instead, and only the newest five dated copies are kept). If anything cannot be read, nothing is changed.  The source file must be named 'WinkleGold_Database.db' and located in your MUSHclient plugins folder.  Run this once after switching from Pwar's version.",
             },
         },
         see_also = { "ms" },
@@ -2028,6 +2116,7 @@ local TOPICS = {
         category = "Area Management",
         syntax   = {
             "xset import     (one-time import from a pre-v6 installation)",
+            "xset import <name>   (read a file made by 'xset export'; see 'xset export')",
         },
         summary  = "Import area ranges and marks from an older S&D install.",
         sections = {
@@ -2038,7 +2127,88 @@ local TOPICS = {
                 text    = "It reports how many entries it imported, updated, and skipped. If you have no prior installation the variables are simply absent and it says so and stops, which is harmless -- add marks by hand with 'xset mark' instead. There is no reason to run this more than once, and nothing to import back the other way.",
             },
         },
-        see_also = { "xset mark", "xset marks", "xset area", "snd migrate" },
+        see_also = { "xset mark", "xset marks", "xset area", "snd migrate", "snd import mobber" },
+    },
+
+    {
+        key      = "xnear",
+        category = "Scanning & Hunting",
+        syntax   = {
+            "xnear        (mobs to hunt near your target)",
+            "xnear <n>    (auto-hunt item n of that list)",
+        },
+        summary  = "Find a mob to hunt close to a target that cannot be hunted.",
+        sections = {
+            {
+                text = "Campaign mobs cannot be hunted, but another mob nearby can, and hunting it walks you toward them.  'xnear' looks in the rooms S&D has seen mobs in, in your target's area.  First it lists the other mobs seen in the target's own room, leaving out any whose keyword would also pick the target.  If there are none it lists the mobs seen closest to the target's room, nearest first, counting rooms along the map's own paths.  'xnear 2' then auto-hunts item 2 of the list; your target stays as it was.",
+            },
+            {
+                text = "It only knows what S&D has seen, so a new area gives short lists; scanning and hunting around fills them in.  A mob seen in several rooms is listed once, at the room nearest the target, with how many rooms it has been seen in, since a hunt leads to whichever one is nearest to you.  Mobs tagged nohunt are left out.",
+            },
+        },
+        see_also = { "ah", "ht", "ms", "xcp" },
+    },
+
+    {
+        key      = "xreroll",
+        aliases  = { "xset rerollwin", "xset rerollcolor", "reroll window", "campaign reroll window" },
+        category = "Campaign & Quest",
+        syntax   = {
+            "xreroll                                 (open the Campaign Reroll window)",
+            "xset rerollwin [on|off]                 (open it automatically for an Oracle)",
+            "xset rerollcolor <1-5|unrated> <color|default>",
+        },
+        summary  = "Show an Oracle's campaign targets in the game's own order, colored by difficulty.",
+        sections = {
+            {
+                text = "An Oracle can reroll one campaign target.  The game numbers the targets in the order its premonition listed them, which is not the order S&D's window shows them in (that one is sorted for the route).  The Campaign Reroll window lists them in the game's order, each with its area key, difficulty and, once S&D has timed three targets in that area, how long you usually take there.  It opens by itself when the premonition appears.  The game allows one reroll per campaign, so the window closes the moment you reroll ('You reroll your campaign to:') and stays shut for that campaign, and it also closes when the campaign ends.  It does not know how long the game gives you to reroll, so decide early.",
+            },
+            {
+                text = "Click a row to choose it and the Reroll button to send 'cp reroll <n>' with the game's own number, so one stray click never spends the reroll.  Click the row again to unchoose it.  After a reroll the list is replaced by the game's new one.",
+            },
+            {
+                heading = "Difficulty",
+                text    = "The color comes from the mob's own rating when it has one ('xset mob difficulty'), else its area's ('xset area edit <key> difficulty').  Targets nobody has rated show as 'unrated'.  The defaults are the same scale as the Diff column in the main window; change any in the settings window under 'Colors -- Campaign Reroll', or with 'xset rerollcolor 5 magenta'.  'default' puts one back.",
+            },
+        },
+        see_also = { "cp reroll", "xset mob difficulty", "snd pace" },
+    },
+
+    {
+        key      = "snd zones",
+        category = "Area Management",
+        syntax   = {
+            "snd zones                  (every area, by key)",
+            "snd zones mobs|rooms|level (sort by mobs on record, rooms on record, or level)",
+            "snd zones <text>           (only areas whose key or name has the text)",
+        },
+        summary  = "List every area S&D knows, with how many mobs and rooms it has on record.",
+        sections = {
+            {
+                text = "Shows each area's key, level range, how many different mobs and rooms S&D has seen there, whether it has a start room, and its name.  The mob and room counts come from what S&D has scanned, hunted and imported, so a low count means the area is little explored, not that it is small.  Words can be combined: 'snd zones mobs fire' lists areas with 'fire' in the name, busiest first.",
+            },
+        },
+        see_also = { "xset area", "ms", "snd import mobber" },
+    },
+
+    {
+        key      = "snd import mobber",
+        aliases  = { "snd import mobs" },
+        category = "Area Management",
+        syntax   = {
+            "snd import mobber [file]",
+            "snd import loot [file]",
+        },
+        summary  = "Bring in the data from mobber or the Mob Logger.",
+        sections = {
+            {
+                text    = "Reads a mobber.db, the older mobs.db, or the Mob Logger's loot.db and adds what it holds to S&D: where each mob was seen, the level range of each area, and the keywords you set.  Give the path to the file, or just its name if you put it in the plugin folder.  With no file it looks for mobber.db, mobs.db and loot.db in the plugin folder and the MUSHclient folders, and for Rauru's mobber.db (and its db_backups copy) in its own plugin folder.  Both the old and the current Rauru_Mobber work.",
+            },
+            {
+                text    = "It only adds.  Mobs and areas S&D already has are left as they are, a keyword you already have is kept, and the file you name is only read.  Mobber wrote a keyword for every mob; the ones it simply guessed (and the ones S&D would guess too) are not carried over, so only keywords somebody changed arrive.  Running it twice adds nothing the second time.",
+            },
+        },
+        see_also = { "xset import", "xset export", "kw|keyword" },
     },
 
 }

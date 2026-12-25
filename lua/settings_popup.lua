@@ -104,6 +104,18 @@ local SP_DEFS = {
       key = "color_ms_col_header",   label = "Column Headers",             type = "color",  is_global = true, default = "#606060" },
     { cat = "Colors -- Mob Search",
       key = "color_ms_title",        label = "Search Term",                type = "color",  is_global = true, default = "#00D4FF" },
+    { cat = "Colors -- Campaign Reroll",
+      key = "color_reroll_0",       label = "Unrated",                     type = "color",  is_global = true, default = "#708090" },
+    { cat = "Colors -- Campaign Reroll",
+      key = "color_reroll_1",       label = "Difficulty 1 (easy)",         type = "color",  is_global = true, default = "#708090" },
+    { cat = "Colors -- Campaign Reroll",
+      key = "color_reroll_2",       label = "Difficulty 2",                type = "color",  is_global = true, default = "#44CC44" },
+    { cat = "Colors -- Campaign Reroll",
+      key = "color_reroll_3",       label = "Difficulty 3",                type = "color",  is_global = true, default = "#FFCC00" },
+    { cat = "Colors -- Campaign Reroll",
+      key = "color_reroll_4",       label = "Difficulty 4",                type = "color",  is_global = true, default = "#FF8800" },
+    { cat = "Colors -- Campaign Reroll",
+      key = "color_reroll_5",       label = "Difficulty 5 (hard)",         type = "color",  is_global = true, default = "#FF3333" },
     { cat = "Colors -- Consider",
       key = "color_con_1",           label = "-20 and below",              type = "color",  is_global = true, default = "cornflowerblue" },
     { cat = "Colors -- Consider",
@@ -193,6 +205,12 @@ local SP_DEFS = {
       help = "xset scanwin",
       key = "scan_window",           label = "Scan Window",                type = "toggle", is_global = false, default = "off" },
     { cat = "Behavior",
+      help = "xset feedback",
+      key = "feedback",              label = "Explain What xcp Skips",     type = "toggle", is_global = false, default = "on" },
+    { cat = "Behavior",
+      help = "xset rerollwin",
+      key = "reroll_window",         label = "Campaign Reroll Window",     type = "toggle", is_global = false, default = "on" },
+    { cat = "Behavior",
       help = "xset scanhide",
       key = "scan_hide",             label = "Hide Scan In Main Window",   type = "toggle", is_global = false, default = "off" },
     { cat = "Behavior",
@@ -236,6 +254,9 @@ local SP_DEFS = {
     { cat = "Pathing",
       help = "xset favorites",
       key = "favorites_first",       label = "Favorite Areas First",       type = "toggle", is_global = false, default = "off" },
+    { cat = "Pathing",
+      help = "xset favstar",
+      key = "favorite_star",         label = "Star Favorite Areas",        type = "toggle", is_global = false, default = "on" },
     { cat = "Pathing",
       help = "pathing",
       key = "pathing_enabled",       label = "Route Optimization",         type = "toggle", is_global = true,  default = "on" },
@@ -437,6 +458,10 @@ local function sp_edit(def)
         if def.key == "scan_window" and new_val == "off"
         and type(scan_popup_hide) == "function" then
             scan_popup_hide()
+        end
+        if def.key == "reroll_window" and new_val == "off"
+        and type(reroll_popup_hide) == "function" then
+            reroll_popup_hide()
         end
         xg_draw_window()
         sp_draw()
@@ -686,6 +711,23 @@ end
 function sp_close()
     if not _sp_created then return end
     WindowShow(SP_WIN, false)
+end
+
+-- Settings that are not at their default, for 'snd doctor':
+-- { { label=, key=, value=, default= }, ... }. Only plain on/off, cycle and
+-- number rows; colors, fonts and lists have no single default worth comparing.
+function snd_settings_changed()
+    local out = {}
+    for _, def in ipairs(SP_DEFS) do
+        if def.key and def.default ~= nil and (def.type == "toggle" or def.type == "cycle") then
+            local cur = snd_get_setting(def.key, def.default)
+            if tostring(cur) ~= tostring(def.default) then
+                out[#out + 1] = { label = def.label or def.key, key = def.key,
+                                  value = tostring(cur), default = tostring(def.default) }
+            end
+        end
+    end
+    return out
 end
 
 function sp_toggle()

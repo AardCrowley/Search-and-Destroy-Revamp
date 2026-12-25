@@ -486,6 +486,34 @@ local function attach_level_rooms(list, arids)
     end
 end
 
+-- The name of the room a target is going to, for display.  A target pinned to
+-- a room ('xset mob express', a level room) has a room number but was never
+-- given a name, so it showed as "? (areakey)".  Looked up in the mapper's
+-- database once per room.
+local _room_name_cache = {}
+function target_room_label(entry)
+    if type(entry) ~= "table" then return nil end
+    if entry.roomName and entry.roomName ~= "" then return entry.roomName end
+    local rid = tonumber(entry.roomid)
+    if not rid or rid <= 0 then return nil end
+    local c = _room_name_cache[rid]
+    if c ~= nil then return c or nil end
+    local name = false
+    if rawget(_G, "mapper_db_file") and mapper_db_file then
+        pcall(function()
+            local mapdb = sqlite3.open(mapper_db_file, sqlite3.OPEN_READONLY)
+            if mapdb then
+                for r in mapdb:nrows("SELECT name FROM rooms WHERE uid = " .. fixsql(tostring(rid)) .. " LIMIT 1") do
+                    if r.name and r.name ~= "" then name = r.name end
+                end
+                mapdb:close()
+            end
+        end)
+    end
+    _room_name_cache[rid] = name
+    return name or nil
+end
+
 local function attach_priority_rooms(list)
     if not list or #list == 0 then return end
 
@@ -535,6 +563,12 @@ local function attach_priority_rooms(list)
     end
     -- A room set for the level the campaign was taken at wins over a plain pin.
     attach_level_rooms(list, arids)
+    -- A pinned area target is a room target now: it needs the room's name.
+    for _, entry in ipairs(list) do
+        if entry.pinned_room and (not entry.roomName or entry.roomName == "") then
+            entry.roomName = target_room_label(entry)
+        end
+    end
 end
 
 -- Entry point: build and store main_target_list, then refresh the window.
@@ -674,6 +708,38 @@ function area_is_favorite(arid)
     return arid ~= nil and favorite_set()[tostring(arid):lower()] == true
 end
 
+-- Whether to mark the rows of favorite areas ('xset favstar'). Independent of
+-- 'xset favorites', which only decides whether they sort first.
+function favorite_star_for(arid)
+    if snd_get_setting("favorite_star", "on") ~= "on" then return false end
+    return arid ~= nil and favorite_set()[tostring(arid):lower()] == true
+end
+
+-- on/off/blank (flip) for a setting with a default. Returns the new state, or
+-- false after saying what it takes.
+function toggle_with_default(key, default, wildcards, label)
+    local state = tostring(wildcards and wildcards.state or ""):lower():match("^%s*(.-)%s*$")
+    if state == "" then
+        state = snd_get_setting(key, default) == "on" and "off" or "on"
+    end
+    if state ~= "on" and state ~= "off" then
+        InfoNote("Syntax: " .. label .. " [on|off]")
+        return false
+    end
+    snd_set_setting(key, state, false)
+    if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
+    return state
+end
+
+function xset_favorite_star(name, line, wildcards)
+    local state = toggle_with_default("favorite_star", "on", wildcards, "xset favstar")
+    if not state then return end
+    if type(xg_draw_window) == "function" then xg_draw_window() end
+    InfoNote(state == "on"
+        and "SnD: favstar ON -- rows of favorite areas carry a star."
+        or  "SnD: favstar OFF -- favorite areas are not marked.")
+end
+
 -- Puts the rows of favorite areas first, each group keeping its order, and
 -- renumbers. Returns true when anything moved.
 function favorites_to_front(list)
@@ -693,7 +759,7 @@ function favorites_to_front(list)
     return true
 end
 
-local function favorites_changed()
+function favorites_changed()
     if type(snd_route_dirty) == "function" then snd_route_dirty() end
     if type(build_main_target_list) == "function"
     and (current_activity == "cp" or current_activity == "gq") then
@@ -1875,7 +1941,8 @@ function print_target_links(list)
         -- difference between a useful report and a guess.
         local is_express  = (v.link_type == "room") and is_express_target(v)
         if is_express then shown_express = true end
-        local mob_text    = string.format("%s%s%s",
+        local mob_text    = string.format("%s%s%s%s",
+            favorite_star_for(v.arid) and "[*] " or "",
             (v.is_dead == "no") and "" or (v.repop and "[repop] " or "[D] "),
             is_express and "*" or "", v.mob)
         local marks, codes, legend = target_tag_marks(v), {}, ""
@@ -1932,13 +1999,13 @@ function print_target_links(list)
             Hyperlink("xcp " .. i, "(U) ", tooltip,
                 snd_get_setting("color_unlikely_tag", "#0000CD"), bg, 0, 1)
             Hyperlink("xcp " .. i, dest_type, tooltip, dest_color, bg, 0, 1)
-            local rt  = string.format("'%s'", ellipsify(v.roomName or "", 27))
+            local rt  = string.format("'%s'", ellipsify(target_room_label(v) or "", 27))
             local txt = string.format("%-28s - %-10s  %-29s",
                 ellipsify(mob_text, 28), arid_str, rt)
             Hyperlink("xcp " .. i, txt, tooltip, color, bg, 0, 1)
 
         elseif v.link_type == "room" then
-            local rt  = string.format("'%s'", ellipsify(v.roomName or "", 27))
+            local rt  = string.format("'%s'", ellipsify(target_room_label(v) or "", 27))
             local txt = string.format("%2d  %-32s - %-10s  ", i, mob_text, arid_str)
             Hyperlink("xcp " .. i, txt, tooltip, color, bg, 0, 1)
             Hyperlink("xcp " .. i, dest_type, tooltip, dest_color, bg, 0, 1)
@@ -2058,7 +2125,6 @@ function set_target_from_quest(qt)
     if qt.room == "Outer Space" and qt.areaName == "The School of Horror" then
         qt.arid = "sohtwo"
     end
-    qt.keyword = gmkw(qt.mob, qt.arid)
 
     -- Look up the mapper room ID so navigation can path directly to the room.
     local roomid = nil
@@ -2081,13 +2147,17 @@ function set_target_from_quest(qt)
             -- resolution via area_key_from_name() did not find a mapper key).
             if not roomid and (qt.areaName or "") ~= "" then
                 for row in mapdb:nrows(
-                    "SELECT r.uid FROM rooms r " ..
+                    "SELECT r.uid, r.area FROM rooms r " ..
                     "INNER JOIN areas a ON r.area = a.uid " ..
                     "WHERE r.name = "          .. fixsql(qt.room) ..
                     " AND LOWER(a.name) = LOWER(" .. fixsql(qt.areaName) .. ")" ..
                     " LIMIT 1"
                 ) do
                     roomid = tonumber(row.uid)
+                    -- The room says which area it is in. The name lookup can
+                    -- hand back a display name or a stale key instead, and
+                    -- searching rooms by that finds nothing.
+                    if row.area and row.area ~= "" then qt.arid = row.area end
                 end
             end
             mapdb:close()
@@ -2102,6 +2172,8 @@ function set_target_from_quest(qt)
             DebugNote("SnD: quest room lookup failed (mapper DB error)")
         end
     end
+
+    qt.keyword = gmkw(qt.mob, qt.arid)
 
     change_target({
         name      = qt.mob,
@@ -2751,6 +2823,7 @@ end
 -- see cp_reroll_lookup (below) for the translation.
 cp_reroll_positions       = {}
 _cp_premonition_capturing = false
+cp_rerolled               = false   -- the campaign's one reroll has been used
 
 -- Trigger handler: the premonition's header line. Starts a fresh capture,
 -- discarding anything a previous campaign left behind.
@@ -2758,6 +2831,8 @@ function cp_premonition_start()
     cp_reroll_positions       = {}
     _cp_premonition_capturing = true
     _cp_reroll_merge, _cp_reroll_seen = false, false
+    cp_rerolled = false
+    if type(EnableTrigger) == "function" then EnableTrigger("trg_cp_reroll_end", false) end
 end
 
 -- A reroll prints the whole list again with the one slot replaced. Take it
@@ -2767,6 +2842,9 @@ _cp_reroll_merge, _cp_reroll_seen = false, false
 function cp_reroll_result_start()
     _cp_premonition_capturing = true
     _cp_reroll_merge, _cp_reroll_seen = true, false
+    cp_rerolled = true
+    -- The one reroll is spent: the window has done its job.
+    if type(reroll_popup_hide) == "function" then reroll_popup_hide() end
     if type(EnableTrigger) == "function" then EnableTrigger("trg_cp_reroll_end", true) end
 end
 
@@ -2807,6 +2885,10 @@ function cp_premonition_end()
     _cp_premonition_capturing = false
     InfoNote("SnD: Captured original campaign order (" ..
              #cp_reroll_positions .. " target(s)).")
+    if not cp_rerolled and type(reroll_window_on) == "function" and reroll_window_on()
+    and type(reroll_popup_show) == "function" then
+        reroll_popup_show()
+    end
 end
 
 -- Translates a mob name into its original campaign slot number ('campaign
@@ -2890,6 +2972,10 @@ function player_not_on_cp()
     cp_check_list = {}
     cp_reroll_positions       = {}
     _cp_premonition_capturing = false
+    _cp_reroll_merge, _cp_reroll_seen = false, false
+    cp_rerolled = false
+    if type(EnableTrigger) == "function" then EnableTrigger("trg_cp_reroll_end", false) end
+    if type(reroll_popup_hide) == "function" then reroll_popup_hide() end
     -- Always flush the CP window cache so the tab clears immediately.
     local repeated = not was_cp and player_on_gq == "yes"
     local tab = repeated and type(xg_get_active_tab) == "function" and xg_get_active_tab()
@@ -3069,6 +3155,9 @@ local function handle_mob_killed(activity)
     if killed_entry then
         -- Record the kill against the mob that was actually killed.
         record_target_killed({ mob = killed_entry.mob, area = killed_entry.arid })
+        if type(pace_record_kill) == "function" then
+            pcall(pace_record_kill, activity, killed_entry.arid, killed_entry.mob)
+        end
         if type(rooms_popup_forget) == "function" then rooms_popup_forget(killed_entry.mob) end
 
         -- Multi-kill handling: GQ entries can have qty > 1 (e.g. "kill 2 * a hawk").

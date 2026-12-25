@@ -554,3 +554,189 @@ function xset_silent_mode(name, line, wildcards)
         UsageNote("SnD: xset silent [on|off]")
     end
 end
+
+-- ─── NEAR (hunt a mob close to a target that cannot be hunted) ───────────────
+--
+-- Campaign mobs refuse to be hunted.  'xnear' looks for another mob S&D has
+-- seen in the target's room, one whose keyword would not also pick the target,
+-- and failing that the mob seen closest to the target's room, so that hunting
+-- it brings the player as near the target as it can.
+
+local near_list = {}     -- what 'xnear' last showed, for 'xnear <n>'
+local NEAR_MAX  = 8
+
+local function near_words(s)
+    local t = {}
+    for w in tostring(s or ""):lower():gmatch("[%w%-']+") do t[#t + 1] = w end
+    return t
+end
+
+-- Would 'hunt <kw>' pick this name?  Every word of the keyword has to begin a
+-- word of the name, which is how the game matches them.
+function near_kw_matches(kw, name)
+    local kws, nws = near_words(kw), near_words(name)
+    if #kws == 0 then return false end
+    for _, k in ipairs(kws) do
+        local hit = false
+        for _, n in ipairs(nws) do
+            if n:sub(1, #k) == k then hit = true; break end
+        end
+        if not hit then return false end
+    end
+    return true
+end
+
+-- The mobs worth hunting for a target standing in room 'troom' of 'zone'.
+-- Returns a list { mob, kw, roomid, room_name, hops, rooms } (hops 0 = the same
+-- room), and a flag that says whether the room-by-room distances were usable.
+function near_candidates(db, tname, zone, troom, hops_fn, kw_fn, skip_fn)
+    local best = {}      -- mob (lower) -> row; the room nearest the target wins
+    local rooms_of = {}  -- mob -> { roomid = true }
+    local all = {}
+    local verdict = {}   -- mob -> keyword, or false when it is not worth hunting
+    for r in db:nrows("SELECT mob, room_name, roomid, seen_count FROM mob_sightings " ..
+                      "WHERE zone = " .. fixsql(zone) .. " AND mob != " .. fixsql(tname) .. " COLLATE NOCASE") do
+        local m = r.mob:lower()
+        if m ~= tostring(tname):lower() then
+            local ok = verdict[m]
+            if ok == nil then
+                local kw = kw_fn(r.mob, zone)
+                ok = (kw and kw ~= "" and not near_kw_matches(kw, tname) and not skip_fn(r.mob, zone)) and kw or false
+                verdict[m] = ok
+            end
+            local kw = ok
+            if kw then
+                all[#all + 1] = { mob = r.mob, kw = kw, roomid = tonumber(r.roomid), room_name = r.room_name,
+                                  seen = tonumber(r.seen_count) or 0 }
+                rooms_of[m] = rooms_of[m] or {}
+                rooms_of[m][tonumber(r.roomid)] = true
+            end
+        end
+    end
+    local function count(m) local n = 0; for _ in pairs(rooms_of[m]) do n = n + 1 end; return n end
+
+    local out = {}
+    for _, c in ipairs(all) do
+        if c.roomid == troom then
+            local m = c.mob:lower()
+            if not best[m] or c.seen > best[m].seen then
+                best[m] = c; c.hops = 0; c.rooms = count(m)
+            end
+        end
+    end
+    for _, c in pairs(best) do out[#out + 1] = c end
+    local usable = true
+    if #out == 0 then
+        local ids, seen = {}, {}
+        for _, c in ipairs(all) do
+            if not seen[c.roomid] then seen[c.roomid] = true; ids[#ids + 1] = c.roomid end
+        end
+        local dist = hops_fn(troom, ids) or {}
+        usable = false      -- true only if some candidate room is reachable
+        for _, id in ipairs(ids) do if dist[tostring(id)] then usable = true; break end end
+        for _, c in ipairs(all) do
+            local h = dist[tostring(c.roomid)]
+            if h then
+                local m = c.mob:lower()
+                local b = best[m]
+                if not b or h < b.hops or (h == b.hops and c.seen > b.seen) then
+                    c.hops = h; c.rooms = count(m); best[m] = c
+                end
+            end
+        end
+        for _, c in pairs(best) do out[#out + 1] = c end
+    end
+    table.sort(out, function(a, b)
+        if a.hops ~= b.hops then return a.hops < b.hops end
+        if a.seen ~= b.seen then return a.seen > b.seen end
+        return a.mob:lower() < b.mob:lower()
+    end)
+    return out, usable
+end
+
+-- The room S&D believes the current target is in.
+local function near_target_room(db)
+    local ix = current_target.index
+    local e = ix and main_target_list and main_target_list[ix]
+    -- The list may have been rebuilt since the target was picked.
+    if e and tostring(e.mob or ""):lower() ~= tostring(current_target.name or ""):lower() then e = nil end
+    local rid = e and tonumber(e.roomid)
+    if rid and rid > 0 then return rid, e.roomName end
+    rid = tonumber(current_target.roomid)
+    if rid and rid > 0 then return rid, current_target.room_name end
+    local zone = current_target.area or ""
+    for r in db:nrows("SELECT roomid, room_name FROM mob_sightings WHERE mob = " ..
+                      fixsql(tostring(current_target.name or ""):lower()) .. " AND zone = " .. fixsql(zone) ..
+                      " ORDER BY seen_count DESC LIMIT 1") do
+        return tonumber(r.roomid), r.room_name
+    end
+    return nil
+end
+
+function snd_near_cmd(name, line, wildcards)
+    local arg = tonumber(Trim(tostring(wildcards and wildcards.n or "")))
+    if not has_target() then
+        InfoNote("SnD: xnear has no target. Pick one with 'xcp' first.")
+        return
+    end
+    if arg then
+        local c = near_list.target == snd_target_label() and near_list[arg] or nil
+        if not c then
+            InfoNote("SnD: no item " .. arg .. " in the last 'xnear' list. Type 'xnear' to make one.")
+            return
+        end
+        InfoNote(string.format("SnD: hunting %s (%s) -- %s.", c.mob, c.kw,
+            c.hops == 0 and "in the target's room" or (c.hops .. " room(s) from it")))
+        auto_hunt(nil, nil, { arg = c.kw })
+        return
+    end
+
+    local db = db_open()
+    local troom, troom_name = near_target_room(db)
+    if not troom then
+        db_close(db)
+        InfoNote("SnD: S&D has no known room for " .. snd_target_label() .. ", so it cannot look for mobs near it.")
+        return
+    end
+    local zone = current_target.area or ""
+    -- Keywords the player set and nohunt tags are read once for the zone, not
+    -- with a database opened for every mob.
+    local override, nohunt = {}, {}
+    local cid = type(get_current_char_id) == "function" and get_current_char_id() or nil
+    pcall(function()
+        for r in db:nrows("SELECT mob_name, keyword, char_id FROM mob_keywords WHERE zone = " .. fixsql(zone) ..
+                          " AND (char_id IS NULL" .. (cid and (" OR char_id = " .. cid) or "") .. ")") do
+            local m = tostring(r.mob_name):lower()
+            if r.char_id ~= nil or override[m] == nil then override[m] = r.keyword end
+        end
+        for r in db:nrows("SELECT mob FROM mob_tags WHERE zone = " .. fixsql(zone) .. " AND nohunt = 1") do
+            nohunt[tostring(r.mob):lower()] = true
+        end
+    end)
+    local ok, list, usable = pcall(near_candidates, db, tostring(current_target.name or ""), zone, troom,
+        function(from, rooms) return pathing_distances(from, rooms) end,
+        function(mob, z) return override[mob:lower()] or gmkw_algorithm(mob, z) end,
+        function(mob) return nohunt[mob:lower()] == true end)
+    db_close(db)
+    if not ok then
+        InfoNote("SnD: xnear failed: " .. tostring(list))
+        return
+    end
+
+    near_list = { target = snd_target_label() }
+    if #list == 0 then
+        InfoNote("SnD: no other mob is known " .. (usable and "near" or "or reachable from") .. " " .. snd_target_label() ..
+                 " (room " .. troom .. ") in this area. Scan and hunt around the area to teach S&D more.")
+        return
+    end
+    InfoNote(string.format("SnD: mobs near %s (room %d%s), hunt one to get close:", snd_target_label(), troom,
+        troom_name and (", " .. troom_name) or ""))
+    for i, c in ipairs(list) do
+        if i > NEAR_MAX then break end
+        near_list[i] = c
+        InfoNote(string.format("  %d. %-28s hunt %-14s %s%s", i, c.mob, c.kw,
+            c.hops == 0 and "same room" or (c.hops .. " room(s) away"),
+            c.rooms > 1 and (", seen in " .. c.rooms .. " rooms") or ""))
+    end
+    InfoNote("SnD: 'xnear <n>' auto-hunts that mob.")
+end
