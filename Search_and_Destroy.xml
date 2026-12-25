@@ -232,7 +232,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.22"
+SND_VERSION = "6.2.2.23"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -396,6 +396,9 @@ function OnPluginBroadcast(msg, id, name, text)
                 end
                 if type(rooms_popup_on_room) == "function" then rooms_popup_on_room(current_room.rmid) end
                 if type(scan_popup_on_room) == "function" then scan_popup_on_room(current_room.rmid) end
+                if previous_room.arid ~= current_room.arid and type(stats_popup_refresh) == "function" then
+                    pcall(stats_popup_refresh)      -- the statistics window follows you into the new area
+                end
                 if current_room.rmid ~= previous_room.rmid then
                     if going_to_room == current_room.rmid then
                         if type(action_on_destination_arrived) == "function" then
@@ -472,11 +475,15 @@ function OnPluginDisable()
     if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
     if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
     if type(reroll_popup_save_state) == "function" then reroll_popup_save_state() end
+    if type(maze_popup_save_state) == "function" then maze_popup_save_state() end
+    if type(stats_popup_save_state) == "function" then stats_popup_save_state() end
     if type(sp_save_state) == "function" then sp_save_state() end
     if type(hp_save_state) == "function" then hp_save_state() end
     if type(rooms_popup_destroy) == "function" then rooms_popup_destroy() end
     if type(scan_popup_destroy) == "function" then scan_popup_destroy() end
     if type(reroll_popup_destroy) == "function" then reroll_popup_destroy() end
+    if type(maze_popup_destroy) == "function" then maze_popup_destroy() end
+    if type(stats_popup_destroy) == "function" then stats_popup_destroy() end
     if type(InfoNote) == "function" then
         InfoNote("Disabled ", "Search and Destroy")
     end
@@ -2095,6 +2102,8 @@ function OnPluginSaveState()
     if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
     if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
     if type(reroll_popup_save_state) == "function" then reroll_popup_save_state() end
+    if type(maze_popup_save_state) == "function" then maze_popup_save_state() end
+    if type(stats_popup_save_state) == "function" then stats_popup_save_state() end
     if type(xg_save_window_state) == "function" then
         xg_save_window_state()
     end
@@ -2104,9 +2113,13 @@ function OnPluginClose()
     if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
     if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
     if type(reroll_popup_save_state) == "function" then reroll_popup_save_state() end
+    if type(maze_popup_save_state) == "function" then maze_popup_save_state() end
+    if type(stats_popup_save_state) == "function" then stats_popup_save_state() end
     if type(rooms_popup_destroy) == "function" then rooms_popup_destroy() end
     if type(scan_popup_destroy) == "function" then scan_popup_destroy() end
     if type(reroll_popup_destroy) == "function" then reroll_popup_destroy() end
+    if type(maze_popup_destroy) == "function" then maze_popup_destroy() end
+    if type(stats_popup_destroy) == "function" then stats_popup_destroy() end
     if type(xg_save_window_state) == "function" then
         xg_save_window_state()
     end
@@ -2123,9 +2136,13 @@ function OnPluginDisconnect()
     if type(rooms_popup_save_state) == "function" then rooms_popup_save_state() end
     if type(scan_popup_save_state) == "function" then scan_popup_save_state() end
     if type(reroll_popup_save_state) == "function" then reroll_popup_save_state() end
+    if type(maze_popup_save_state) == "function" then maze_popup_save_state() end
+    if type(stats_popup_save_state) == "function" then stats_popup_save_state() end
     if type(rooms_popup_destroy) == "function" then rooms_popup_destroy() end
     if type(scan_popup_destroy) == "function" then scan_popup_destroy() end
     if type(reroll_popup_destroy) == "function" then reroll_popup_destroy() end
+    if type(maze_popup_destroy) == "function" then maze_popup_destroy() end
+    if type(stats_popup_destroy) == "function" then stats_popup_destroy() end
     if type(maze_reset) == "function" then maze_reset() end
     -- Keep a place the window was dragged to since the last save.
     if type(xg_save_window_state) == "function" then
@@ -4632,7 +4649,8 @@ function xset_table_width(name, line, wildcards)
     snd_set_setting("table_width", tostring(table_width), true)
 end
 
-function trigger_receive_xp()
+function trigger_receive_xp(name, line)
+    if grind_record_kill then pcall(grind_record_kill, line, last_mob_damaged) end
     if last_mob_damaged then
         DebugNote(
             "I suspect you just killed ",
@@ -4651,6 +4669,7 @@ function trigger_receive_xp()
 end
 
 function trigger_damage_done(name, line, wildcards)
+    if grind_fight_begin then grind_fight_begin() end
     last_mob_damaged = Trim(wildcards.mob_name)
 end
 function check_state_changed()
@@ -4723,6 +4742,9 @@ local _snd_modules = {
     "rooms_popup.lua",
     "scan_popup.lua",
     "reroll_popup.lua",
+    "maze_popup.lua",
+    "stats_popup.lua",
+    "grind.lua",
     "help.lua",
     "changelog.lua",
 }
@@ -6215,10 +6237,10 @@ local _snd_subroutines = {
     "roomchars_start", "scan_door_nearby", "scan_empty", "scan_end",
     "scan_location_current_room", "scan_location_nearby_room", "scan_mob", "scan_start",
     "set_mob_keyword", "set_speed", "simulate_cp",
-    "simulate_quest", "sndReload", "snd_debug_cmd", "snd_restore_cmd", "snd_revert_cmd", "snd_show_version", "snd_doctor", "snd_pace", "xpreview", "xset_export", "xset_import", "snd_import_mobber_cmd", "snd_zones_cmd", "snd_near_cmd", "xreroll_cmd", "xset_reroll_window", "xset_reroll_color",
+    "simulate_quest", "sndReload", "snd_debug_cmd", "snd_restore_cmd", "snd_revert_cmd", "snd_show_version", "snd_doctor", "snd_pace", "xpreview", "xset_export", "xset_import", "snd_import_mobber_cmd", "snd_zones_cmd", "snd_near_cmd", "snd_pwhere_cmd", "xreroll_cmd", "xset_reroll_window", "xset_reroll_color",
     "sp_toggle", "spoof_level", "toggle_automatic_update_checking", "trigger_campaign_rewards_bonus_qp",
     "trigger_campaign_rewards_gold", "trigger_campaign_rewards_practices", "trigger_campaign_rewards_qp", "trigger_campaign_rewards_tps",
-    "trigger_campaign_rewards_trains", "trigger_damage_done", "gq_won", "gq_finished", "history_gq_reward", "history_gq_mob_qp", "history_gq_info_line", "history_cp_info_line", "trigger_quest_premonition", "trigger_receive_xp",
+    "trigger_campaign_rewards_trains", "trigger_damage_done", "grind_gold", "grind_gold_bonus", "grind_bonus_exp", "snd_grind", "gq_won", "gq_finished", "history_gq_reward", "history_gq_mob_qp", "history_gq_info_line", "history_cp_info_line", "trigger_quest_premonition", "trigger_receive_xp",
     "doorkey_trigger", "doorkey_alias", "xset_doorkeys", "xmap_keys", "xmap_cexits",
     "xcp_arg", "xcp_noarg", "xcp_set_action_mode", "xcp_toggle_quest_targeting",
     "xdb_clean", "xg_window_command", "xg_window_tabs_command", "xmap_rooms_linking_here",
@@ -6271,7 +6293,14 @@ end
         <trigger match="^\s{0,3}Custom\s+:\s+(?&lt;custom&gt;.+?)\s*$" script="maze_exits_line" group="snd_maze_exit_cust" enabled="n" ignore_case="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="y"></trigger>
         <trigger match="^\s+Name:\s+(?&lt;cmd&gt;.+?)\s*$" script="maze_exits_line" group="snd_maze_exit_cust" enabled="n" ignore_case="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="y"></trigger>
 +                                <!-- Receive xp -->
-        <trigger match="^You (?:don't )?receive \d+(?:\+\d+)* experience points?\." script="trigger_receive_xp" ignore_case="y" enabled="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="n"></trigger>
+        <trigger match="^You (?:don't )?receive (?:\(halved\) )?\d+(?:\+\d+)* experience points?\." script="trigger_receive_xp" ignore_case="y" enabled="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="n"></trigger>
+
+        <trigger match="^You get ([\d,]+) gold coins? from (?:the )?.*corpse of .+\.$" script="grind_gold" ignore_case="y" enabled="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="n"></trigger>
+        <trigger match="^.+ gives? you ([\d,]+) gold coins? for (?:the )?.*corpse of .+\.$" script="grind_gold" ignore_case="y" enabled="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="n"></trigger>
+        <trigger match="^\w+ splits? [\d,]+ gold coins?\. Your share is ([\d,]+) gold\.$" script="grind_gold" ignore_case="y" enabled="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="n"></trigger>
+        <trigger match="^Your daily blessing added ([\d,]+) gold to the corpse\.$" script="grind_gold_bonus" ignore_case="y" enabled="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="n"></trigger>
+        <trigger match="^You receive ([\d,]+) 'rare kill' experience bonus\.$" script="grind_bonus_exp" ignore_case="y" enabled="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="n"></trigger>
+        <trigger match="^You receive ([\d,]+) bonus experience points?.*$" script="grind_bonus_exp" ignore_case="y" enabled="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="n"></trigger>
 
         <!-- Damage triggers -->
         <trigger match="^.+\w[^A-Za-z]+(?:tickles|bruises|scratches|grazes|nicks|scars|hits|injures|wounds|mauls|maims|mangles|mars|LACERATES|DECIMATES|DEVASTATES|ERADICATES|OBLITERATES|EXTIRPATES|INCINERATES|MUTILATES|DISEMBOWELS|MASSACRES|DISMEMBERS|RENDS|BLASTS|DEMOLISHES|SHREDS|DESTROYS|PULVERIZES|VAPORIZES|ATOMIZES|ASPHYXIATES|RAVAGES|FISSURES|LIQUIDATES|EVAPORATES|SUNDERS|TEARS INTO|WASTES|CREMATES|ANNIHILATES|IMPLODES|EXTERMINATES|SHATTERS|SLAUGHTERS|RUPTURES|NUKES|GLACIATES|METEORITES|SUPERNOVAS|does UN\w+ things to|damages?|shreds|destroys|pulverizes|vaporizes|atomizes|asphyxiates|ravages|fissures|liquidates|evaporates|sunders|into|wastes|cremates|annihilates|implodes|exterminates|shatters|slaughters|ruptures|nukes|glaciates|meteorites|supernovas)[^A-Za-z]+(?<mob_name>\S.*)[!\.] \[\d+\]$" script="trigger_damage_done" ignore_case="y" enabled="y" regexp="y" sequence="1" keep_evaluating="y" omit_from_output="n"></trigger>
@@ -6523,6 +6552,7 @@ end
 
         <alias match="^snd restore$" script="snd_restore_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
+        <alias match="^snd grind(?: (?&lt;arg&gt;.+))?$" script="snd_grind" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^snd pace(?: (?&lt;arg&gt;\w+))?$" script="snd_pace" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xpreview(?: (?&lt;which&gt;\d+))?$" script="xpreview" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset export(?: (?&lt;file&gt;\S+))?$" script="xset_export" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
@@ -6530,6 +6560,7 @@ end
         <alias match="^xset import (?&lt;file&gt;\S+)$" script="xset_import" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^snd zones(?: (?&lt;arg&gt;.+?))?\s*$" script="snd_zones_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xnear(?: (?&lt;n&gt;\d+))?\s*$" script="snd_near_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd pwhere(?: (?&lt;area&gt;\S+))?\s*$" script="snd_pwhere_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xreroll$" script="xreroll_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset rerollwin(?: (?&lt;state&gt;on|off))?$" script="xset_reroll_window" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset rerollcolor(?: (?&lt;level&gt;[1-5]|unrated)(?: (?&lt;colour&gt;.+?))?)?\s*$" script="xset_reroll_color" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>

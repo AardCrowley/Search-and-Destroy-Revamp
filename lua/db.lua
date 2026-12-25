@@ -791,6 +791,39 @@ local function add_late_columns(db)
             at      INTEGER NOT NULL
         )
     ]]), "create target_pace")
+    -- One row per kill: exp, gold, fight time and the wait since the last kill ('snd grind').
+    dbcheck(db, db:exec([[
+        CREATE TABLE IF NOT EXISTS grind_kills (
+            id      INTEGER PRIMARY KEY AUTOINCREMENT,
+            char_id INTEGER,
+            zone    TEXT    NOT NULL,
+            mob     TEXT    NOT NULL,
+            level   INTEGER,
+            align   INTEGER,
+            exp     INTEGER NOT NULL,
+            bonus   INTEGER NOT NULL DEFAULT 0,
+            rare    INTEGER NOT NULL DEFAULT 0,
+            dbl     INTEGER NOT NULL DEFAULT 0,
+            blessing INTEGER NOT NULL DEFAULT 0,
+            gold    INTEGER NOT NULL DEFAULT 0,
+            gold_bonus INTEGER NOT NULL DEFAULT 0,
+            secs    INTEGER NOT NULL,
+            gap     INTEGER,
+            at      INTEGER NOT NULL
+        )
+    ]]), "create grind_kills")
+    for _, col in ipairs({ "rare", "dbl", "blessing", "gold_bonus" }) do
+        if not column_exists(db, "grind_kills", col) then
+            dbcheck(db, db:exec("ALTER TABLE grind_kills ADD COLUMN " .. col .. " INTEGER NOT NULL DEFAULT 0"),
+                    "add grind_kills." .. col)
+        end
+    end
+    if not column_exists(db, "grind_kills", "align") then
+        dbcheck(db, db:exec("ALTER TABLE grind_kills ADD COLUMN align INTEGER"), "add grind_kills.align")
+    end
+    if not column_exists(db, "grind_kills", "bonus") then
+        dbcheck(db, db:exec("ALTER TABLE grind_kills ADD COLUMN bonus INTEGER NOT NULL DEFAULT 0"), "add grind_kills.bonus")
+    end
     if not column_exists(db, "mob_tags", "unique_mob") then
         dbcheck(db, db:exec(
             "ALTER TABLE mob_tags ADD COLUMN unique_mob INTEGER NOT NULL DEFAULT 0"

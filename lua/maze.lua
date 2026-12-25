@@ -41,6 +41,7 @@ local _generation = 0     -- changes whenever guidance starts or stops
 local _auto = nil          -- automatic mstep run: { id, steps, waits }
 local _auto_id = 0
 local _held = nil          -- a recall held while mstep walks the maze out: the command
+local custom_step         -- the custom exit that is the next step (defined with the guide)
 local release_held         -- sends it, once out of the maze (defined with the guard)
 local RECALL = { recall = true, rec = true, home = true }
 local auto_begin           -- starts an automatic run on a walk (defined with 'xset mstep auto')
@@ -360,10 +361,19 @@ function maze_on_state(state)
     if tostring(state) == "3" and maze_exit_waiting then maze_exit_waiting() end
 end
 
+-- A room the player marked as a maze start ('xset maze') is a maze room for
+-- stepping and guiding, whether or not the mapper flags it as a maze.
+local function marked_start(id)
+    local m = mazeStartRooms
+    if type(m) ~= "table" or not id then return false end
+    return m[id] ~= nil or m[tostring(id)] ~= nil
+end
+
 local function snapshot(room)
     return {
         rmid = tonumber(room.rmid), arid = room.arid, name = room.name,
-        maze = tostring(room.maze) == "1" or listed_member(room.arid, tonumber(room.rmid)),
+        maze = tostring(room.maze) == "1" or listed_member(room.arid, tonumber(room.rmid))
+               or marked_start(tonumber(room.rmid)),
         exits = room.exits or {},
     }
 end
@@ -396,7 +406,53 @@ ORDERED.prosper = {
 -- Is this room one of a listed maze (not its outside landing)?
 function listed_member(area, id)
     local c = ORDERED[area]
+    if c and c.rooms and id then return id >= c.first and id < c.first + #c.rooms end
     return c ~= nil and c.links ~= nil and c.links[id] ~= nil and not c.outside[id]
+end
+
+-- ─── WHO LIVES WHERE (mazes of named rooms) ──────────────────────────────────
+-- Partroxis lists its rooms in order, each with the mob that lives there, so a
+-- campaign mob's room is known without ever having seen it.
+
+local function mob_key(s)
+    s = tostring(s or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    return s
+end
+
+local function bare_key(s)
+    return (mob_key(s):gsub("^the ", ""):gsub("^an? ", ""))
+end
+
+-- The rooms of a named-room maze in walking order:
+-- { order, room, name, mob }, or nil for any other area.
+function maze_chain_rows(area)
+    local c = ORDERED[area]
+    if not (c and c.rooms) then return nil end
+    local out = {}
+    for i, row in ipairs(c.rooms) do
+        out[i] = { order = i, room = c.first + i - 1, name = row[1], mob = row[2] }
+    end
+    return out
+end
+
+-- The room a mob lives in, and its place in the walking order; nil when the
+-- area is not a listed maze or the mob is not in it.  The mob's full name is
+-- tried first ("the insane cheryb" and "insane cheryb" are two mobs), then the
+-- name without its article when that is not ambiguous.
+function maze_mob_room(area, mob)
+    local c = ORDERED[area]
+    if not (c and c.rooms) or tostring(mob or "") == "" then return nil end
+    local full, bare = mob_key(mob), bare_key(mob)
+    local found, count
+    for i, row in ipairs(c.rooms) do
+        if mob_key(row[2]) == full then return c.first + i - 1, i end
+    end
+    count = 0
+    for i, row in ipairs(c.rooms) do
+        if bare_key(row[2]) == bare then found, count = i, count + 1 end
+    end
+    if count == 1 then return c.first + found - 1, found end
+    return nil
 end
 
 -- ─── THE MAP THE GUIDE WORKS FROM ────────────────────────────────────────────
@@ -584,6 +640,7 @@ function advice(room)
     -- Custom exits first: they are fixed, where a maze's directions move. One
     -- is taken when it continues a way that is no longer than the shortest.
     local custom, best = _trip.graph.custom[room.rmid] or {}, #path
+    if _trip.nocustom and _trip.nocustom[room.rmid] then custom = {} end
     local via, command
     for dest, cmd in pairs(custom) do
         local rest = dest == _trip.target and { dest } or
@@ -661,7 +718,8 @@ end
 local function chain_trip()
     local area, g
     if _trip then area, g = _trip.area, _trip.graph
-    elseif _auto and _auto.mode and _auto.graph and _here then area, g = _here.arid, _auto.graph end
+    elseif _auto and _auto.mode and _auto.graph and _here then area, g = _here.arid, _auto.graph
+    elseif _here and ORDERED[_here.arid] then return true end     -- a listed maze: its exit names always help
     if not area then return false end
     if ORDERED[area] ~= nil then return true end
     if g.named == nil then
@@ -688,7 +746,13 @@ local function finish_exits(id)
     -- through quietly until the timer below ends the listing for good.
     _xlast = { id = x.id, custom = {} }
     _exitnames[x.rmid] = x.names or {}
-    if _trip and _here and _here.rmid == x.rmid and not _auto then maze_guide_now() end
+    if _trip and _here and _here.rmid == x.rmid then
+        if not _auto then
+            maze_guide_now()
+        elseif not _trip.took[x.rmid] and custom_step() then
+            offer_exit()             -- the guide's note is skipped in a run, but the exit is still taken
+        end
+    end
 end
 
 function maze_exits_timeout(id)
@@ -771,7 +835,7 @@ function maze_exits_line(name, line, wildcards)
 end
 
 -- The custom exit that is the next step from here, and where it leads.
-local function custom_step()
+function custom_step()
     if not _trip or not _here then return nil end
     local to, dirs = advice(_here)
     local command = to and (_trip.graph.custom[_here.rmid] or {})[to]
@@ -1299,6 +1363,7 @@ function maze_on_room(current, previous)
     end
 
     if _trip then follow_trip(room, moved, was) end
+    if type(maze_popup_refresh) == "function" then pcall(maze_popup_refresh) end
 end
 
 -- ─── TAKING OVER A WALK ──────────────────────────────────────────────────────
@@ -1424,10 +1489,52 @@ function maze_all_linked(room)
     return not wants(room.arid, room.rmid) and path_toward_wanted(room) == nil
 end
 
+-- A custom exit that does not work (it is not there in this room, or the game
+-- refused it): stop offering it here and go by the exit named for the next room.
+function skip_custom(rmid, why)
+    if not _trip then return end
+    _trip.nocustom = _trip.nocustom or {}
+    _trip.nocustom[rmid] = true
+    InfoNote("SnD: maze: the exit S&D has listed for ", label(rmid), " is not usable (", why,
+             "); trying the exits named for the next room instead.")
+end
+
+-- 'mstep' with no walk on, in a maze where the current target lives in a known
+-- room: guide there rather than exploring every exit.  False when it does not
+-- apply, so mstep explores as before.
+local function adopt_target()
+    if _trip or _auto or not _here then return false end
+    local area = _here.arid
+    local c = ORDERED[area]
+    if not (c and c.rooms) or type(current_target) ~= "table" then return false end
+    local mob = current_target.name
+    local room = maze_mob_room(area, mob)
+    local through = false
+    if not room then
+        -- No target in this maze: go through it, in its order, to the last room.
+        room, through = c.first + #c.rooms - 1, true
+    end
+    if room == _here.rmid then return false end
+    local graph = load_graph(area)
+    if not walk_to(function(at) return graph.next[at] or {} end, _here.rmid,
+                   function(at) return at == room end) then return false end
+    _trip = { target = room, area = area, graph = graph, entered = true,
+              started = maze_now(), took = {} }
+    if through then
+        InfoNote("SnD: mstep: no target lives in this maze, so S&D guides you through it, room by room, ",
+                 "to its last room (", room, "). 'mstep explore' learns every exit instead.")
+    else
+        InfoNote("SnD: mstep: guiding you to ", tostring(mob), ", in ",
+                 tostring(graph.name[room] or "its room"), " (", room, ").")
+    end
+    return true
+end
+
 -- One move: "sent" when it moved, "wait" when the last move has not landed yet,
 -- nil when it could not (it says why).
 local function step_once(quiet)
     if _trip and _trip.backing then return "wait" end      -- on its way back in
+    if not _trip and _here and (_here.maze or marked_start(_here.rmid)) then adopt_target() end
     if not _here or not (_here.maze or (_trip and _trip.entered)) then
         InfoNote("SnD: mstep: you are not in a maze.")
         return
@@ -1461,6 +1568,10 @@ local function step_once(quiet)
 
     local area = _here.arid
     local dir, sure, choices
+    if _trip and _trip.took[_here.rmid] and not (_trip.nocustom and _trip.nocustom[_here.rmid])
+    and custom_step() and (not _stepped or (_stepped.from == _here.rmid and now - _stepped.at >= PAIR_WINDOW)) then
+        skip_custom(_here.rmid, "it did not take you anywhere")
+    end
     if _trip then
         local to, dirs, known = advice(_here)
         if to then dir, sure, choices = dirs[1], known, dirs end
@@ -1780,9 +1891,15 @@ function maze_auto_tick(id)
     -- The guide takes a custom exit (a 'camp') itself: leave it to do so.
     if _trip and _here and not _trip.took[_here.rmid] and custom_step() then
         _auto.waits = _auto.waits + 1
-        if _auto.waits > AUTO_WAITS then return auto_stop("the exit was not taken") end
-        DoAfterSpecial(0.3, string.format("maze_auto_tick(%d)", id), sendto.script)
-        return
+        if _auto.waits > AUTO_WAITS then
+            -- It could not be sent: go on by the exit named for the next room.
+            skip_custom(_here.rmid, "S&D could not send it")
+            _auto.waits = 0
+        else
+            offer_exit()
+            DoAfterSpecial(0.3, string.format("maze_auto_tick(%d)", id), sendto.script)
+            return
+        end
     end
     local result = step_once(true)        -- waiting is silent: it repeats every few tenths
     if result == "sent" then
@@ -1940,6 +2057,11 @@ function maze_step(name, line, wildcards)
             ". 'mstop' ends it.")
         maze_auto_tick(_auto.id)
         return
+    end
+    if not _here or not (_here.maze or (_trip and _trip.entered)) then
+        if not auto_on() then return step_once() end
+    elseif not _trip and not _auto then
+        adopt_target()
     end
     if not auto_on() then return step_once() end
     if _auto then

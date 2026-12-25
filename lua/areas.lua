@@ -400,25 +400,54 @@ local function marks_print_table(all_rows, filter_fn, title)
     return printed
 end
 
+-- How many areas have a start room.  Before v6 'xset mark' set exactly that,
+-- so these are a pre-v6 player's marks; 'xset marks' lists only the named
+-- shortcuts that came with v6.
+local function start_room_count()
+    local n = 0
+    pcall(function()
+        local db = db_open()
+        for r in db:nrows("SELECT COUNT(*) AS n FROM areas WHERE start_room IS NOT NULL AND start_room > 0") do
+            n = tonumber(r.n) or 0
+        end
+        db_close(db)
+    end)
+    return n
+end
+
+local function start_room_pointer()
+    local n = start_room_count()
+    if n > 0 then
+        InfoNote(string.format(
+            "  Before v6, 'xset mark' set an area's start room. Those marks are kept: %d area%s with one are listed by 'xmark list'.",
+            n, n == 1 and "" or "s"))
+    end
+end
+
 -- Alias handler: 'xset marks'
 -- Prints a numbered list of all user-defined marks.
 function xset_marks_list(name, line, wildcards)
     local rows = db_get_all_marks()
     if #rows == 0 then
         InfoNote("SnD: No marks defined. Use 'xset mark <name> <roomid>' to add one.")
+        start_room_pointer()
         return
     end
     local title = string.format("Marks (%d):", #rows)
     marks_print_table(rows, nil, title)
     InfoNote("  * = room/area name not yet resolved from mapper DB.")
     InfoNote("  Commands: xset marks edit <#>  |  xset marks delete <#>  |  xset marks <search>")
+    start_room_pointer()
 end
 
 -- Alias handler: 'xset marks <keyword>'
 -- Shows marks whose name, area, or room name contains the keyword (case-insensitive).
 function xset_marks_search(name, line, wildcards)
     local kw = Trim((wildcards and (wildcards.kw or wildcards[1])) or "")
-    if kw == "" then xset_marks_list(name, line, wildcards); return end
+    if kw == "" or kw:lower() == "list" or kw:lower() == "all" then
+        xset_marks_list(name, line, wildcards)   -- 'xset marks list' is the list, not a search for "list"
+        return
+    end
     local rows = db_get_all_marks()
     if #rows == 0 then
         InfoNote("SnD: No marks defined.")
@@ -539,6 +568,7 @@ function xset_import_area_vars(name, line, wildcards)
     local imported_areas  = 0
     local updated_starts  = 0
     local imported_marks  = 0
+    local marks_present   = 0
     local skipped         = 0
 
     local _pid = GetPluginID()
@@ -640,6 +670,8 @@ function xset_import_area_vars(name, line, wildcards)
                                      "': " .. tostring(ins_err))
                         elseif db:changes() > 0 then
                             imported_marks = imported_marks + 1
+                        else
+                            marks_present = marks_present + 1      -- came across when the database upgraded
                         end
                     end
                 end
@@ -670,6 +702,17 @@ function xset_import_area_vars(name, line, wildcards)
         InfoNote("SnD: Nothing needed importing -- ", tostring(skipped),
                  " entr", (skipped == 1) and "y was" or "ies were",
                  " already correct. That is a finished import, not a failed one.")
+    end
+    -- Before v6 a 'mark' was an area's start room, and those came across when the
+    -- database upgraded. They are listed by 'xmark list', not by 'xset marks',
+    -- which holds the named shortcuts added in v6.
+    if marks_present > 0 then
+        InfoNote("SnD: ", tostring(marks_present), " named mark", marks_present == 1 and " was" or "s were",
+                 " already in place from the upgrade: 'xset marks' lists them.")
+    end
+    if skipped > 0 or updated_starts > 0 then
+        InfoNote("SnD: Marks that only set an area's start room are in place too: 'xmark list' shows them. ",
+                 "'xset marks' lists the named marks made with 'xset mark <name> <roomid>'.")
     end
     InfoNote("SnD: 'xset import' covers area level ranges, area start rooms " ..
              "and marks. Keywords and mob tags are not part of it: those came " ..

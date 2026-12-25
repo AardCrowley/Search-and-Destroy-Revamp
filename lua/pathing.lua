@@ -1428,9 +1428,11 @@ function optimize_target_order(current_room)
         local grp     = by_arid[arid]
         local exp_grp = {}
         local non_grp = {}
+        local in_maze = false
         for i, r in ipairs(grp) do
             r._seq  = i                       -- keeps the sort stable
             r._diff = target_difficulty(r)
+            if r.entry.maze_order then in_maze = true end
             if r.is_express then exp_grp[#exp_grp+1] = r
             else                 non_grp[#non_grp+1] = r end
         end
@@ -1443,10 +1445,22 @@ function optimize_target_order(current_room)
             if a._diff ~= b._diff then return a._diff < b._diff end
             return a._seq < b._seq
         end
-        table.sort(exp_grp, by_difficulty)
-        table.sort(non_grp, by_difficulty)
-        for _, r in ipairs(exp_grp) do sorted[#sorted+1] = r end
-        for _, r in ipairs(non_grp) do sorted[#sorted+1] = r end
+        if in_maze then
+            -- A maze of named rooms is walked in order: each mob is met in the
+            -- room after the last, whatever its rating or express flag.
+            table.sort(grp, function(a, b)
+                local ao, bo = a.entry.maze_order, b.entry.maze_order
+                if ao and bo and ao ~= bo then return ao < bo end
+                if (ao ~= nil) ~= (bo ~= nil) then return ao ~= nil end
+                return by_difficulty(a, b)
+            end)
+            for _, r in ipairs(grp) do sorted[#sorted+1] = r end
+        else
+            table.sort(exp_grp, by_difficulty)
+            table.sort(non_grp, by_difficulty)
+            for _, r in ipairs(exp_grp) do sorted[#sorted+1] = r end
+            for _, r in ipairs(non_grp) do sorted[#sorted+1] = r end
+        end
     end
     -- Favorite areas lead, whatever the route chose (stable: each group keeps
     -- its order). Done before the hop counts so they follow the order shown.
@@ -1475,9 +1489,14 @@ function optimize_target_order(current_room)
     -- like a same-area continuation and be annotated 0 hops instead of its
     -- real distance from the player.
     local prev_arid = {}
+    local prev_mo
     for _, r in ipairs(routable) do
         local same_area = (r.entry.arid == prev_arid)
-        if same_area and not r.is_express then
+        local mo = r.entry.maze_order
+        if same_area and mo and prev_mo then
+            -- Inside a named-room maze: the rooms between this mob and the last.
+            r.entry.path_hops, r.entry.path_linked = math.abs(mo - prev_mo), nil
+        elseif same_area and not r.is_express then
             r.entry.path_hops, r.entry.path_linked = 0, nil
         else
             if prev_room == cur_id then
@@ -1494,6 +1513,7 @@ function optimize_target_order(current_room)
         -- differ (r.room is the link's near side; r.arrive is the target's
         -- real room, reached by hand across the link).
         prev_room = r.arrive
+        prev_mo = mo
     end
 
     for _, entry in ipairs(no_path)           do entry.path_hops, entry.path_linked = nil, nil end

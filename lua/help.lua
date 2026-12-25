@@ -1033,6 +1033,8 @@ local TOPICS = {
             "snd pace            (overall, plus the slowest and fastest areas)",
             "snd pace cp|gq      (campaigns or global quests only)",
             "snd pace areas      (every area with three or more targets)",
+            "snd pace window     (the same, in a window)",
+            "snd pace reset      (count the figures from now)",
         },
         summary  = "How long your targets take, overall and by area.",
         sections = {
@@ -1040,7 +1042,49 @@ local TOPICS = {
                 text = "Each target you finish on a campaign or global quest is stored with the time since the one before it.  'snd pace' shows the average, fastest and slowest, and targets per hour, then the areas that cost you the most time per target.  An area needs three targets to appear.  The first kill after a break of more than ten minutes only starts the clock, so time away is not counted.  The last 5000 targets are kept.",
             },
         },
-        see_also = { "snd stats", "snd history" },
+        see_also = { "snd stats", "snd history", "snd grind" },
+    },
+
+    {
+        key      = "snd grind",
+        category = "System",
+        syntax   = {
+            "snd grind               (totals and rates, best areas by exp/hour)",
+            "snd grind areas         (every area with five or more kills)",
+            "snd grind gold          (areas ranked by gold/hour)",
+            "snd grind <area>        (the spread for one area)",
+            "snd grind fit [area]    (best level and alignment for an area)",
+            "snd grind ... window    (any of these in the statistics window)",
+            "snd grind reset         (count the figures from now)",
+        },
+        summary  = "Exp, gold and time per kill, by area, to see where you grind best.",
+        new_in   = "v6.2.2.23",
+        sections = {
+            {
+                text = "Every kill is stored with the exp and gold it gave, how long the fight lasted and how long you waited since the last kill.  'snd grind' shows kills, exp, gold, the average and the shortest and longest fight, and exp and gold per hour, then your best areas.  'snd grind <area>' adds the average with its deviation, the median, and a histogram of fight times, so you can see how even your kills are.  The last 20000 kills are kept.",
+            },
+            {
+                heading = "Exp by type",
+                text    = "Exp is kept in four kinds: normal, rare kill (only when an area has been left alone a while), double (only while double exp is on; the 30 in '120+30 experience points') and daily blessing (only while blessing kills remain).  Exp per kill and exp per hour count normal exp only, so none of the others can make an area look better or worse than it is.  'snd grind' lists each kind with how many kills had it.",
+            },
+            {
+                heading = "Best level and alignment",
+                text    = "Each kill also remembers your level and alignment.  Fixed bands would cut the data in arbitrary places, so 'snd grind fit' (or 'snd grind fit <area>', or the Best tab) slides a window of eight levels, and another of 800 alignment points, over the values you have really played in the area, and works out base exp per hour and gold per hour for the kills inside it at each position.  Over time that draws a curve: it climbs to a peak where the area pays best and tapers off either side.  The report lists the curve with a bar for exp, marks the peak for exp, for gold and for both, and says whether it is a real peak or sits at the edge of what you have played (so it may be better further out).  A window needs eight kills, so one lucky streak cannot make a peak.  Kills from before this version have no alignment; the curve fills in as you grind the area at different levels and alignments.",
+            },
+            {
+                heading = "The window",
+                text    = "'snd pace window' and 'snd grind window' open a small Statistics window with four tabs.  Current shows tiles for the area you are in (kills, exp and gold per kill and per hour, fight times, exp by type).  Top lists your best three areas by exp per hour (or gold per hour) with the area you are in added; 'All areas' shows the rest, and clicking an area opens it on Current, with '< Here' to come back.  Best is the level and alignment analysis for the area.  Pace shows the time between targets, slowest three areas plus yours.  Reset starts the figures again from now (nothing is deleted).  Scroll with the mouse wheel, drag the bottom-right corner to resize (remembered), and Fit sizes the window to what it shows.  It refreshes after each kill or finished target.",
+            },
+            {
+                heading = "Gold and bonus exp",
+                text    = "Gold is counted from the autoloot line, the Revolution's share, and your share of a split.  Rare-kill and daily-blessing exp are counted as bonus on the kill they follow, and halved exp is counted too.  Daily-blessing gold (the 'added N gold to the corpse' line) is part of the corpse gold, so it is noted apart and left out of the gold figures, just as bonus exp is left out of exp per hour, so the numbers show what you would earn with no bonuses.",
+            },
+            {
+                heading = "Rates",
+                text    = "Hourly figures use the time between kills and skip waits over ten minutes, so a break does not drag them down.  An area needs five kills to be listed.  Gold is counted when it comes from the corpse of the kill.",
+            },
+        },
+        see_also = { "snd pace", "snd stats" },
     },
 
     {
@@ -1250,7 +1294,7 @@ local TOPICS = {
         aliases  = { "marks" },
         category = "Area Management",
         syntax   = {
-            "xset marks                  (list all saved marks)",
+            "xset marks                  (list all saved marks; 'xset marks list' does the same)",
             "xset marks <keyword>        (search marks by name, area, or room)",
             "xset marks edit <#>         (edit the name or room ID of mark #)",
             "xset marks delete <#>       (delete mark #)",
@@ -1261,6 +1305,10 @@ local TOPICS = {
         sections = {
             {
                 text = "Manage the full list of saved marks.  'xset marks' lists every mark with an index number.  Use the index numbers with the edit and delete sub-commands.",
+            },
+            {
+                heading = "Marks from before v6",
+                text    = "Before v6 a mark was an area's start room, set with 'xset mark' while standing in it.  Those are still kept, as the areas' start rooms, and 'xmark list' shows them; they do not appear in 'xset marks', which lists only the named marks made with 'xset mark <name> <roomid>'.  'xset import' reports them as already in place.",
             },
             {
                 heading = "Searching",
@@ -2147,6 +2195,25 @@ local TOPICS = {
             },
         },
         see_also = { "ah", "ht", "ms", "xcp" },
+    },
+
+    {
+        key      = "snd pwhere",
+        category = "Area Management",
+        syntax   = {
+            "snd pwhere                 (open the Maze Rooms window for the maze you are in)",
+            "snd pwhere <area>          (a listed maze by area key, such as partroxis)",
+        },
+        summary  = "Show a named-room maze in walking order, with the mob that lives in each room.",
+        sections = {
+            {
+                text = "Partroxis is a maze of rooms in a fixed order with a fixed mob in each; only the direction of each exit changes when the area repops.  S&D knows every room and its mob, so a Partroxis campaign target needs no search: the campaign list puts those mobs in the order you meet them, each pinned to its own room (shown as 'Room name (area key)'), and 'xcp' takes you to the maze and guides you through.  The window lists the rooms in that order, in two columns, with the mobs on your campaign or gquest in green, your current target in gold, finished ones gray, and a '>' on the room you are standing in.  Click a mob's name to go to its room.  Every Partroxis mob counts as an express mob, since none of them ever leaves its room.",
+            },
+            {
+                text = "'mstep' with a target in the maze guides you toward that mob's room rather than exploring every exit.  A room you marked as the start of a maze ('xset maze') counts as part of the maze even if the mapper does not flag it.",
+            },
+        },
+        see_also = { "maze guide", "xcp", "xset maze" },
     },
 
     {

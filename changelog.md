@@ -1,3 +1,82 @@
+# v6.2.2.23
+
+## Added
+
+- **`snd grind`: grinding statistics.** Every kill is stored with its exp, gold,
+  fight time and the wait since the last kill. `snd grind` shows totals, the
+  shortest and longest fight, and exp and gold per hour, then your best areas;
+  `snd grind gold` ranks by gold, and `snd grind <area>` shows the average and
+  deviation, the median and a histogram of fight times. Bonus exp (double exp)
+  is kept apart so areas compare fairly. Exp is kept by type (normal, rare kill,
+  double, daily blessing) so none of them skew the averages; `snd grind reset`
+  and `snd pace reset` start the figures again without deleting anything.
+  The new Best tab (`snd grind fit [area]`) slides a window of eight levels (and
+  one of 800 alignment points) over the levels and alignments you actually
+  played in the area and draws the exp/hour and gold/hour curve, marking the
+  peak and whether it is a real peak or only the edge of what you have played;
+  each kill now also records your alignment.
+  Exp per hour uses base exp only, and bonus gold (daily blessing and the
+  like) is kept apart so gold per hour and gold per kill show base gold too.
+- **The Statistics window (`snd pace window`, `snd grind window`).** A small
+  window with Current (tiles for the area you are in), Top (the best three areas
+  plus yours, click one to look at it) and Pace tabs, option buttons instead of
+  typed words, a Reset button, mouse-wheel scrolling, a resize grip and a Fit
+  button. Bring To Front / Send To Back on right-click. It refreshes after each
+  kill or finished target.
+- **`snd pwhere`: the Partroxis maze in a window.** Lists the rooms in walking
+  order, two columns, each with the mob that lives there. Mobs on your campaign
+  or gquest are green, your current target gold, finished ones gray, and a `>`
+  marks the room you are standing in. It opens only when asked; `snd pwhere
+  <area>` names another listed maze.
+
+## Changed
+
+- **Every Partroxis mob is an express mob,** since none of them leaves its room,
+  and a click on a mob's name in the `snd pwhere` window walks you to its room.
+- **Partroxis campaign mobs are ordered by room.** The maze's rooms and the mob
+  in each are known, so a Partroxis target is pinned to its own room (shown as
+  "Room name (area key)") and the campaign list puts those mobs in the order you
+  meet them, whatever their ratings or express flags. The hop count between two
+  of them is the number of rooms between. A room you pinned yourself is kept.
+
+## Fixed
+
+- **`snd grind` did not count gold or rare-kill exp.** Gold lines with "shunned
+  corpse", the Revolution's share and split shares are now counted, and
+  rare-kill, daily-blessing and halved exp are handled.
+- **The statistics window's footer ran off the right edge.** It now wraps to the
+  window's width.
+- **The `snd pace` table did not line up.** Columns are now as wide as their
+  widest entry, and the rules match the table's width.
+- **`xset marks list` searched for the word "list".** It reported "No marks
+  match 'list'", so a player with marks carried over from before v6 saw none.
+  `xset marks list` and `xset marks all` now show the full list.
+- **Pre-v6 marks looked lost.** Before v6 `xset mark` could set an area's start
+  room as well as name a room. Named marks carried over into `xset marks`; ones
+  that only set an area's start room are listed by `xmark list`. `xset marks`
+  and `xset import` now say where each kind is, and the help explains it.
+- **`mstep` toward a campaign mob explored every exit instead of walking there.**
+  Without a walk in progress it fell back to learning the maze. With a target
+  that lives in a known room it now guides you toward that mob's room, picking
+  the exit named for the next room.
+- **Partroxis never read the exits when stepping without a walk.** `mstep` (and
+  `mstep` auto) with no walk in progress tried every exit of every room, because
+  asking the game for the exit names only happened during a guided walk. In a
+  listed maze it now always reads the exits and takes the one named for the next
+  room. With no target in the maze it guides you through, in order, to the last
+  room; `mstep explore` still learns every exit.
+- **An automatic `mstep` run stopped at a custom exit ("the exit was not taken").**
+  In a maze whose rooms are named (Partroxis), the run waited for the guide to
+  send the custom exit (`enter gate`), but the guide only did so after a
+  listing it skips during a run, so nothing ever sent it. The run now sends it.
+  If a custom exit does nothing (it is not in that room, or the game refuses
+  it), S&D stops offering it there, says so, and goes by the exit named for the
+  next room instead of stopping.
+- **A room marked as a maze start counts as part of the maze.** If you marked
+  one with `xset maze` but the mapper does not flag it as a maze, `mstep` said
+  "you are not in a maze". It now treats the marked room as a maze room.
+  Partroxis's entry room is a maze room too.
+
 # v6.2.2.22
 
 ## Added

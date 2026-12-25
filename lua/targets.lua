@@ -561,6 +561,23 @@ local function attach_priority_rooms(list)
             end
         end
     end
+    -- A mob of a listed maze (Partroxis) lives in a known room: that is where
+    -- it is, and its place in the walking order sorts the list.  A pin the
+    -- player set stays as it is.
+    for _, entry in ipairs(list) do
+        if entry.maze_room then entry.pinned_room, entry.maze_room = nil, nil end
+        entry.maze_order = nil
+        if entry.arid and entry.mob and type(maze_mob_room) == "function" then
+            local room, order = maze_mob_room(entry.arid, entry.mob)
+            if room then
+                entry.maze_order = order
+                if not entry.pinned_room then
+                    entry.roomid, entry.pinned_room, entry.maze_room = room, true, true
+                    if entry.link_type == "area" then entry.link_type = "room" end
+                end
+            end
+        end
+    end
     -- A room set for the level the campaign was taken at wins over a plain pin.
     attach_level_rooms(list, arids)
     -- A pinned area target is a room target now: it needs the room's name.

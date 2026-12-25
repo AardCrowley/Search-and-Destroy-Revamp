@@ -14,6 +14,10 @@ function is_express_target(target)
     -- A room set for this campaign level ('xset mob levelroom') is the answer
     -- to where the mob is: go straight there.
     if target.level_pinned then return true end
+    -- A mob of a listed maze (Partroxis) never leaves its room: always express.
+    if target.maze_order then return true end
+    if target.mob and target.arid and type(maze_mob_room) == "function"
+    and maze_mob_room(target.arid, target.mob) then return true end
     -- Express flag override: always express regardless of kill count or mode setting.
     if target.mob and target.arid then
         if mob_has_tag(target.mob, target.arid, "express") then

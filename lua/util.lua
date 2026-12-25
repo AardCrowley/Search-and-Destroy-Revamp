@@ -697,3 +697,73 @@ function set_variable(name, value)
     snd_set_setting(name, value, false)
     SetVariable(name, tostring(value))
 end
+
+-- ─── STATS REPORTS ───────────────────────────────────────────────────────────
+-- A report is plain data, shown as columns in the output and in a window:
+--   { title = "...", footer = "...",
+--     sections = { { heading = "...", head = { "Area", "Targets" },
+--                    align = { "l", "r" }, rows = { { "x", "3" }, ... } }, ... } }
+-- Every column is as wide as its widest cell, so the rules and the text agree.
+
+local function pad_cell(s, w, align)
+    s = tostring(s or "")
+    local fill = string.rep(" ", math.max(0, w - #s))
+    if align == "r" then return fill .. s end
+    return s .. fill
+end
+
+function stats_section_widths(section)
+    local w = {}
+    local function take(cells)
+        for i, c in ipairs(cells or {}) do w[i] = math.max(w[i] or 0, #tostring(c)) end
+    end
+    take(section.head)
+    for _, r in ipairs(section.rows or {}) do take(r) end
+    return w
+end
+
+-- The report as lines of text: { text, kind } with kind title|rule|heading|head|row.
+function stats_report_lines(report)
+    local lines, width = {}, #(" " .. tostring(report.title or ""))
+    local body = {}
+    for _, sec in ipairs(report.sections or {}) do
+        local w = stats_section_widths(sec)
+        local function row(cells)
+            local out = {}
+            for i = 1, #w do out[i] = pad_cell(cells[i], w[i], (sec.align or {})[i]) end
+            return " " .. table.concat(out, "   ")
+        end
+        local sec_lines = {}
+        if sec.heading and sec.heading ~= "" then
+            sec_lines[#sec_lines + 1] = { text = " " .. sec.heading, kind = "heading" }
+        end
+        if sec.head then sec_lines[#sec_lines + 1] = { text = row(sec.head), kind = "head" } end
+        for _, r in ipairs(sec.rows or {}) do sec_lines[#sec_lines + 1] = { text = row(r), kind = "row" } end
+        for _, l in ipairs(sec_lines) do width = math.max(width, #l.text) end
+        body[#body + 1] = sec_lines
+    end
+    local rule = { text = string.rep("-", width), kind = "rule" }
+    lines[#lines + 1] = rule
+    lines[#lines + 1] = { text = " " .. tostring(report.title or ""), kind = "title" }
+    for _, sec_lines in ipairs(body) do
+        lines[#lines + 1] = rule
+        for _, l in ipairs(sec_lines) do lines[#lines + 1] = l end
+    end
+    lines[#lines + 1] = rule
+    return lines
+end
+
+function stats_report_print(report)
+    local row_n = 0
+    for _, l in ipairs(stats_report_lines(report)) do
+        local fore, back = "#E0E0E0", ""
+        if l.kind == "title" then fore = (NOTE_COLORS and NOTE_COLORS.INFO_HIGHLIGHT) or "white"
+        elseif l.kind == "head" or l.kind == "heading" then fore = "#A0C0FF"
+        elseif l.kind == "row" then
+            row_n = row_n + 1
+            if row_n % 2 == 0 then back = "#000040" end
+        end
+        ColourNote(fore, back, l.text)
+    end
+    if report.footer and report.footer ~= "" then InfoNote(report.footer) end
+end

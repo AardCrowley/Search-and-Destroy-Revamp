@@ -2710,6 +2710,8 @@ function xset_winreset()
     xg_create_window()
     if scan_popup_reset then scan_popup_reset() end
     if reroll_popup_reset then reroll_popup_reset() end
+    if maze_popup_reset then maze_popup_reset() end
+    if stats_popup_reset then stats_popup_reset() end
     if rooms_popup_reset then rooms_popup_reset() end
     if hp_reset_position then hp_reset_position() end
     if sp_reset_position then sp_reset_position() end

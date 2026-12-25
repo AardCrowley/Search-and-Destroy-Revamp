@@ -1324,6 +1324,7 @@ function pace_record_kill(activity, zone, mob)
                 PACE_KEEP .. ")")
     end
     db_close(db)
+    if type(stats_popup_refresh) == "function" then pcall(stats_popup_refresh) end
 end
 
 function pace_clock(secs)
@@ -1331,16 +1332,25 @@ function pace_clock(secs)
     return string.format("%d:%02d", math.floor(secs / 60), secs % 60)
 end
 
--- 'snd pace [cp|gq|areas]'
-function snd_pace(name, line, wildcards)
-    local arg = Trim(tostring(wildcards and wildcards.arg or "")):lower()
+-- The pace figures as a report (see stats_report_lines in util.lua), or nil
+-- and a reason.  arg: "", "cp", "gq" or "areas".
+-- Start the pace figures again from now; nothing is deleted.
+function pace_reset()
+    SetVariable("snd_pace_reset_at", tostring(os.time()))
+    if type(stats_popup_refresh) == "function" then pcall(stats_popup_refresh) end
+end
+
+-- opts (optional): { full = every area, limit = the N slowest, current = an
+-- area to always show }.
+function pace_report(arg, opts)
+    if opts == true then opts = { full = true } end
+    opts = opts or {}
+    local full = opts.full
+    arg = tostring(arg or ""):lower()
     local kind = (arg == "cp" or arg == "gq") and arg or nil
-    if arg ~= "" and arg ~= "areas" and not kind then
-        UsageNote("SnD: Usage: snd pace [cp|gq|areas]")
-        return
-    end
     local char_id = get_current_char_id and get_current_char_id()
     local who = char_id and (" AND char_id = " .. tonumber(char_id)) or ""
+    who = who .. " AND at >= " .. (tonumber(GetVariable and GetVariable("snd_pace_reset_at")) or 0)
     local db = db_open()
     local totals = {}
     for r in db:nrows("SELECT kind, COUNT(*) AS n, AVG(secs) AS avg, MIN(secs) AS lo, MAX(secs) AS hi " ..
@@ -1349,46 +1359,90 @@ function snd_pace(name, line, wildcards)
     end
     if #totals == 0 then
         db_close(db)
-        InfoNote("SnD: no pace data yet. It builds up as you finish targets on campaigns and global quests.")
-        return
+        return nil, "no pace data yet. It builds up as you finish targets on campaigns and global quests."
     end
-    local sep = string.rep("-", 62)
-    ColourNote("#E0E0E0", "", sep)
-    ColourNote(NOTE_COLORS and NOTE_COLORS.INFO_HIGHLIGHT or "white", "", " Pace: time between finished targets")
-    ColourNote("#E0E0E0", "", sep)
+    local report = { title = "Pace: time between finished targets", sections = {} }
+    local sec = { head = { "Kind", "Targets", "Average", "Fastest", "Slowest", "Per hour" },
+                  align = { "l", "r", "r", "r", "r", "r" }, rows = {} }
     for _, t in ipairs(totals) do
         local per_hour = (t.avg or 0) > 0 and (3600 / t.avg) or 0
-        ColourNote("#E0E0E0", "", string.format(" %-4s %5d targets   average %s   fastest %s   slowest %s   ~%d/hour",
-            t.kind == "cp" and "cp" or "gq", t.n, pace_clock(t.avg), pace_clock(t.lo), pace_clock(t.hi), per_hour))
+        sec.rows[#sec.rows + 1] = { t.kind == "cp" and "cp" or "gq", tostring(t.n), pace_clock(t.avg),
+                                    pace_clock(t.lo), pace_clock(t.hi), string.format("~%d", per_hour) }
     end
+    report.sections[1] = sec
     local kind_sql = kind and (" AND kind = " .. fixsql(kind)) or ""
     local rows = {}
     for r in db:nrows("SELECT zone, COUNT(*) AS n, AVG(secs) AS avg FROM target_pace WHERE 1=1" ..
                       who .. kind_sql .. " GROUP BY zone HAVING n >= 3 ORDER BY avg DESC") do
         rows[#rows + 1] = r
     end
-    db_close(db)
-    if #rows == 0 then
-        ColourNote("#E0E0E0", "", sep)
-        InfoNote("SnD: areas appear here once you have three targets in them.")
-        return
-    end
-    local show = (arg == "areas") and #rows or 8
-    ColourNote("#E0E0E0", "", sep)
-    ColourNote("#E0E0E0", "", " Slowest areas" .. (kind and (" (" .. kind .. ")") or "") .. " -- time per target")
-    for i = 1, math.min(show, #rows) do
-        local r = rows[i]
-        ColourNote("#E0E0E0", (i % 2 == 0) and "#000040" or "",
-            string.format("  %-24s %5d targets   %s", ellipsify(tostring(r.zone), 24), r.n, pace_clock(r.avg)))
-    end
-    if arg ~= "areas" and #rows > show then
-        ColourNote("#E0E0E0", "", " Fastest areas")
-        for i = #rows, math.max(show + 1, #rows - 4), -1 do
-            local r = rows[i]
-            ColourNote("#E0E0E0", "", string.format("  %-24s %5d targets   %s",
-                ellipsify(tostring(r.zone), 24), r.n, pace_clock(r.avg)))
+    local here_row
+    if opts.current then
+        for r in db:nrows("SELECT zone, COUNT(*) AS n, AVG(secs) AS avg FROM target_pace WHERE zone = " ..
+                          fixsql(opts.current) .. who .. kind_sql .. " GROUP BY zone") do
+            here_row = r
         end
     end
-    ColourNote("#E0E0E0", "", sep)
-    InfoNote("SnD: 'snd pace areas' lists them all; 'snd pace cp' or 'snd pace gq' narrows it. Gaps over ten minutes are left out.")
+    db_close(db)
+    if #rows == 0 and not here_row then
+        report.footer = "areas appear here once you have three targets in them."
+        return report
+    end
+    local function area_section(heading, list)
+        local s2 = { heading = heading, head = { "Area", "Targets", "Time per target" },
+                     align = { "l", "r", "r" }, rows = {}, keys = {} }
+        for _, r in ipairs(list) do
+            local here = opts.current and r.zone == opts.current
+            s2.keys[#s2.keys + 1] = r.zone
+            s2.rows[#s2.rows + 1] = { ellipsify(tostring(r.zone), 24) .. (here and " (here)" or ""),
+                                      tostring(r.n), pace_clock(r.avg) }
+        end
+        return s2
+    end
+    local suffix = kind and (" (" .. kind .. ")") or ""
+    if opts.limit and not full then
+        local slow, present = {}, false
+        for i = 1, math.min(opts.limit, #rows) do
+            slow[#slow + 1] = rows[i]
+            present = present or rows[i].zone == opts.current
+        end
+        if here_row and not present then slow[#slow + 1] = here_row end
+        report.sections[2] = area_section("Slowest " .. opts.limit .. " areas" .. suffix, slow)
+    elseif arg == "areas" or full then
+        report.sections[2] = area_section("Every area, slowest first" .. suffix, rows)
+    else
+        local show, slow, fast = 8, {}, {}
+        for i = 1, math.min(show, #rows) do slow[#slow + 1] = rows[i] end
+        report.sections[2] = area_section("Slowest areas" .. suffix, slow)
+        if #rows > show then
+            for i = #rows, math.max(show + 1, #rows - 4), -1 do fast[#fast + 1] = rows[i] end
+            report.sections[3] = area_section("Fastest areas" .. suffix, fast)
+        end
+    end
+    report.footer = "'snd pace areas' lists them all; 'snd pace cp' or 'snd pace gq' narrows it; " ..
+                    "'snd pace window' opens it in a window. Gaps over ten minutes are left out."
+    return report
+end
+
+-- 'snd pace [cp|gq|areas|window]'
+function snd_pace(name, line, wildcards)
+    local arg = Trim(tostring(wildcards and wildcards.arg or "")):lower()
+    local win = arg == "window" or arg == "win"
+    if win then arg = "" end
+    if arg == "reset" then
+        pace_reset()
+        InfoNote("SnD: pace figures start again from now. The targets so far are kept, just not counted.")
+        return
+    end
+    if arg ~= "" and arg ~= "areas" and arg ~= "cp" and arg ~= "gq" then
+        UsageNote("SnD: Usage: snd pace [cp|gq|areas|window|reset]")
+        return
+    end
+    if win and type(stats_popup_show) == "function" then
+        stats_popup_show("pace", arg)
+        return
+    end
+    local report, why = pace_report(arg)
+    if not report then InfoNote("SnD: " .. why) return end
+    stats_report_print(report)
 end
