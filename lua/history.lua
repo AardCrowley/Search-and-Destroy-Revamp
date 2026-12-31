@@ -275,6 +275,7 @@ function history_end(history_type, status)
     if type(history_quickstats_invalidate) == "function" then
         history_quickstats_invalidate()
     end
+    if ok and type(goals_check) == "function" then pcall(goals_check) end
     -- Notify the window to display the reward summary when activity completes.
     if ok and status == HISTORY_STATUS_COMPLETE
     and type(xg_show_reward) == "function" then
@@ -366,6 +367,7 @@ function history_gq_mob_qp(name, line, wildcards)
     db_close(db)
     if not ok then ErrorNote("SnD: could not record gquest QP: " .. tostring(err)) end
     history_quickstats_invalidate()
+    if type(goals_check) == "function" then pcall(goals_check) end
 end
 
 local _gq_reward_closed = false
@@ -896,10 +898,15 @@ local function parse_stats_range(period, modifier)
         local days_back  = t.wday - 1
         local this_sun   = os.time({year=t.year, month=t.month, day=t.day - days_back,
                                     hour=0, min=0, sec=0})
+        local n = tonumber(modifier)
         if modifier == "last" then
             since    = this_sun - 7 * 86400
             until_ts = this_sun
             label    = "Last week"
+        elseif n then
+            since    = now - n * 7 * 86400
+            until_ts = nil
+            label    = "Last " .. n .. " week" .. (n == 1 and "" or "s")
         else
             since    = this_sun
             until_ts = nil
@@ -929,7 +936,14 @@ local function parse_stats_range(period, modifier)
         end
 
     elseif period == "year" then
-        if modifier == "last" then
+        local n = tonumber(modifier)
+        if n then
+            local bt = os.date("*t", now)
+            bt.year  = bt.year - n
+            since    = os.time(bt)
+            until_ts = nil
+            label    = "Last " .. n .. " year" .. (n == 1 and "" or "s")
+        elseif modifier == "last" then
             since    = os.time({year=t.year-1, month=1, day=1, hour=0, min=0, sec=0})
             until_ts = os.time({year=t.year,   month=1, day=1, hour=0, min=0, sec=0})
             label    = tostring(t.year - 1)
@@ -1324,6 +1338,7 @@ function pace_record_kill(activity, zone, mob)
                 PACE_KEEP .. ")")
     end
     db_close(db)
+    if type(eta_reset) == "function" then eta_reset() end
     if type(stats_popup_refresh) == "function" then pcall(stats_popup_refresh) end
 end
 
@@ -1370,6 +1385,15 @@ function pace_report(arg, opts)
                                     pace_clock(t.lo), pace_clock(t.hi), string.format("~%d", per_hour) }
     end
     report.sections[1] = sec
+    if type(eta_text) == "function" then
+        for _, k in ipairs{ "cp", "gq" } do
+            local eta = (not kind or kind == k) and eta_text(k)
+            if eta then
+                report.sections[#report.sections + 1] = { rows = {},
+                    heading = (k == "cp" and "This campaign: " or "This global quest: ") .. eta }
+            end
+        end
+    end
     local kind_sql = kind and (" AND kind = " .. fixsql(kind)) or ""
     local rows = {}
     for r in db:nrows("SELECT zone, COUNT(*) AS n, AVG(secs) AS avg FROM target_pace WHERE 1=1" ..
@@ -1407,16 +1431,16 @@ function pace_report(arg, opts)
             present = present or rows[i].zone == opts.current
         end
         if here_row and not present then slow[#slow + 1] = here_row end
-        report.sections[2] = area_section("Slowest " .. opts.limit .. " areas" .. suffix, slow)
+        report.sections[#report.sections + 1] = area_section("Slowest " .. opts.limit .. " areas" .. suffix, slow)
     elseif arg == "areas" or full then
-        report.sections[2] = area_section("Every area, slowest first" .. suffix, rows)
+        report.sections[#report.sections + 1] = area_section("Every area, slowest first" .. suffix, rows)
     else
         local show, slow, fast = 8, {}, {}
         for i = 1, math.min(show, #rows) do slow[#slow + 1] = rows[i] end
-        report.sections[2] = area_section("Slowest areas" .. suffix, slow)
+        report.sections[#report.sections + 1] = area_section("Slowest areas" .. suffix, slow)
         if #rows > show then
             for i = #rows, math.max(show + 1, #rows - 4), -1 do fast[#fast + 1] = rows[i] end
-            report.sections[3] = area_section("Fastest areas" .. suffix, fast)
+            report.sections[#report.sections + 1] = area_section("Fastest areas" .. suffix, fast)
         end
     end
     report.footer = "'snd pace areas' lists them all; 'snd pace cp' or 'snd pace gq' narrows it; " ..

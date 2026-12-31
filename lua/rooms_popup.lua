@@ -235,7 +235,7 @@ function draw(manual)
     if _height then y = height - lh - 10 end
     WindowText(RL_WIN, small, legend, RL_PAD, y + 3, width - RL_PAD, 0, P.dim, false)
 
-    Theme.DressWindow(RL_WIN, normal, _mob ~= "" and ("Rooms: " .. _mob) or "SnD Rooms")
+    Theme.DressWindow(RL_WIN, normal, _mob ~= "" and ("Rooms: " .. _mob) or snd_title("SnD Rooms"))
     Theme.AddResizeTag(RL_WIN, 1, nil, nil,
         "snd_rl_resize_dn", "snd_rl_resize_mv", "snd_rl_resize_up")
 

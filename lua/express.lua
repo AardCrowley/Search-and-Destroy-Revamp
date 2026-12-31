@@ -14,6 +14,8 @@ function is_express_target(target)
     -- A room set for this campaign level ('xset mob levelroom') is the answer
     -- to where the mob is: go straight there.
     if target.level_pinned then return true end
+    -- A room marked for this activity ('xset mob gq' / 'xset mob cp').
+    if target.activity_pinned then return true end
     -- A mob of a listed maze (Partroxis) never leaves its room: always express.
     if target.maze_order then return true end
     if target.mob and target.arid and type(maze_mob_room) == "function"

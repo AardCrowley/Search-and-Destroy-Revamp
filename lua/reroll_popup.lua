@@ -202,7 +202,7 @@ function draw()
     WindowAddHotspot(RR_WIN, "snd_rr_go", RR_PAD, y, RR_PAD + bw, y + row_h, "", "", "", "", "snd_rr_go_click",
         "Reroll the chosen target", miniwin.cursor_hand, 0)
 
-    Theme.DressWindow(RR_WIN, normal, "SnD Campaign Reroll")
+    Theme.DressWindow(RR_WIN, normal, snd_title("SnD Campaign Reroll"))
     local right = width - 3
     if type(WindowHotspotInfo) == "function" then
         local dock_left = tonumber(WindowHotspotInfo(RR_WIN, "0mwdock_" .. RR_WIN, 1))

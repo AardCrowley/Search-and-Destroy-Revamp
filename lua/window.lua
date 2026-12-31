@@ -605,7 +605,7 @@ local function draw_reward_summary(data, list_top, list_bot)
     if qp_total > 0 and y < list_bot then
         local qp_str = commas(qp_total)
         if (data.qp_bonus or 0) > 0 then
-            local from = activity == "gq" and " from mobs)" or " daily bonus)"
+            local from = data.activity == "gq" and " from mobs)" or " daily bonus)"
             qp_str = qp_str .. "  (+" .. commas(data.qp_bonus) .. from
         end
         local lw = WindowText(win, FONT_ID, "QP:     ", x, y, 0, 0, P.muted, false)
@@ -1438,6 +1438,14 @@ draw_list = function(list, list_top, list_bot)
         end
     end
 
+    local eta = (_active_tab == "cp" or _active_tab == "gq")
+                and type(eta_text) == "function" and eta_text(_active_tab)
+    if eta and list and #list > 0 then
+        WindowText(win, FONT_S, (_active_tab == "cp" and "Campaign: " or "Global quest: ") .. eta,
+            PAD_LEFT + EDGE_W + 3, sub_y, _width - PAD_RIGHT, 0, P.idle, false)
+        sub_y = sub_y + font_line_h() + 2
+    end
+
     if not list or #list == 0 then
         remove_scrollbar()
         if _last_reward and _last_reward.activity == _active_tab then
@@ -2148,6 +2156,10 @@ function xg_draw_window()
             local lv       = _active_tab == "cp"
                 and shown_cp_level() or 0
             local sub_h    = (lv and lv > 0) and (font_line_h() + 2) or 0
+            if (_active_tab == "cp" or _active_tab == "gq")
+            and type(eta_text) == "function" and eta_text(_active_tab) then
+                sub_h = sub_h + font_line_h() + 2
+            end
             local needed   = math.max(_min_expand_h,
                 math.min(chrome_h + 2 + sub_h + (1 + #display_rows(list)) * lh,
                          math.floor((_screen_h or 1080) * 0.9)))
@@ -2205,7 +2217,7 @@ function xg_draw_window()
     WindowRectOp(win, 2, 0, 0, 0, 0, xg_palette().bg)
     draw_content()
 
-    Theme.DressWindow(win, FONT_ID, "Search & Destroy")
+    Theme.DressWindow(win, FONT_ID, snd_title("Search & Destroy"))
     Theme.AddResizeTag(win, 1, nil, nil,
         "snd_win_resize_down",
         "snd_win_resize_move",
@@ -2409,14 +2421,10 @@ end
 
 -- ─── RIGHT-CLICK MENUS ───────────────────────────────────────────────────────
 
--- Normalizes a main_target_list entry (idx is a number) or the quest row
--- (idx is nil) into the shape snd_row_right_click_menu needs. The quest
+-- Normalizes the quest row into the shape of a main_target_list entry. The quest
 -- row's own record (quest_target) has no resolved room id of its own; one
 -- is only available when current_target currently reflects the quest.
-local function row_menu_entry(idx)
-    if idx then
-        return main_target_list[idx]
-    end
+local function row_menu_entry()
     local qt = quest_target
     if type(qt) ~= "table" or not qt.mob then return nil end
     local roomid = nil
@@ -2432,8 +2440,32 @@ end
 -- the target's own zone. No 'checked' markers: see the comment above
 -- snd_right_click_menu for why (WindowMenu's checked-item marker renders
 -- as disabled/unclickable for at least one player).
+-- The clicked row as the menu must see it. With a campaign and a gquest at once
+-- the tab on screen may not be the activity main_target_list holds, so switch
+-- to it first (as 'xcp' does) and find the same target again, since the
+-- rebuilt list may be in a different order. Returns the entry and its number.
+local function clicked_row(idx)
+    local drawn = (_active_tab == "cp" and _cp_list) or (_active_tab == "gq" and _gq_list)
+    local shown = drawn and drawn[idx]
+    if type(reconcile_activity_with_focused_tab) == "function" then
+        reconcile_activity_with_focused_tab()
+    end
+    local function same(e)
+        return e and e.mob == shown.mob and e.arid == shown.arid and e.roomid == shown.roomid
+    end
+    if not shown or same(main_target_list[idx]) then return main_target_list[idx], idx end
+    for i, e in ipairs(main_target_list) do
+        if same(e) then return e, i end
+    end
+end
+
 function snd_row_right_click_menu(idx)
-    local entry = row_menu_entry(idx)
+    local entry
+    if idx then
+        entry, idx = clicked_row(idx)
+    else
+        entry = row_menu_entry()
+    end
     if not entry or not entry.mob or not entry.arid then return end
 
     local has_nohunt  = mob_has_tag(entry.mob, entry.arid, "nohunt")

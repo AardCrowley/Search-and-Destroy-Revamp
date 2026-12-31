@@ -13,7 +13,7 @@ PLUGIN_VERSION = GetPluginInfo(GetPluginID(), 19)
 -- version when it loads, and 'snd doctor' does too: a plugin file that is newer
 -- than the modules next to it (a manual copy, or an update that stopped
 -- part-way) is the usual cause of "function not found" errors on load.
-SND_MODULES_VERSION = "6.2.2.23"
+SND_MODULES_VERSION = "6.2.2.24"
 
 -- The running version as a string.
 --
@@ -24,6 +24,12 @@ SND_MODULES_VERSION = "6.2.2.23"
 -- predates it, since modules update ahead of the XML.
 function snd_version()
     return tostring(rawget(_G, "SND_VERSION") or PLUGIN_VERSION or "?")
+end
+
+-- Window title with the running version, so players can see it without
+-- typing 'snd version': "SnD Scan" becomes "SnD Scan v6.2.2.24".
+function snd_title(text)
+    return tostring(text) .. " v" .. snd_version()
 end
 
 -- ─── PLUGIN IDs ───────────────────────────────────────────────────────────────

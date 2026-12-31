@@ -117,7 +117,7 @@ function draw()
             ". 'mstep' guides you to your target in this maze.", PW_PAD, ly, width, 0, P.dim, false)
     end
 
-    Theme.DressWindow(PW_WIN, normal, "SnD Maze Rooms (" .. tostring(_area) .. ")")
+    Theme.DressWindow(PW_WIN, normal, snd_title("SnD Maze Rooms (" .. tostring(_area) .. ")"))
     local right = width - 3
     if type(WindowHotspotInfo) == "function" then
         local dock_left = tonumber(WindowHotspotInfo(PW_WIN, "0mwdock_" .. PW_WIN, 1))

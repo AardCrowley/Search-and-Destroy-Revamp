@@ -32,6 +32,8 @@
              (see xg_flash_quest_tab in window.lua); ticks the quest tab
              between normal and the flash color for 5 seconds, then disables
              itself. Starting disabled means idle players pay nothing for it. -->
+        <timer name="stats_refresh_timer" second="0.5" active_closed="y" enabled="n" send_to="12"><send>if type(stats_popup_flush) == "function" then stats_popup_flush() end</send></timer>
+
         <timer name="quest_flash_timer" second="1" enabled="n" send_to="12"><send>if type(quest_flash_tick) == "function" then quest_flash_tick() end</send></timer>
 
         <!-- Status tick timer removed: per-second Repaint() competed with scroll
@@ -202,6 +204,7 @@ dir_map = {north="n", south="s", east="e", west="w", up="u", down="d"}
 
 auto_hunt_dir = ""
 auto_hunt_mob = ""
+auto_hunt_direction = ""
 autoHuntData  = {}
 
 last_mob_damaged = nil
@@ -232,7 +235,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.23"
+SND_VERSION = "6.2.2.24"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -378,6 +381,7 @@ function OnPluginBroadcast(msg, id, name, text)
             end
             if type(gq_repeat_kill_resume) == "function" then gq_repeat_kill_resume() end
             if type(maze_on_state) == "function" then maze_on_state(current_character_state) end
+            if type(stats_popup_status) == "function" then pcall(stats_popup_status) end
             if type(anex_status_update) == "function" then anex_status_update() end
         elseif text == "char.base" then
             if type(resolve_pending_character) == "function" then
@@ -413,6 +417,7 @@ function OnPluginBroadcast(msg, id, name, text)
                     room_history[0] = {rmid = current_room.rmid, arid = current_room.arid}
                 end
                 if current_room.arid ~= previous_room.arid then
+                    if type(targets_here_note) == "function" then pcall(targets_here_note, current_room.arid) end
                     if type(check_zone_known) == "function" then
                         check_zone_known(current_room.arid)
                     end
@@ -955,19 +960,19 @@ function auto_hunt(name, line, wildcards)
 end
 
 function auto_hunt_noarg()
-    if current_target then
-        if has_activity_target()
-        and mob_has_tag(current_target.name, current_target.area, "nohunt") then
-            InfoNote("SnD: Skipping hunt — mob is tagged nohunt.")
-            return
-        end
-        EnableTriggerGroup("AutoHunt", true)
-    	auto_hunt_mob = current_target.keyword
-    	Send("hunt " .. auto_hunt_mob)
-    else
-        EnableTriggerGroup("AutoHunt", true)
-	Send("ahem")
+    if not current_target then
+        InfoNote("SnD: No target to hunt. Use 'ah <mob>', or pick a target first.")
+        return
     end
+    if has_activity_target()
+    and mob_has_tag(current_target.name, current_target.area, "nohunt") then
+        InfoNote("SnD: Skipping hunt — mob is tagged nohunt.")
+        return
+    end
+    ht_reset()
+    EnableTriggerGroup("AutoHunt", true)
+    auto_hunt_mob = current_target.keyword
+    Send("hunt " .. auto_hunt_mob)
 end
 
 function auto_hunt_abort()
@@ -1005,12 +1010,15 @@ function auto_hunt_next(name, line, wildcards)
 end
 
 function auto_hunt_door()
+    -- The same messages appear without a hunt step to open a door for.
+    if not auto_hunt_direction or auto_hunt_direction == "" then return end
     EnableTrigger("trg_autohunt_next_1", false)
     EnableTrigger("trg_autohunt_next_2", false)
     Send("open " .. auto_hunt_direction)
 end
 
 function auto_hunt_door_open()
+    if not auto_hunt_direction or auto_hunt_direction == "" then return end
     EnableTrigger("trg_autohunt_next_1", true)
     EnableTrigger("trg_autohunt_next_2", true)
     Send(auto_hunt_direction)
@@ -1239,10 +1247,25 @@ function xset_to_mark(name, line, wildcards)
     local areaName = (type(wildcards[1]) == "string" and wildcards[1] ~= "" and wildcards[1]) or ri.arid
     local roomID   = (type(tonumber(wildcards[2])) == "number" and wildcards[2] ~= "" and wildcards[2]) or ri.rmid
 
+    -- An unknown room is "-1" until the game has sent room data.
+    if not (tonumber(roomID) and tonumber(roomID) > 0) then
+        ErrorNote("SnD: nothing saved: the room number is not known. Type 'look' and try again.")
+        return
+    end
+
     local db = assert(sqlite3.open(snd_db_file))
     local operation = string.format("UPDATE areas SET start_room = %s WHERE key = %s;", fixsql(roomID), fixsql(areaName))
-    db:exec(operation)
+    local code = db:exec(operation)
+    local changed, why = db:changes(), db:errmsg()
     db:close()
+
+    if code ~= sqlite3.OK then
+        ErrorNote("SnD: nothing saved: ", tostring(why))
+        return
+    elseif changed == 0 then
+        ErrorNote("SnD: nothing saved: the area '", tostring(areaName), "' is not in S&D's area list.")
+        return
+    end
 
     InfoNote("\nxset mark: Room ", roomID, " set as start of area ", areaName, ".\n")
 end
@@ -2036,6 +2059,7 @@ end
 
 function xmapper_move(name, line, wildcards)
     if type(maze_stop) == "function" then maze_stop(true) end
+    cancel_navigation_waits()
     if type(alink_drop_capture) == "function" then alink_drop_capture() end
     local r = wildcards.roomid
     local s = wildcards.speed
@@ -2909,15 +2933,18 @@ end
 -- When GitHub cannot say what the latest release is, nothing is updated: the
 -- fallback would be main, which is exactly where unreleased work sits.
 function _snd_smart_update(force)
+    if not _snd_update_claim() then return end
     ColourNote("silver", "", "SnD: Checking for updates...")
     snd_fetch_latest_release(function(tag, err)
         if not tag then
+            _snd_update_done()
             ErrorNote("SnD: could not check the latest release: ", tostring(err))
             return
         end
         local latest = tag:gsub("^[vV]", "")
         local newer  = snd_is_newer_version(latest, _snd_version_str())
         if not force and not newer then
+            _snd_update_done()
             ColourNote("silver", "", "SnD: No new release. You have v" ..
                 _snd_version_str() .. "; the latest release is v" .. latest .. ".")
             return
@@ -2926,7 +2953,7 @@ function _snd_smart_update(force)
             ColourNote("silver", "", "SnD: Release v" .. latest ..
                 " is available (you have v" .. _snd_version_str() .. ").")
         end
-        _snd_smart_update_from(force, tag, true)
+        _snd_smart_update_from(force, tag, true, true)
     end)
 end
 
@@ -2937,7 +2964,7 @@ function download_plugin(version, callback)
     _snd_plugin_update_ref = version
     DebugNote("Downloading plugin version ", version)
     local url = snd_raw_url("Search_and_Destroy.xml", version)
-    download_file(url, callback)
+    return download_file(url, callback)
 end
 
 function download_version_file(callback, log_no_updates)
@@ -2983,16 +3010,20 @@ function snd_http_get(url, callback, headers)
         return false
     end
 
+    -- Without this a request that times out never calls back, and whoever is
+    -- waiting on it waits for the rest of the session.
+    local function timed_out() callback(nil, nil, "timeout") end
+
     local ok
     if headers then
         -- Extra headers travel in the request-body table, the sixth argument:
-        -- protocol, timeout and timeout callback are left to their defaults.
-        ok = pcall(a.doAsyncRemoteRequest, url, callback, nil, nil, nil,
+        -- protocol and timeout are left to their defaults.
+        ok = pcall(a.doAsyncRemoteRequest, url, callback, nil, nil, timed_out,
                    { method = "GET", headers = headers })
     else
-        ok = pcall(a.doAsyncRemoteRequest, url, callback)
+        ok = pcall(a.doAsyncRemoteRequest, url, callback, nil, nil, timed_out)
         if not ok then
-            ok = pcall(a.doAsyncRemoteRequest, url, callback, "GET")
+            ok = pcall(a.doAsyncRemoteRequest, url, callback, "GET", nil, timed_out)
         end
     end
     if not ok then
@@ -3004,7 +3035,7 @@ end
 
 function download_file(url, callback)
     DebugNote("Starting download of ", url)
-    snd_http_get(url, callback)
+    return snd_http_get(url, callback)
 end
 
 -- Wraps what to do with a release lookup: show the banner when the latest
@@ -3032,6 +3063,24 @@ function do_update(version)
     download_plugin("v" .. version, callback_update_plugin)
 end
 
+-- One update at a time: a second run would start a new backup over files the
+-- first is part-way through replacing. Held from the release lookup until the
+-- run ends; one that has gone quiet for this long is taken to be dead.
+SND_UPDATE_IDLE_SECS = 180
+_snd_update_stamp = nil
+
+function _snd_update_claim()
+    if _snd_update_stamp and os.time() - _snd_update_stamp < SND_UPDATE_IDLE_SECS then
+        ColourNote("silver", "", "SnD: an update is already under way.")
+        return false
+    end
+    _snd_update_stamp = os.time()
+    return true
+end
+
+function _snd_update_touch() _snd_update_stamp = os.time() end
+function _snd_update_done() _snd_update_stamp = nil end
+
 -- Fetch the published VERSION and, if it differs from the running plugin,
 -- replace the plugin file with that release's copy.
 --
@@ -3058,14 +3107,18 @@ end
 _snd_pending_module_reload = false
 
 function _snd_consume_pending_reload()
+    _snd_update_done()     -- every way the plugin-file step gives up ends here
     if not _snd_pending_module_reload then return end
     _snd_pending_module_reload = false
     _snd_reload_or_prompt()
 end
 
 function _snd_update_plugin_file_from(ref)
-    download_file(snd_raw_url("Search_and_Destroy.xml", ref),
-                  callback_update_plugin)
+    _snd_update_touch()
+    if download_file(snd_raw_url("Search_and_Destroy.xml", ref),
+                     callback_update_plugin) == false then
+        _snd_consume_pending_reload()
+    end
 end
 
 function callback_update_plugin(retval, page, status, headers, full_status, request_url)
@@ -3245,10 +3298,12 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
     end
 
     if current and not snd_same_code(current, orig) then
-        download_file(snd_raw_url("Search_and_Destroy.xml", "v" .. _snd_version_str()),
+        if download_file(snd_raw_url("Search_and_Destroy.xml", "v" .. _snd_version_str()),
             function(_, old, code)
                 install(code == 200 and old and #old > 0 and old or nil)
-            end)
+            end) == false then
+            install(nil)
+        end
     else
         install(nil)
     end
@@ -3895,7 +3950,7 @@ function consider_unkillable(name, line, wildcards, style)
     if mob_name == "" then return end
 
     -- Persist sighting even for unkillable mobs.
-    write_mob_list_to_db({ mob_name:lower() })
+    consider_note_sighting(mob_name:lower())
 
     -- Check activity membership (sets activity_target_found_here side-effect).
     local tags = mob_activity_tags(mob_name, true)
@@ -4452,69 +4507,8 @@ function mobdeaths_trigger_end()
 end
 
 function xset_mob_express(name, line, wildcards)
-    local w    = (type(wildcards) == "table" and wildcards) or {}
-    local args = Trim(w["args"] or "")
-    local mob, zone
-    -- The room to express to. Every branch below settles on one; it used to be
-    -- parsed only to look the zone up and then dropped.
-    local roomid = tonumber(current_room.rmid)
-
-    if args == "" then
-        if not current_target or not current_target.name then
-            InfoNote("SnD: No current target. Usage:")
-            InfoNote("  xset mob express <mob> <here|roomid>")
-            return
-        end
-        mob  = current_target.name
-        zone = current_room.arid or ""
-    else
-        -- Split on last whitespace token to separate optional room arg.
-        local mob_part, room_part = args:match("^(.+)%s+(%S+)$")
-        if mob_part and room_part then
-            mob = mob_part
-            if room_part:lower() == "here" then
-                zone = current_room.arid or ""
-            else
-                roomid = tonumber(room_part)
-                if not roomid then
-                    InfoNote("SnD: Invalid room ID '", room_part, "'. Use a number or 'here'.")
-                    return
-                end
-                -- Look up zone from SnD DB.
-                zone = nil
-                local db = db_open()
-                pcall(function()
-                    for row in db:nrows(
-                        "SELECT zone FROM mob_sightings WHERE roomid=" .. roomid .. " LIMIT 1"
-                    ) do
-                        zone = row.zone
-                    end
-                    if not zone then
-                        for row in db:nrows(
-                            "SELECT zone FROM mob_kills WHERE roomid=" .. roomid .. " LIMIT 1"
-                        ) do
-                            zone = row.zone
-                        end
-                    end
-                end)
-                db_close(db)
-                if not zone then
-                    InfoNote("SnD: No zone found for room ", tostring(roomid), " in the SnD database.")
-                    InfoNote("Scan that room first, or use 'here' for the current room.")
-                    return
-                end
-            end
-        else
-            -- Mob name only — use current zone.
-            mob  = args
-            zone = current_room.arid or ""
-        end
-    end
-
-    if zone == "" then
-        InfoNote("SnD: Not in a known area (no GMCP zone data).")
-        return
-    end
+    local mob, zone, roomid = parse_mob_room_args("express", wildcards)
+    if not mob then return end
 
     local on = mob_toggle_tag(mob, zone, "express")
     if on == nil then return end   -- not saved; already explained
@@ -4550,6 +4544,97 @@ function xset_mob_express(name, line, wildcards)
     end
 end
 
+-- "[<mob> [here|roomid]]" of express, gq and cp: returns mob, zone, roomid,
+-- or nothing once the player has been told why not.
+-- The area of a room: from S&D's sightings and kills, else the mapper.
+function snd_zone_of_room(roomid)
+    local zone
+    local id = tonumber(roomid)
+    if not id then return nil end
+    local db = db_open()
+    pcall(function()
+        for _, tbl in ipairs({ "mob_sightings", "mob_kills" }) do
+            if not zone then
+                for row in db:nrows("SELECT zone FROM " .. tbl .. " WHERE roomid=" .. id .. " LIMIT 1") do
+                    zone = row.zone
+                end
+            end
+        end
+    end)
+    db_close(db)
+    if not zone and mapper_db_file then
+        pcall(function()
+            local mapdb = sqlite3.open(mapper_db_file)
+            for row in mapdb:nrows("SELECT area FROM rooms WHERE uid = " .. fixsql(tostring(id))) do
+                zone = row.area
+            end
+            mapdb:close()
+        end)
+    end
+    if zone == "" then return nil end
+    return zone
+end
+
+function parse_mob_room_args(what, wildcards)
+    local w    = (type(wildcards) == "table" and wildcards) or {}
+    local args = Trim(w["args"] or "")
+    local mob, zone
+    -- The room to express to. Every branch below settles on one; it used to be
+    -- parsed only to look the zone up and then dropped.
+    local roomid = tonumber(current_room.rmid)
+
+    -- A room alone is a room for the current target, not a mob of that name.
+    local only_room
+    if args:lower() == "here" or tonumber(args) then
+        only_room, args = tonumber(args), ""
+    end
+
+    if args == "" then
+        if not current_target or not current_target.name then
+            InfoNote("SnD: No current target. Usage:")
+            InfoNote("  xset mob ", what, " <mob> <here|roomid>")
+            return
+        end
+        mob  = current_target.name
+        zone = current_room.arid or ""
+        if only_room then
+            -- The mark belongs to that room's area, wherever you are now.
+            roomid = only_room
+            zone = snd_zone_of_room(only_room) or current_target.area or zone
+        end
+    else
+        -- Split on last whitespace token to separate optional room arg.
+        local mob_part, room_part = args:match("^(.+)%s+(%S+)$")
+        -- Only 'here' or a number is a room; otherwise it is the last word of
+        -- the mob's name.
+        if mob_part and room_part
+        and (room_part:lower() == "here" or tonumber(room_part)) then
+            mob = mob_part
+            if room_part:lower() == "here" then
+                zone = current_room.arid or ""
+            else
+                roomid = tonumber(room_part)
+                zone = snd_zone_of_room(roomid)
+                if not zone then
+                    InfoNote("SnD: No zone found for room ", tostring(roomid), " in the SnD database.")
+                    InfoNote("Scan that room first, or use 'here' for the current room.")
+                    return
+                end
+            end
+        else
+            -- Mob name only — use current zone.
+            mob  = args
+            zone = current_room.arid or ""
+        end
+    end
+
+    if zone == "" then
+        InfoNote("SnD: Not in a known area (no GMCP zone data).")
+        return
+    end
+    return mob, zone, roomid
+end
+
 -- The only other way to clear a mob's express flag was 'clearflags', which
 -- wipes every other flag and the difficulty rating along with it. This is
 -- the single-purpose removal 'xset mob priority'/'unpriority' used to be for
@@ -4580,6 +4665,54 @@ function xset_mob_unexpress(name, line, wildcards)
     end
 end
 
+-- 'xset mob gq' / 'xset mob cp': like express, but only in that activity.
+local function toggle_activity_room(kind, wildcards)
+    local mob, zone, roomid = parse_mob_room_args(kind, wildcards)
+    if not mob then return end
+    local label = kind == "gq" and "global quests" or "campaigns"
+    if mob_get_activity_room(mob, zone, kind) then
+        if mob_set_activity_room(mob, zone, kind, nil) == false then return end
+        InfoNote("Mob '", mob, "' ", kind, " mark: OFF (zone: ", zone, ").")
+    else
+        if not roomid or roomid <= 0 then
+            InfoNote("SnD: Not in a known room, so there is no room to mark.")
+            InfoNote("  Stand where you find it, or: xset mob ", kind, " <mob> <roomid>")
+            return
+        end
+        if mob_set_activity_room(mob, zone, kind, roomid) == false then return end
+        InfoNote("Mob '", mob, "' ", kind, " mark: ON -- on ", label,
+                 " going straight to room ", tostring(roomid), " (zone: ", zone, ").")
+    end
+    refresh_after_activity_mark()
+end
+
+function refresh_after_activity_mark()
+    if type(snd_route_dirty) == "function" then snd_route_dirty() end
+    if type(build_main_target_list) == "function"
+    and (current_activity == "cp" or current_activity == "gq") then
+        build_main_target_list(current_activity, area_room_type)
+    end
+end
+
+local function clear_activity_room(kind, wildcards)
+    local mob  = Trim(wildcards and wildcards.mob or "")
+    local zone = current_room.arid or ""
+    if mob == "" or zone == "" then
+        InfoNote("Usage: xset mob un", kind, " <mob name> (in the mob's area)")
+        return
+    end
+    if mob_get_activity_room(mob, zone, kind) then
+        if mob_set_activity_room(mob, zone, kind, nil) == false then return end
+    end
+    InfoNote("Mob '", mob, "' ", kind, " mark: OFF (zone: ", zone, ").")
+    refresh_after_activity_mark()
+end
+
+function xset_mob_gq(name, line, wildcards) toggle_activity_room("gq", wildcards) end
+function xset_mob_cp(name, line, wildcards) toggle_activity_room("cp", wildcards) end
+function xset_mob_ungq(name, line, wildcards) clear_activity_room("gq", wildcards) end
+function xset_mob_uncp(name, line, wildcards) clear_activity_room("cp", wildcards) end
+
 function xset_mob_tags(name, line, wildcards)
     local w    = (type(wildcards) == "table" and wildcards) or {}
     local zone = Trim(w["zone"] or "")
@@ -4595,11 +4728,11 @@ function xset_mob_tags(name, line, wildcards)
         InfoNote("No mob flags set for zone '", zone, "'.")
         return
     end
-    InfoNote(string.format("  %-30s  %-6s  %-7s  %-7s  %-7s  %-7s  %-7s  %-4s  %s",
-        "Mob", "Unique", "Nowhere", "NoHunt", "NoScan", "Express", "LevelOK", "Diff", "Priority Room"))
-    InfoNote("  " .. string.rep("-", 105))
+    InfoNote(string.format("  %-30s  %-6s  %-7s  %-7s  %-7s  %-7s  %-7s  %-4s  %-6s  %-6s  %s",
+        "Mob", "Unique", "Nowhere", "NoHunt", "NoScan", "Express", "LevelOK", "Diff", "GQ", "CP", "Priority Room"))
+    InfoNote("  " .. string.rep("-", 121))
     for _, r in ipairs(rows) do
-        InfoNote(string.format("  %-30s  %-6s  %-7s  %-7s  %-7s  %-7s  %-7s  %-4s  %s",
+        InfoNote(string.format("  %-30s  %-6s  %-7s  %-7s  %-7s  %-7s  %-7s  %-4s  %-6s  %-6s  %s",
             r.mob,
             r.unique_mob and "yes" or "-",
             r.nowhere  and "yes" or "-",
@@ -4608,6 +4741,8 @@ function xset_mob_tags(name, line, wildcards)
             r.express  and "yes" or "-",
             r.levelok  and "yes" or "-",
             (r.difficulty and r.difficulty > 0) and tostring(r.difficulty) or "-",
+            r.gq_room and tostring(r.gq_room) or "-",
+            r.cp_room and tostring(r.cp_room) or "-",
             r.priority_room and tostring(r.priority_room) or "-"))
     end
 end
@@ -4745,6 +4880,10 @@ local _snd_modules = {
     "maze_popup.lua",
     "stats_popup.lua",
     "grind.lua",
+    "goals.lua",
+    "export.lua",
+    "notices.lua",
+    "backup.lua",
     "help.lua",
     "changelog.lua",
 }
@@ -5502,8 +5641,12 @@ end
 --   * Changed by the player: backed up, then merged (PERSONAL-EDIT MERGE).
 --     What cannot be merged is saved in <file>.user.lua and reported.
 -- force=true re-downloads files that already match; it merges the same way.
-function _snd_smart_update_from(force, ref, is_release)
+function _snd_smart_update_from(force, ref, is_release, claimed)
+    -- 'claimed': _snd_smart_update already holds the update for this run.
+    if not claimed and not _snd_update_claim() then return end
+    _snd_update_touch()
     if not snd_async() then
+        _snd_update_done()
         ColourNote("white", "red", "SnD: 'async' library not available.")
         return
     end
@@ -5511,9 +5654,9 @@ function _snd_smart_update_from(force, ref, is_release)
     -- Start from a clean slate: a run that died between the modules landing
     -- and the plugin check answering would otherwise leave this set, and the
     -- next run would reload for updates it did not download.
-    -- One update at a time: a second run would reset the backup's state under
-    -- the first one's feet.
+    -- A backup still copying must not have its state reset under it.
     if _snd_backup_job then
+        _snd_update_done()
         ColourNote("silver", "", "SnD: an update is already under way.")
         return
     end
@@ -5534,9 +5677,11 @@ function _snd_smart_update_from(force, ref, is_release)
             "development build, not a release.")
     end
 
-    snd_http_get(snd_raw_url("manifest.json", ref),
+    local sent = snd_http_get(snd_raw_url("manifest.json", ref),
     function(retval, page, status)
+        _snd_update_touch()
         if status ~= 200 or not page or #page == 0 then
+            _snd_update_done()
             ColourNote("white", "darkred",
                 "SnD: Could not fetch manifest (HTTP " .. tostring(status) .. ")")
             return
@@ -5544,6 +5689,7 @@ function _snd_smart_update_from(force, ref, is_release)
 
         local ok, manifest = pcall(json.decode, page)
         if not ok or type(manifest) ~= "table" or type(manifest.files) ~= "table" then
+            _snd_update_done()
             ColourNote("white", "red", "SnD: manifest.json parse error.")
             return
         end
@@ -5613,8 +5759,8 @@ function _snd_smart_update_from(force, ref, is_release)
 
         for _, entry in ipairs(to_download) do
             local fname = entry.file
-            snd_http_get(snd_raw_url("lua/" .. fname, ref),
-            function(r, content, s)
+            local function got(r, content, s)
+                _snd_update_touch()
                 local function finish()
                 completed = completed + 1
 
@@ -5719,7 +5865,10 @@ function _snd_smart_update_from(force, ref, is_release)
                     end) then
                     apply(nil)
                 end
-            end)
+            end -- got
+            if snd_http_get(snd_raw_url("lua/" .. fname, ref), got) == false then
+                got(nil, nil, "not sent")
+            end
         end
         end -- start_downloads
 
@@ -5746,7 +5895,9 @@ function _snd_smart_update_from(force, ref, is_release)
         end
         snd_backup_begin(replace)
         snd_backup_files(items, function(ok)
+            _snd_update_touch()
             if not ok then
+                _snd_update_done()
                 ColourNote("white", "red",
                     "SnD: nothing was changed, because your current version could not be backed up.")
                 return
@@ -5754,6 +5905,7 @@ function _snd_smart_update_from(force, ref, is_release)
             start_downloads()
         end)
     end)
+    if sent == false then _snd_update_done() end
 end
 
 -- ─── BACKUP, REVERT AND RESTORE ──────────────────────────────────────────────
@@ -6240,7 +6392,7 @@ local _snd_subroutines = {
     "simulate_quest", "sndReload", "snd_debug_cmd", "snd_restore_cmd", "snd_revert_cmd", "snd_show_version", "snd_doctor", "snd_pace", "xpreview", "xset_export", "xset_import", "snd_import_mobber_cmd", "snd_zones_cmd", "snd_near_cmd", "snd_pwhere_cmd", "xreroll_cmd", "xset_reroll_window", "xset_reroll_color",
     "sp_toggle", "spoof_level", "toggle_automatic_update_checking", "trigger_campaign_rewards_bonus_qp",
     "trigger_campaign_rewards_gold", "trigger_campaign_rewards_practices", "trigger_campaign_rewards_qp", "trigger_campaign_rewards_tps",
-    "trigger_campaign_rewards_trains", "trigger_damage_done", "grind_gold", "grind_gold_bonus", "grind_bonus_exp", "snd_grind", "gq_won", "gq_finished", "history_gq_reward", "history_gq_mob_qp", "history_gq_info_line", "history_cp_info_line", "trigger_quest_premonition", "trigger_receive_xp",
+    "trigger_campaign_rewards_trains", "trigger_damage_done", "grind_gold", "grind_gold_bonus", "grind_bonus_exp", "snd_grind", "snd_goal_cmd", "snd_export_cmd", "snd_backup_cmd", "xset_dbbackup", "xset_cpwarn", "xset_herenote", "snd_herexcp", "xset_eta", "xset_doorwarn", "gq_won", "gq_finished", "history_gq_reward", "history_gq_mob_qp", "history_gq_info_line", "history_cp_info_line", "trigger_quest_premonition", "trigger_receive_xp",
     "doorkey_trigger", "doorkey_alias", "xset_doorkeys", "xmap_keys", "xmap_cexits",
     "xcp_arg", "xcp_noarg", "xcp_set_action_mode", "xcp_toggle_quest_targeting",
     "xdb_clean", "xg_window_command", "xg_window_tabs_command", "xmap_rooms_linking_here",
@@ -6257,7 +6409,7 @@ local _snd_subroutines = {
     "xset_marks_list", "xset_marks_search", "xset_maze", "xset_maze_delete",
     "xset_maze_list", "xset_smartscan", "xset_scan_players", "xset_scan_window", "xset_scan_colour", "xset_scan_hide", "scan_command", "scan_clear", "xset_scan_remember", "xset_room_window", "maze_step", "maze_stop_alias", "xset_maze_guide", "xset_mstep_auto", "xset_maze_express", "maze_exits_head", "maze_exits_line", "xset_maze_links", "xset_maze_import", "xset_maze_export", "xset_maze_forget", "xset_alink", "xset_winreset", "xset_mobarea", "xset_mob_clearflags", "xset_mob_difficulty", "xset_mob_express", "xset_mob_levelroom",
     "xset_mob_levelok", "xset_mob_noaction", "xset_mob_nohunt", "xset_mob_noscan",
-    "xset_mob_nowhere", "xset_mob_tags", "xset_mob_unexpress", "xset_mob_unique",
+    "xset_mob_nowhere", "xset_mob_gq", "xset_mob_cp", "xset_mob_ungq", "xset_mob_uncp", "xback", "xmob_command", "xmark_near", "xset_mob_tags", "xset_mob_unexpress", "xset_mob_unique",
     "xset_noexp_tnl", "xset_nx", "xset_pathing", "xset_pathing_express",
     "xset_quick_kill_command", "xset_rlink", "xset_silent_mode",
     "xset_snd_force_update", "xset_snd_update", "xset_sound", "xset_table_notes",
@@ -6553,6 +6705,15 @@ end
         <alias match="^snd restore$" script="snd_restore_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^snd grind(?: (?&lt;arg&gt;.+))?$" script="snd_grind" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd goals?(?: (?&lt;arg&gt;.+?))?\s*$" script="snd_goal_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd backup(?: (?&lt;arg&gt;.+?))?\s*$" script="snd_backup_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset dbbackup(?: (?&lt;arg&gt;.+?))?\s*$" script="xset_dbbackup" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset cpwarn(?: (?&lt;arg&gt;.+?))?\s*$" script="xset_cpwarn" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd herexcp (?&lt;arid&gt;\S+) (?&lt;mob&gt;.+?)\s*$" script="snd_herexcp" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset herenote(?: (?&lt;arg&gt;.+?))?\s*$" script="xset_herenote" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset eta(?: (?&lt;arg&gt;.+?))?\s*$" script="xset_eta" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset doorwarn(?: (?&lt;arg&gt;.+?))?\s*$" script="xset_doorwarn" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd export(?: (?&lt;what&gt;\w+))?\s*$" script="snd_export_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^snd pace(?: (?&lt;arg&gt;\w+))?$" script="snd_pace" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xpreview(?: (?&lt;which&gt;\d+))?$" script="xpreview" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset export(?: (?&lt;file&gt;\S+))?$" script="xset_export" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
@@ -6679,6 +6840,9 @@ end
         <alias match="^(?:xm|xmap|xmapper) rlh(?: (?<room_id>\d+))?$" script="xmap_rooms_linking_here" enabled="y" regexp="y" sequence="99" ignore_case="y" send_to="12"></alias>
 
         <!-- xmark commands -->
+        <alias match="^xmark near$" script="xmark_near" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xback$" script="xback" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xmob(?:\s+(?&lt;mob&gt;.+))?$" script="xmob_command" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xmark list(?:\s+(.+))?$" script="xmark_list" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <!-- xset commands -->
@@ -6919,6 +7083,10 @@ if current_activity == "gq" then do_gq_info() else do_cp_info() end</send>
 
         <alias match="^xset mob difficulty\s*(?<args>.*)$" script="xset_mob_difficulty" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset mob levelok (?<mob>.+)$" script="xset_mob_levelok" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset mob gq(?:\s+(?&lt;args&gt;.*))?$" script="xset_mob_gq" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset mob cp(?:\s+(?&lt;args&gt;.*))?$" script="xset_mob_cp" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset mob ungq (?&lt;mob&gt;.+)$" script="xset_mob_ungq" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset mob uncp (?&lt;mob&gt;.+)$" script="xset_mob_uncp" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset mob express\s*(?<args>.*)$" script="xset_mob_express" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 
         <alias match="^xset mob levelroom\s*(?&lt;args&gt;.*)$" script="xset_mob_levelroom" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>

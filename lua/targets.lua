@@ -514,6 +514,34 @@ function target_room_label(entry)
     return name or nil
 end
 
+-- The activity ("cp" or "gq") the list was last built for.
+local _list_activity = nil
+
+local function attach_activity_rooms(list, arids)
+    local col = (_list_activity == "gq" and "gq_room") or (_list_activity == "cp" and "cp_room")
+    if not col then return end
+    local rooms = {}    -- "arid\0mob" -> roomid
+    pcall(function()
+        local db = db_open()
+        for row in db:nrows(
+            "SELECT zone, mob, " .. col .. " AS room FROM mob_tags WHERE " .. col .. " > 0" ..
+            " AND zone IN (" .. table.concat(arids, ",") .. ")"
+        ) do
+            rooms[tostring(row.zone) .. "\0" .. tostring(row.mob):lower()] = tonumber(row.room)
+        end
+        db_close(db)
+    end)
+    for _, entry in ipairs(list) do
+        local rid = entry.arid and entry.mob
+            and rooms[tostring(entry.arid) .. "\0" .. tostring(entry.mob):lower()]
+        if rid then
+            entry.roomid, entry.pinned_room, entry.activity_pinned = rid, true, _list_activity
+            entry.level_pinned = nil
+            if entry.link_type == "area" then entry.link_type = "room" end
+        end
+    end
+end
+
 local function attach_priority_rooms(list)
     if not list or #list == 0 then return end
 
@@ -548,7 +576,7 @@ local function attach_priority_rooms(list)
     end)
 
     for _, entry in ipairs(list) do
-        entry.level_pinned = nil
+        entry.level_pinned, entry.activity_pinned = nil, nil
         if entry.arid and entry.mob then
             local by_zone = pinned[entry.arid]
             local rid     = by_zone and by_zone[tostring(entry.mob):lower()]
@@ -580,6 +608,8 @@ local function attach_priority_rooms(list)
     end
     -- A room set for the level the campaign was taken at wins over a plain pin.
     attach_level_rooms(list, arids)
+    -- A room marked for this activity wins over both.
+    attach_activity_rooms(list, arids)
     -- A pinned area target is a room target now: it needs the room's name.
     for _, entry in ipairs(list) do
         if entry.pinned_room and (not entry.roomName or entry.roomName == "") then
@@ -884,7 +914,6 @@ local function mark_repops(list)
 end
 
 -- Which activity main_target_list was last built for: "cp" | "gq" | nil.
-local _list_activity = nil
 
 -- Set when a kill could not be matched, so the check that follows drops a
 -- target the server no longer lists as alive.
@@ -1770,6 +1799,10 @@ function build_room_targets(cp_gq)
     local high, low, ig = {}, {}, {}
     local level_overrides = get_level_overrides()
     local level_includes  = stored_level_includes()
+    local lvl_buf         = tonumber(snd_get_setting("level_buffer", "25")) or 25
+    -- A common room name matches many rooms of one area: look each area, and
+    -- each mob's tag there, up once per build (mob_has_tag opens a connection).
+    local area_rows, levelok_tags = {}, {}
 
     if not mapper_db_file then return high, ig end
     local mapdb = sqlite3.open(mapper_db_file)
@@ -1804,32 +1837,39 @@ function build_room_targets(cp_gq)
             "SELECT uid AS roomid, name AS room_name, area AS arid FROM rooms " ..
             "WHERE name = " .. fixsql(v.loc) .. " ORDER BY area"
         ) do
-            local lvl_min = 1
-            local lvl_max = 201
-            local noquest = false
-            -- Look up level range from areas table.
-            for ar in snddb:nrows(
-                "SELECT minlvl, maxlvl, noquest FROM areas WHERE key=" .. fixsql(row.arid) .. " LIMIT 1"
-            ) do
-                lvl_min = ar.minlvl
-                lvl_max = ar.maxlvl
-                noquest = tonumber(ar.noquest) == 1
+            local area = area_rows[row.arid]
+            if not area then
+                area = { min = 1, max = 201, noquest = false }
+                -- Look up level range from areas table.
+                for ar in snddb:nrows(
+                    "SELECT minlvl, maxlvl, noquest FROM areas WHERE key=" .. fixsql(row.arid) .. " LIMIT 1"
+                ) do
+                    area.min = ar.minlvl
+                    area.max = ar.maxlvl
+                    area.noquest = tonumber(ar.noquest) == 1
+                end
+                -- Apply per-area override if configured.
+                local ov = level_overrides[row.arid]
+                if ov then area.min = ov[1]; area.max = ov[2] end
+                if level_known and level_lo then
+                    for lvl = level_lo, math.min(level_hi, 300) do
+                        if area_includes_level(row.arid, lvl, level_includes) then area.included = true; break end
+                    end
+                end
+                area_rows[row.arid] = area
             end
-            -- Apply per-area override if configured.
-            local ov = level_overrides[row.arid]
-            if ov then lvl_min = ov[1]; lvl_max = ov[2] end
+            local lvl_min, lvl_max = area.min, area.max
+            local noquest, included = area.noquest, area.included
 
-            local lvl_buf   = tonumber(snd_get_setting("level_buffer", "25")) or 25
             -- 'levelok' overrides the level-range check entirely for mobs known
             -- to be outside their zone's normal range (e.g. a level-40 mob in an
             -- otherwise level-90+ area) -- otherwise a genuinely-present room
             -- match gets silently discarded before we ever check the room name.
-            local level_ok  = mob_has_tag(v.mob, row.arid, "levelok")
-            local included  = nil
-            if level_known and level_lo then
-                for lvl = level_lo, math.min(level_hi, 300) do
-                    if area_includes_level(row.arid, lvl, level_includes) then included = true; break end
-                end
+            local tag_key  = tostring(v.mob):lower() .. "\0" .. tostring(row.arid)
+            local level_ok = levelok_tags[tag_key]
+            if level_ok == nil then
+                level_ok = mob_has_tag(v.mob, row.arid, "levelok") and true or false
+                levelok_tags[tag_key] = level_ok
             end
             -- noquest areas (clan halls, unlevelled areas) never hold targets, as
             -- 'xset area edit <key> noquest' says. The game never picks a target from
@@ -2376,6 +2416,7 @@ local _level_last_shown = nil
 
 function cp_expiry_tick()
     cp_sh_timer_tick()
+    if type(cp_warning_tick) == "function" then cp_warning_tick() end
     local level = cp_shown_level()
     local gone = level == 0 and (_level_last_shown or 0) > 0
     _level_last_shown = level
@@ -2962,6 +3003,37 @@ function send_cp_reroll(display_index, entry)
     Send("cp reroll " .. slot)
     InfoNote("SnD: Rerolling display slot " .. tostring(display_index) ..
              " -> original campaign slot " .. slot .. " (" .. entry.mob .. ").")
+end
+
+-- Another character logged in: every list, target and choice in memory was
+-- the last one's. Nothing is written to the settings table.
+function reset_activity_state()
+    main_target_list, room_targets_ignored = {}, {}
+    current_activity, area_room_type, _list_activity = "none", "none", nil
+    cp_info_list, cp_check_list, cp_info_level = {}, {}, 0
+    gq_info_list, gq_check_list = {}, {}
+    gq_info_efflvl, gq_info_minlvl, gq_info_maxlvl = 0, 0, 0
+    target_area_choice, target_alts_open = {}, {}
+    _unmatched_kill.cp, _unmatched_kill.gq = nil, nil
+    cp_reroll_positions = {}
+    _cp_premonition_capturing = false
+    _cp_reroll_merge, _cp_reroll_seen = false, false
+    cp_rerolled = false
+    -- So the next character's gquest gets its own history row.
+    gq_history_id = nil
+    clear_target()
+    if type(reset_navigation_state) == "function" then reset_navigation_state() end
+    if type(reroll_popup_hide) == "function" then reroll_popup_hide() end
+    if type(rooms_popup_end) == "function" then
+        rooms_popup_end("cp")
+        rooms_popup_end("gq")
+    end
+    if type(scan_popup_hide) == "function" then scan_popup_hide() end
+    if type(gq_repop_cancel) == "function" then gq_repop_cancel() end
+    if type(EnableTriggerGroup) == "function" then
+        EnableTriggerGroup("trg_gqmsg", false)
+        EnableTriggerGroup("trg_gqmsg_ext", false)
+    end
 end
 
 function player_not_on_cp()

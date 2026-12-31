@@ -15,16 +15,19 @@ end
 
 -- Record a list of mob names seen in the current room.
 -- Inserts into mob_sightings (INSERT OR IGNORE) then increments seen_count.
--- room_name, roomid, and zone are read from gmcp() at call time.
-function write_mob_list_to_db(mob_list)
+-- room_name, roomid, and zone are read from gmcp() at call time, unless 'at'
+-- ({ rmid, name, zone }) says where the mobs were seen.
+function write_mob_list_to_db(mob_list, at)
     if not mob_list or #mob_list < 1 then
         DebugNote("SnD: write_mob_list_to_db: no mobs to write")
         return
     end
 
-    local rname = strip_colours(gmcp("room.info.name"))
-    local rmid  = tonumber(gmcp("room.info.num"))
-    local zone  = gmcp("room.info.zone")
+    at = at or { rmid = gmcp("room.info.num"), name = gmcp("room.info.name"),
+                 zone = gmcp("room.info.zone") }
+    local rname = strip_colours(at.name)
+    local rmid  = tonumber(at.rmid)
+    local zone  = at.zone
 
     if not rmid or rmid <= 0 then
         DebugNote("SnD: write_mob_list_to_db: invalid roomid")
@@ -188,6 +191,27 @@ function mob_duplicates_get(mob_name, arid)
     return result
 end
 
+-- Every row of one area, kept for the length of a consider so that each line
+-- does not open the database again.
+local _dup_cache = nil
+
+function mob_duplicates_cache_clear() _dup_cache = nil end
+
+local function mob_duplicates_cached(mob_name, arid)
+    if not _dup_cache or _dup_cache.arid ~= arid then
+        local rows = {}
+        local db = db_open()
+        for row in db:nrows("SELECT mob_name, levels FROM mob_duplicates WHERE arid=" .. fixsql(arid)) do
+            local lvls = {}
+            for n in tostring(row.levels or ""):gmatch("%d+") do lvls[#lvls + 1] = tonumber(n) end
+            rows[row.mob_name] = { levels = lvls }
+        end
+        db_close(db)
+        _dup_cache = { arid = arid, rows = rows }
+    end
+    return _dup_cache.rows[mob_name:lower()]
+end
+
 -- Merge a mob_duplicates row with what is already stored.  count is the number
 -- of distinct mobs with this name in the area; levels is an integer array.
 -- Each 'mobdeaths here' lists only mobs killed since the monthly reset, so
@@ -200,6 +224,7 @@ function mob_duplicates_set(mob_name, arid, count, levels)
         if n then new_set[math.floor(n)] = true end
     end
 
+    mob_duplicates_cache_clear()
     local db = db_open()
     local ok, err = pcall(function()
         execute_in_transaction(db, function(db)
@@ -254,7 +279,7 @@ end
 -- nil otherwise (ambiguous or no data).
 function mob_guess_level(mob_name, arid, con_details)
     if not con_details then return nil end
-    local data = mob_duplicates_get(mob_name, arid)
+    local data = mob_duplicates_cached(mob_name, arid)
     if not data or #data.levels == 0 then return nil end
 
     local char_level = tonumber(gmcp("char.base.level")) or 1
@@ -419,6 +444,45 @@ function mob_get_priority_room(mob, zone)
         "WHERE mob=" .. fixsql(mob) .. " AND zone=" .. fixsql(zone)
     ) do
         result = row.priority_room
+    end
+    db_close(db)
+    return result
+end
+
+-- ─── ROOMS BY ACTIVITY ───────────────────────────────────────────────────────
+
+-- 'xset mob gq' / 'xset mob cp': the room this mob is in on a global quest (or
+-- campaign), for a name several different mobs share.
+local ACTIVITY_COLUMN = { gq = "gq_room", cp = "cp_room" }
+
+-- Pass roomid=nil to remove the mark.
+function mob_set_activity_room(mob, zone, kind, roomid)
+    local col = ACTIVITY_COLUMN[kind]
+    if not col then return false end
+    local db = db_open()
+    if not ensure_mob_tag_row(db, mob, zone) then
+        db_close(db)
+        return false
+    end
+    local rid_sql = roomid and tostring(math.floor(tonumber(roomid))) or "NULL"
+    if not dbguard(db, db:exec(
+        "UPDATE mob_tags SET " .. col .. "=" .. rid_sql ..
+        " WHERE mob=" .. fixsql(mob) .. " AND zone=" .. fixsql(zone)
+    ), "mob_set_activity_room") then return false end
+    db_close(db)
+    return true
+end
+
+function mob_get_activity_room(mob, zone, kind)
+    local col = ACTIVITY_COLUMN[kind]
+    if not col then return nil end
+    local db = db_open()
+    local result = nil
+    for row in db:nrows(
+        "SELECT " .. col .. " AS room FROM mob_tags " ..
+        "WHERE mob=" .. fixsql(mob) .. " AND zone=" .. fixsql(zone)
+    ) do
+        result = row.room
     end
     db_close(db)
     return result
@@ -638,10 +702,11 @@ function mob_list_tags(zone)
     local rows = {}
     local db = db_open()
     for row in db:nrows(
-        "SELECT mob, nowhere, nohunt, noscan, express, levelok, unique_mob, difficulty, priority_room FROM mob_tags " ..
+        "SELECT mob, nowhere, nohunt, noscan, express, levelok, unique_mob, difficulty, priority_room, gq_room, cp_room FROM mob_tags " ..
         "WHERE zone=" .. fixsql(zone) ..
         " AND (nowhere=1 OR nohunt=1 OR noscan=1 OR express=1 OR levelok=1 OR unique_mob=1" ..
-        "      OR difficulty > 0 OR priority_room IS NOT NULL) " ..
+        "      OR difficulty > 0 OR priority_room IS NOT NULL" ..
+        "      OR gq_room IS NOT NULL OR cp_room IS NOT NULL) " ..
         "ORDER BY mob"
     ) do
         rows[#rows + 1] = {
@@ -654,6 +719,8 @@ function mob_list_tags(zone)
             unique_mob    = row.unique_mob == 1,
             difficulty    = tonumber(row.difficulty) or 0,
             priority_room = row.priority_room,
+            gq_room       = row.gq_room,
+            cp_room       = row.cp_room,
         }
     end
     db_close(db)
@@ -778,4 +845,88 @@ function xdb_clean(name, line, wildcards)
     InfoNote(string.format(
         "SnD: DB cleanup complete — %d flag entries cleaned, %d case duplicates merged.",
         fixed_flags, fixed_case))
+end
+
+-- ─── XMOB ─────────────────────────────────────────────────────────────────────
+
+local XMOB_MAX = 40
+
+-- Rooms where a mob has been seen or killed. An exact name wins; otherwise any
+-- name containing the text.
+local function find_mob_rooms(text)
+    local db = db_open()
+    local function query(cond)
+        local rows = {}
+        for row in db:nrows(
+            "SELECT mob, zone, roomid, MAX(room_name) AS room_name, " ..
+            "SUM(seen) AS seen, SUM(killed) AS killed FROM (" ..
+            "SELECT mob, zone, roomid, room_name, seen_count AS seen, 0 AS killed " ..
+            "FROM mob_sightings WHERE " .. cond ..
+            " UNION ALL SELECT mob, zone, roomid, NULL, 0, kill_count " ..
+            "FROM mob_kills WHERE " .. cond ..
+            ") WHERE roomid > 0 GROUP BY LOWER(mob), zone, roomid " ..
+            "ORDER BY zone, LOWER(mob), killed DESC, seen DESC, roomid"
+        ) do
+            rows[#rows + 1] = row
+        end
+        return rows
+    end
+    local lc = text:lower()
+    local rows = query("LOWER(mob)=" .. fixsql(lc))
+    if #rows == 0 then
+        local like = lc:gsub("[\\%%_]", "\\%0")
+        rows = query("LOWER(mob) LIKE " .. fixsql("%" .. like .. "%") .. " ESCAPE '\\'")
+    end
+    db_close(db)
+    -- A room only ever killed in has no name here: the map has it.
+    local nameless = {}
+    for i = 1, math.min(#rows, XMOB_MAX) do
+        if not rows[i].room_name then nameless[#nameless + 1] = rows[i] end
+    end
+    if #nameless > 0 and mapper_db_file then
+        pcall(function()
+            local mapdb = sqlite3.open(mapper_db_file)
+            for _, r in ipairs(nameless) do
+                for m in mapdb:nrows("SELECT name FROM rooms WHERE uid=" .. fixsql(tostring(r.roomid))) do
+                    r.room_name = m.name
+                end
+            end
+            mapdb:close()
+        end)
+    end
+    return rows
+end
+
+-- Alias handler: 'xmob <name>'
+function xmob_command(name, line, wildcards)
+    local text = Trim(wildcards and wildcards.mob or "")
+    if text == "" then
+        InfoNote("Usage: xmob <mob name>")
+        return
+    end
+    local rows = find_mob_rooms(text)
+    if #rows == 0 then
+        InfoNote("SnD: you have never seen or killed a mob matching '", text, "'.")
+        return
+    end
+    local shown = {}
+    for i = 1, math.min(#rows, XMOB_MAX) do
+        shown[i] = { rmid = tonumber(rows[i].roomid), arid = rows[i].zone, name = rows[i].room_name }
+    end
+    set_result_list(shown, text)
+    InfoNote("SnD: rooms for '", text, "':")
+    local group
+    for i = 1, #shown do
+        local r = rows[i]
+        local head = r.zone .. " -- " .. r.mob
+        if head:lower() ~= group then
+            group = head:lower()
+            InfoNote(head)
+        end
+        print_go_link(i, string.format("  %3d  %-34s  room %-6d  seen %-4d  killed %d",
+            i, tostring(r.room_name or "?"):sub(1, 34), r.roomid, r.seen, r.killed))
+    end
+    if #rows > XMOB_MAX then
+        InfoNote("SnD: ", #rows - XMOB_MAX, " more room(s) not shown; type more of the name.")
+    end
 end

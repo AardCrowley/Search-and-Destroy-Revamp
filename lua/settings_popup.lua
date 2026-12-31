@@ -248,6 +248,28 @@ local SP_DEFS = {
       key = "quest_warn_sound",      label = "Warning Sound (.wav)",       type = "sound",   is_global = true, default = "" },
     { cat = "Quest Warning",
       key = "quest_tab_gradient",    label = "Tab Fade Over Last Minutes", type = "span",    is_global = true, default = "" },
+    { cat = "Campaign Warning",
+      help = "xset cpwarn",
+      key = "cp_warn",               label = "Campaign Time-Left Warning", type = "toggle", is_global = true,  default = "on" },
+    { cat = "Campaign Warning",
+      key = "cp_warn_minutes",       label = "Warn At Minutes Left",       type = "minutes", is_global = true, default = "60,15",
+      prompt = "Warn when the campaign has this many minutes left.\nSeparate several with commas, such as 60,15. Leave empty for none." },
+    { cat = "Notices",
+      help = "xset herenote",
+      key = "here_note",             label = "Targets-Here Note",          type = "toggle", is_global = true,  default = "off" },
+    { cat = "Notices",
+      help = "xset eta",
+      key = "eta",                   label = "Finish Time Estimate",       type = "toggle", is_global = true,  default = "on" },
+    { cat = "Notices",
+      help = "xset doorwarn",
+      key = "door_warn",             label = "Locked Door Warning",        type = "toggle", is_global = true,  default = "on" },
+    { cat = "Database Backup",
+      help = "snd backup",
+      key = "db_backup_auto",        label = "Daily Automatic Backup",     type = "toggle", is_global = true,  default = "on" },
+    { cat = "Database Backup",
+      key = "db_backup_keep",        label = "Backups Kept",               type = "number", is_global = true,  default = "5" },
+    { cat = "Database Backup",
+      key = "db_backup_days",        label = "Days Kept",                  type = "number", is_global = true,  default = "30" },
     { cat = "Global Quest",
       help = "xset gqnearest",
       key = "gq_nearest",            label = "GQ: Run to Nearest Room",    type = "toggle", is_global = false, default = "off" },
@@ -357,7 +379,7 @@ local function sp_display(def)
         local v = snd_get_setting(def.key, def.default or "")
         return v ~= "" and v or (def.theme and "(theme)" or "(default)")
     elseif def.type == "minutes" then
-        local v = snd_get_setting(def.key, "")
+        local v = snd_get_setting(def.key, def.default or "")
         return v ~= "" and v or "Off"
     elseif def.type == "span" then
         local v = snd_get_setting(def.key, "")
@@ -382,10 +404,10 @@ local function sp_edit(def)
             InfoNote("SnD: update the plugin's modules to set quest warnings.")
             return
         end
-        local typed = utils.inputbox(
-            "Warn when the quest has this many minutes left.\n" ..
-            "Separate several with commas, such as 10,5. Leave empty for none.",
-            "Search & Destroy", snd_get_setting(def.key, ""))
+        local typed = utils.inputbox(def.prompt or
+            ("Warn when the quest has this many minutes left.\n" ..
+             "Separate several with commas, such as 10,5. Leave empty for none."),
+            "Search & Destroy", snd_get_setting(def.key, def.default or ""))
         if typed == nil then return end   -- cancelled
         local list = quest_warn_list(typed)
         snd_set_setting(def.key, list, true)
@@ -393,6 +415,14 @@ local function sp_edit(def)
             InfoNote("SnD: sounds are off, so the warning is text only. ",
                      "Type 'xset sound' to turn them on.")
         end
+        sp_draw()
+
+    elseif def.type == "number" then
+        local typed = utils.inputbox(def.label .. " (1 or more):", "Search & Destroy",
+            snd_get_setting(def.key, def.default))
+        local n = typed and tonumber(typed:match("^%s*(%d+)%s*$"))
+        if not n or n < 1 then return end
+        snd_set_setting(def.key, tostring(n), true)
         sp_draw()
 
     elseif def.type == "span" then
@@ -640,7 +670,7 @@ function sp_draw()
     end
 
     -- Chrome: title bar, border, resize handle.
-    Theme.DressWindow(SP_WIN, SP_FONT, "SnD Settings")
+    Theme.DressWindow(SP_WIN, SP_FONT, snd_title("SnD Settings"))
     Theme.AddResizeTag(SP_WIN, 1, nil, nil,
         "snd_sp_resize_dn", "snd_sp_resize_mv", "snd_sp_resize_up")
 

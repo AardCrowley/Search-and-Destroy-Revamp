@@ -11,16 +11,31 @@
 local GRIND_MAX_GAP = 600      -- a longer wait is a break, not part of the pace
 local GRIND_KEEP    = 20000
 local GRIND_GOLD_WINDOW = 5    -- gold from a corpse belongs to a kill this recent
+local GRIND_FIGHT_IDLE  = 30   -- no damage for this long ends a fight
 
 local _fight_start = nil
+local _fight_hit   = nil     -- time of the last damage line
+local _fight_room  = nil
 local _last_kill   = nil
 local _last_id     = nil
 local _last_at     = 0
 local _writes      = 0
 
+-- A fight that ended without an exp line (fled, died, someone else finished
+-- it) must not lend its start time to the next one. The mob name is not
+-- compared: area attacks hit several mobs in one fight.
+local function fight_over(now)
+    return not _fight_start or now - _fight_hit > GRIND_FIGHT_IDLE
+        or _fight_room ~= (current_room and current_room.rmid)
+end
+
 -- Called on every damage line: the first one of a fight starts its clock.
 function grind_fight_begin()
-    _fight_start = _fight_start or os.time()
+    local now = os.time()
+    if fight_over(now) then
+        _fight_start, _fight_room = now, current_room and current_room.rmid
+    end
+    _fight_hit = now
 end
 
 -- "You receive 120+30 experience points.": 120 is the mob's exp, the rest is
@@ -42,7 +57,7 @@ end
 -- A kill: the exp line arrived.  mob is who you were last fighting.
 function grind_record_kill(line, mob)
     local now = os.time()
-    local started = _fight_start or now
+    local started = not fight_over(now) and _fight_start or now
     _fight_start = nil
     if not mob or mob == "" then return end
     local zone = current_room and current_room.arid
@@ -63,7 +78,7 @@ function grind_record_kill(line, mob)
     _last_id = db:last_insert_rowid()
     _last_at = now
     _writes = _writes + 1
-    if _writes % 500 == 0 then
+    if _writes % 500 == 1 then    -- the first kill of a session, too
         db:exec("DELETE FROM grind_kills WHERE id NOT IN (SELECT id FROM grind_kills ORDER BY id DESC LIMIT " ..
                 GRIND_KEEP .. ")")
     end
@@ -83,6 +98,7 @@ function grind_gold(name, line, wildcards)
     local db = db_open()
     db:exec(string.format("UPDATE grind_kills SET gold = gold + %d WHERE id = %d", amount, _last_id))
     db_close(db)
+    if type(goals_check) == "function" then pcall(goals_check) end
 end
 
 -- Daily-blessing gold is added to the corpse, so the autoloot line already
@@ -244,6 +260,26 @@ function grind_area_stats(zone)
     return grind_summarize(rows), zone
 end
 
+local TOP_LEVEL = 201
+
+-- "About N kills, M minutes to level" from TNL and an area's figures (see
+-- grind_summarize), or nil: top level, no TNL, or no normal exp on record.
+function grind_time_to_level(s)
+    if not s or not gmcp then return nil end
+    local level = tonumber(gmcp("char.status.level"))
+    local tnl = tonumber(gmcp("char.status.tnl"))
+    if not level or level >= TOP_LEVEL or not tnl or tnl <= 0 or (s.exp_base_avg or 0) <= 0 then
+        return nil
+    end
+    local function plural(n, word) return commas(n) .. " " .. word .. (n == 1 and "" or "s") end
+    local out = "About " .. plural(math.ceil(tnl / s.exp_base_avg), "kill")
+    -- Minutes need a pace: two kills close enough together to time.
+    if (s.exp_hr or 0) > 0 then
+        out = out .. ", " .. plural(math.max(1, math.ceil(tnl / s.exp_hr * 60)), "minute")
+    end
+    return out .. " to level"
+end
+
 local function types_section(s)
     return { heading = "Exp by type", head = { "Type", "Kills", "Exp", "Per kill" },
              align = { "l", "r", "r", "r" }, rows = {
@@ -277,6 +313,13 @@ function grind_report(arg, opts)
                    commas(all.exp_hr), commas(all.gold_hr) } },
     }
     report.sections[2] = types_section(all)
+    -- Time to level goes by one area: the one asked about, or the one you are in.
+    local here_zone = zone or grind_current_zone()
+    local here_rows = zone and rows or (here_zone and by_zone[here_zone])
+    if here_rows then
+        local line = grind_time_to_level(grind_summarize(here_rows))
+        if line then report.level_line = line .. " in " .. here_zone .. "." end
+    end
     if zone then
         report.sections[3] = { heading = "Spread (" .. all.kills .. " kills)", head = { "Measure", "Average", "Deviation", "Median" },
                       align = { "l", "r", "r", "r" }, rows = {
@@ -384,22 +427,37 @@ function grind_fit_curve(rows, field, width, min_kills)
         if v then pts[#pts + 1] = { v = v, r = r } end
     end
     table.sort(pts, function(a, b) return a.v < b.v end)
-    local starts, seen = {}, {}
-    for _, p in ipairs(pts) do if not seen[p.v] then seen[p.v] = true; starts[#starts + 1] = p.v end end
-    local out, last_key = {}, nil
-    for _, st in ipairs(starts) do
-        local inside, lo, hi = {}, nil, nil
-        for _, p in ipairs(pts) do
-            if p.v >= st and p.v < st + width then
-                inside[#inside + 1] = p.r
-                lo, hi = lo or p.v, p.v
-            elseif p.v >= st + width then break end
+    -- One pass: both ends of the window only move forward, with running totals
+    -- (as grind_summarize counts them), so a large area does not stall.
+    local n, exp, gold, time = 0, 0, 0, 0
+    local function count(r, sign)
+        n = n + sign
+        if r.gap and r.gap > 0 then
+            exp  = exp  + sign * (r.exp - (r.bonus or 0))
+            gold = gold + sign * (r.gold - (r.gold_bonus or 0))
+            time = time + sign * r.gap
         end
-        local key = lo .. ":" .. hi .. ":" .. #inside
-        if #inside >= min_kills and key ~= last_key then
-            local sm = grind_summarize(inside)
-            if sm.paced_time > 0 then out[#out + 1] = { lo = lo, hi = hi, s = sm } end
+    end
+    local out, last_key = {}, nil
+    local first, after = 1, 1      -- the window is pts[first] .. pts[after - 1]
+    while first <= #pts do
+        local st = pts[first].v
+        while after <= #pts and pts[after].v < st + width do
+            count(pts[after].r, 1)
+            after = after + 1
+        end
+        local lo, hi = st, pts[after - 1].v
+        local key = lo .. ":" .. hi .. ":" .. n
+        if n >= min_kills and key ~= last_key then
+            if time > 0 then
+                out[#out + 1] = { lo = lo, hi = hi,
+                    s = { kills = n, exp_hr = exp / time * 3600, gold_hr = gold / time * 3600 } }
+            end
             last_key = key
+        end
+        while first <= #pts and pts[first].v == st do
+            count(pts[first].r, -1)
+            first = first + 1
         end
     end
     local res = { windows = out, points = #pts, min_kills = min_kills }
@@ -531,4 +589,5 @@ function snd_grind(name, line, wildcards)
     if fit_zone then report, why = grind_fit_report(fit_zone) else report, why = grind_report(arg) end
     if not report then InfoNote("SnD: " .. why) return end
     stats_report_print(report)
+    if report.level_line then InfoNote("SnD: " .. report.level_line) end
 end

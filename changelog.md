@@ -1,3 +1,106 @@
+# v6.2.2.24
+
+## Added
+
+- **Campaign time-left warning** ('xset cpwarn'), on by default at 60 and 15
+  minutes, with the quest warning's sound.
+- **Targets-here note** on entering an area ('xset herenote'), off by default.
+- **Database backups**: 'snd backup', 'snd backup restore', and a daily
+  automatic one ('xset dbbackup', on by default; 5 kept, none older than 30
+  days except the newest).
+- **Finish estimate** on the CP and GQ tabs and in 'snd pace' ('xset eta'), on
+  by default.
+- **Locked-door warning** before a walk, from maps already looked up ('xset
+  doorwarn'), on by default.
+- **Time to level.** 'snd grind' and the Current tab of the statistics window
+  say about how many kills and minutes it takes to level in the area.
+- **Daily and weekly goals.** 'snd goal daily qp 200' and the like, for quest
+  points, campaigns, global quests and gold, with progress bars on the new
+  Goals tab ('snd goal window') and a note when you reach one.
+- **CSV export.** 'snd export history' and 'snd export grind' write your
+  records to a file for a spreadsheet and show where it went.
+- **'xset mob gq' and 'xset mob cp'** mark the room of a mob for global quests
+  only, or campaigns only, for when similarly named mobs are different mobs.
+  It works like express; 'xset mob ungq' and 'uncp' remove the mark.
+- **'xback'** returns you to the room you were in before the last xrt, xcp, go
+  or nx walk.
+- **'xmob <name>'** lists the areas and rooms where you have seen or killed a
+  mob, with counts and links to walk there.
+- **'xmark near'** lists your named marks, nearest first, with links.
+
+## Fixed
+
+- The targets-here links go to the mob they name even after the list has
+  moved.
+- The database backup limits are also applied each time S&D loads, including
+  with the automatic backup off.
+- A restore is refused when another program has the database locked.
+- The locked-door warning for 'go <n>' names the area of the room you are
+  walking to.
+- **'xset mob express <mob>'** works for a mob name of more than one word; the
+  last word was read as a room number and refused.
+- **Grinding and pace statistics on a fresh install or upgrade** are recorded
+  from the first session, not only after a reload.
+- **'snd grind fit' and the Best tab** no longer freeze the client in a
+  well-ground area.
+- **Fight times** no longer include the wait after a fight you fled, died in or
+  did not finish.
+- **'Fit' in the statistics window** is remembered after a reload.
+- **Right-clicking a target row** while on a campaign and a global quest acts on
+  the mob in the tab you have open.
+- **Global quest reward summary** says the bonus quest points came from mobs.
+- **Areas with no start room.** `xrt`, and the quest or target routes that use
+  it, now walk to the closest mapped room in the area instead of only saying
+  that no start room is defined.
+- **A new walk no longer gets undone by an old one.** Sending 'xcp', 'go',
+  'nx' or 'xcp 0' now drops whatever an earlier trip was still waiting for, so
+  you no longer see 'execute-in-area timed out' clear your new target, or an
+  old 'where' or 'hunt' run late.
+- **Vidblain trips** with 'xset vidblain' on no longer time out after arriving.
+- **'nx' and 'nx-' stop a maze run** ('mstep explore' or 'mstep exit') instead
+  of walking while it keeps sending moves.
+- **'xset level'** no longer damages the override of another area whose name
+  ends the same way (e.g. 'vale' and 'carnivale').
+- **'xpreview'** now reports rooms inside a maze, and names a marked maze start
+  as such.
+- **'ah' with no target** now just tells you so. It no longer leaves auto-hunt
+  armed, which could cause a script error or a false 'Auto-hunt complete', and
+  'ah' on your target now ends a running 'ht' first.
+- **'xset start'** says when nothing was saved (unknown area, or your room is
+  not known yet) instead of reporting success.
+- **'xset mob express here'** (or a room number alone) applies to your current
+  target instead of saving a mob named 'here'.
+- **Switching characters** no longer leaves the previous one's targets, lists
+  and campaign reroll numbering behind.
+- **'snd update' typed twice** no longer starts a second update over the first,
+  which could leave 'snd revert' with a mix of versions.
+- **Room campaigns with common room names** build their target list with far
+  fewer database lookups.
+
+## Changed
+
+- **The version is in every window's title bar.** You no longer need
+  `snd version` to see which version you are on.
+  - The main window reads 'Search & Destroy v6.2.2.24'.
+  - The scan, rooms, statistics, grind and pace, settings, maze and campaign
+    reroll windows show it the same way, e.g. 'SnD Scan v6.2.2.24'.
+  - It follows the running version, so it changes the moment you update or
+    reload.
+  - The title of a rooms window opened for one mob is left as it was, so a long
+    mob name does not run into the close button.
+
+## Fixed (second audit)
+
+- A refused 'xcp' (fighting, running) no longer cancels the walk under way.
+- 'xset mob gq|cp|express <roomid>' saves the mark under that room's area.
+- Switching characters drops the old destination, arrival action and gquest.
+- A download that times out is now reported; door keys and 'snd update' no
+  longer stall after one.
+- Scan and consider tag a target in any of its candidate areas.
+- 'snd stats ... week N' and 'year N' use the number.
+- The statistics window redraws once per kill instead of several times, and a
+  consider saves its sightings in one write.
+
 # v6.2.2.23
 
 ## Added

@@ -210,7 +210,7 @@ function draw(jump)
         _sb:unInit()
         _sb = nil
     end
-    Theme.DressWindow(SC_WIN, normal, "SnD Scan")
+    Theme.DressWindow(SC_WIN, normal, snd_title("SnD Scan"))
     if Theme.AddResizeTag then
         Theme.AddResizeTag(SC_WIN, 1, nil, nil,
             "snd_sc_resize_dn", "snd_sc_resize_mv", "snd_sc_resize_up")

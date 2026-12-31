@@ -33,6 +33,30 @@ execute_in_area_tbl  = {i=0, j=0, k=0, arid="",  f=function() end, stat=1}
 execute_in_room_tbl  = {i=0, j=0, k=0, rmid="",  f=function() end, stat=1}
 vidblain_nav_tbl     = {i=0, j=0, k=0, rmid="",  arid="",          stat=1}
 
+local function reset_area_wait()
+    execute_in_area_tbl = {i=0, j=0, k=0, arid="", f=function() end, stat=1}
+end
+local function reset_room_wait()
+    execute_in_room_tbl = {i=0, j=0, k=0, rmid="", f=function() end, stat=1}
+end
+local function reset_vidblain_wait()
+    vidblain_nav_tbl = {i=0, j=0, k=0, rmid="", arid="", stat=1}
+end
+
+-- Give up whatever was waiting on an earlier walk. A wait left running would
+-- time out and clear the new target, or run its action on the wrong trip.
+function cancel_navigation_waits()
+    EnableTimer("execute_in_area_timer", false)
+    EnableTimer("execute_in_room_timer", false)
+    EnableTimer("vidblain_nav_timer", false)
+    reset_area_wait()
+    reset_room_wait()
+    reset_vidblain_wait()
+end
+
+-- Set while the player has been left to walk there; no travel timeout then.
+local _by_hand = false
+
 -- Tick budget for reaching the destination (0.1s timer, so ~20 seconds).
 local TRAVEL_TICK_LIMIT = 200
 
@@ -157,8 +181,40 @@ end
 
 -- ─── XRUN / GOTO ROOM ────────────────────────────────────────────────────────
 
+-- 'xback': the room the last xrt, xcp, go or nx walk left from. The commands
+-- note where they were typed; the first walk they send keeps it, so a later leg
+-- of the same trip does not move it.
+local _back_room, _back_pending
+local _room_list_for = nil  -- the mob whose found rooms 'nx' is walking
+
+local function mark_back()
+    local here = tonumber(gmcp("room.info.num"))
+    _back_pending = (here and here > 0) and here or nil
+end
+
+local function commit_back(dest)
+    if _back_pending and _back_pending ~= tonumber(dest) then _back_room = _back_pending end
+    _back_pending = nil
+end
+
+-- Make a list of { rmid=, arid= } rows what 'go <n>' and 'nx' walk.
+function set_result_list(rows, label)
+    gotoList = { [0] = rows[1] and rows[1].arid }
+    for i, r in ipairs(rows) do gotoList[i] = r.rmid end
+    gotoArea, gotoIndex = gotoList[0] or -1, 1
+    next_room = rows[1] and tostring(rows[1].rmid) or -1
+    _room_list_for = nil
+    if rooms_popup_list then rooms_popup_list(label, rows) end
+end
+
+function print_go_link(i, text)
+    Hyperlink("go " .. i, text, "go " .. i, "lightblue", "", false, true)
+    print("")
+end
+
 -- Alias handler: 'xrt' with no argument — navigate to current quest target.
 function xrt_noarg(name, line, wildcards)
+    mark_back()
     if not current_target or current_target.activity ~= "quest" then
         InfoNote("\nSnD: 'xrt' — no quest target set. Use 'xrt <area>' to navigate to an area.\n")
         return
@@ -203,7 +259,36 @@ end
 
 -- Alias handler: 'xrt <destination>'
 function xrun_to_alias(name, line, wildcards)
+    mark_back()
     xrun_to(wildcards.destination, false)
+end
+
+-- The mapped room of an area that is fewest hops from here, or nil when the
+-- area has no room on the map or none can be reached.
+function nearest_area_room(arid)
+    if not arid or arid == "" or arid == "-1" or not mapper_db_file then return nil end
+    local here = tonumber(gmcp("room.info.num"))
+    if not here or type(pathing_distances) ~= "function" then return nil end
+    local rooms = {}
+    local mapdb = sqlite3.open(mapper_db_file)
+    local ok, err = pcall(function()
+        for row in mapdb:nrows("SELECT uid FROM rooms WHERE area=" .. fixsql(arid)) do
+            rooms[#rooms + 1] = tonumber(row.uid)
+        end
+    end)
+    mapdb:close()
+    if not ok then DebugNote("SnD: nearest_area_room: ", tostring(err)) end
+    if #rooms == 0 then return nil end
+
+    local dist = pathing_distances(here, rooms)
+    local best, hops
+    for _, rid in ipairs(rooms) do
+        local d = dist[tostring(rid)]
+        if d and (not best or d < hops or (d == hops and rid < best)) then
+            best, hops = rid, d
+        end
+    end
+    return best
 end
 
 -- Navigate to the start room of area arid.
@@ -228,7 +313,17 @@ function xrun_to(arid, exact)
     local rmid = get_start_room(arid, exact)
     if not rmid or tostring(rmid) == "-1" then
         InfoNote("SnD: No start room defined for area '" .. arid .. "'.")
-        SendNoEcho("areas 1 299 keywords " .. arid)
+        local key = (not exact and _area_xref and _area_xref[arid:lower()]) or arid
+        local closest = nearest_area_room(key)
+        if not closest then
+            SendNoEcho("areas 1 299 keywords " .. arid)
+        elseif tostring(closest) == tostring(gmcp("room.info.num")) then
+            InfoNote("SnD: You are already in " .. key .. ".")
+        else
+            InfoNote("SnD: going to the closest mapped room in " .. key .. ", room " .. closest)
+            set_going_to_room(closest)
+            goto_room_id(tostring(closest), key, s)
+        end
     else
         InfoNote("SnD: xrt " .. arid .. ", room " .. rmid)
         goto_room_id(tostring(rmid), arid, s)
@@ -241,8 +336,10 @@ end
 -- speed: "walk" (no portals: mapper walkto) | nil / "run" (mapper goto)
 function goto_room_id(rmid, arid, speed, no_maze_start)
     -- A new walk: whatever was being guided is given up.
+    commit_back(rmid)
     _by_hand = false
     if type(maze_stop) == "function" then maze_stop(true) end
+    cancel_navigation_waits()
     -- Do NOT fall back to the global 'speed' variable here.  The mapper plugin
     -- only accepts "mapper goto <roomid>" (no speed suffix); adding " run" breaks
     -- its alias pattern.  Callers that need an explicit speed (e.g. xrt start →
@@ -286,9 +383,6 @@ local function walk_just_sent(room)
     InfoNote("SnD: already on the way to room ", tostring(room), ".")
     return true
 end
-
--- Set while the player has been left to walk there; no travel timeout then.
-local _by_hand = false
 
 -- True when the map graph says the mapper cannot get there. It would only print
 -- its "could not find a path" search, which reads as "there is no way" even when
@@ -391,9 +485,36 @@ local function find_room_link_near(target_roomid)
     return near
 end
 
+-- Alias handler: 'xback'
+function xback(name, line, wildcards)
+    _back_pending = nil
+    if not _back_room then
+        InfoNote("SnD: nowhere to go back to yet. 'xback' follows an xrt, xcp, go or nx walk.")
+        return
+    end
+    if not is_character_ready() then
+        InfoNote(string.format("\nYou can't go there while you're %s!\n", character_state_string()))
+        return
+    end
+    if tonumber(gmcp("room.info.num")) == _back_room then
+        InfoNote("SnD: you are already in room ", tostring(_back_room), ".")
+        return
+    end
+    InfoNote("SnD: going back to room ", tostring(_back_room), ".")
+    set_xcp_arrival_action(nil)
+    set_going_to_room(nil)
+    local near = find_room_link_near(_back_room)
+    if near then
+        _go_link_near_roomid, _go_link_far_roomid, _go_link_far_arid = near, _back_room, nil
+        goto_room_id(tostring(near), nil, nil, true)
+        execute_in_room(near, go_link_arrived_at_near_side)
+    else
+        goto_room_id(tostring(_back_room))
+    end
+end
+
 -- Called by execute_in_room when the player arrives at the near (entrance) side
--- of a room link.  Sends mapper goto for the far room, then sets up a second
--- execute_in_room to clear link state once the player reaches the far room.
+-- of a room link.  Forgets the link and sends mapper goto for the far room.
 -- action_on_destination_arrived() fires automatically from the XML layer via
 -- going_to_room when the far room is entered.
 function go_link_arrived_at_near_side()
@@ -403,15 +524,10 @@ function go_link_arrived_at_near_side()
     InfoNote(string.format(
         "SnD: Arrived at link entrance — attempting to continue to room %d.", far
     ))
+    _go_link_near_roomid, _go_link_far_roomid, _go_link_far_arid = nil, nil, nil
     -- Attempt mapper path to the far room.  Inside a maze this will fail, in
-    -- which case the player navigates manually and execute_in_room still fires.
+    -- which case the player navigates manually.
     goto_room_id(tostring(far), arid, nil, true)
-    -- Clear link state when the far room is reached.
-    execute_in_room(far, function()
-        _go_link_near_roomid = nil
-        _go_link_far_roomid  = nil
-        _go_link_far_arid    = nil
-    end)
 end
 
 -- Navigate to the current CP, GQ, or quest target.
@@ -419,6 +535,7 @@ end
 -- near (entrance) side first and auto-continues on arrival.
 -- Called by 'go' with no argument.
 function go_to_current_target()
+    mark_back()
     if not current_target then
         InfoNote("\nSnD: 'go' — no target set.\n")
         return
@@ -550,6 +667,7 @@ function goto_number(name, line, wildcards)
         InfoNote(string.format("\nYou can't use 'go' while you're %s!", character_state_string()))
         return
     end
+    mark_back()
     local idx = tonumber(wildcards.index)
     if idx == nil then
         if gotoList and gotoList[1] then
@@ -568,6 +686,16 @@ function goto_number(name, line, wildcards)
         return
     end
     if dest then
+        if type(doorkeys_warn) == "function" then
+            local area = dest
+            if tonumber(dest) then
+                -- A room search leaves no gotoArea, and the current target
+                -- may be somewhere else entirely: ask which area the room is in.
+                area = type(snd_zone_of_room) == "function" and snd_zone_of_room(dest)
+                       or (tostring(gotoArea) ~= "-1" and gotoArea)
+            end
+            if type(area) == "string" then pcall(doorkeys_warn, area) end
+        end
         if not tonumber(dest) then
             set_going_to_room(get_start_room(dest, true))
             xrun_to(dest, true)
@@ -627,6 +755,10 @@ end
 -- 'nx' and 'nx-': the mapper, unless the room is through a maze. Starting
 -- either way gives up whatever was being guided.
 local function walk_or_guide(room)
+    commit_back(room)
+    _by_hand = false
+    if type(maze_stop) == "function" then maze_stop(true) end
+    cancel_navigation_waits()
     local before = _walk_sent
     if type(maze_takeover) == "function" and maze_takeover(room) then
         -- It may have walked to a maze entrance: that is still the walk to 'room'.
@@ -654,6 +786,7 @@ function goto_next(name, line, wildcards)
     local dest = gotoList[gotoIndex]
     if dest then
         if walk_just_sent(dest) then return end
+        mark_back()
         InfoNote("SnD: nx — " .. gotoIndex .. " of " .. #gotoList)
         next_room = dest
         nx_arrival_xcp_action()
@@ -680,6 +813,7 @@ function goto_previous(name, line, wildcards)
     local dest = gotoList[gotoIndex]
     if dest then
         if walk_just_sent(dest) then return end
+        mark_back()
         InfoNote("SnD: nx- — " .. gotoIndex .. " of " .. #gotoList)
         next_room = dest
         nx_arrival_xcp_action()
@@ -760,7 +894,6 @@ end
 -- flagged 'repop' and asked for once more when its area repops under you.
 
 local _repop = nil        -- the target a repop wait may be started for
-local _room_list_for = nil  -- the mob whose found rooms 'nx' is walking
 
 -- 'dead' and 'killed' are different things. A DEAD mob is still a target: the
 -- list shows it dead (someone else got it, or it has not repopped) but the
@@ -878,6 +1011,15 @@ local function goto_found_room(t, rooms, arrival, lead)
     end
 end
 
+-- Run to area arid and do fn there. The wait is queued after the walk, which
+-- cancels whatever was queued before it; already there, fn runs first.
+local function run_to_area(arid, fn)
+    local there = gmcp("room.info.zone") == arid
+    if fn and there then execute_in_area(arid, fn) end
+    xrun_to(arid, true)
+    if fn and not there then execute_in_area(arid, fn) end
+end
+
 -- Handles an xcp the gq options apply to. False leaves it to the usual routes.
 local function gq_goto_target(t, arrival)
     if current_activity ~= "gq" or is_express_target(t) then return false end
@@ -902,8 +1044,9 @@ local function gq_goto_target(t, arrival)
     InfoNote("SnD: '", t.mob, "' has no recorded room -- going to ", t.arid, " to look.")
     gotoList = { [0] = t.arid }
     if rooms_popup_list then rooms_popup_list(t.mob) end
+    local there = gmcp("room.info.zone") == t.arid
+    if not there then xrun_to(t.arid, true) end
     execute_in_area(t.arid, arrival)
-    if gmcp("room.info.zone") ~= t.arid then xrun_to(t.arid, true) end
     return true
 end
 
@@ -1071,6 +1214,7 @@ end
 
 -- Navigate to target at index in main_target_list.
 function xcp_goto_target(index)
+    mark_back()
     local t = main_target_list[index]
     if not t then
         InfoNote("SnD: xcp: no target at index " .. tostring(index))
@@ -1092,6 +1236,10 @@ function xcp_goto_target(index)
     if xcp_refresh_pending() then
         xcp_queue({ index = index, row = t })
         return
+    end
+
+    if type(doorkeys_warn) == "function" and is_character_ready() then
+        pcall(doorkeys_warn, t.arid)
     end
 
     -- Restore saved nav state if the player is returning to the same target
@@ -1131,8 +1279,7 @@ function xcp_goto_target(index)
                     sn.mob_key, tostring(dest)
                 ))
                 local fn = xcp_arrival_action_unless_express(t)
-                if fn then execute_in_area(tostring(dest), fn) end
-                xrun_to(dest, true)
+                run_to_area(tostring(dest), fn)
             end
             if type(xg_draw_window) == "function" then xg_draw_window() end
             if type(rooms_popup_refresh) == "function" then rooms_popup_refresh() end
@@ -1152,12 +1299,18 @@ function xcp_goto_target(index)
     gotoList  = {}
     if type(rooms_popup_refresh) == "function" then rooms_popup_refresh() end
 
+    local same_target = type(target_matches_current_target) == "function"
+        and target_matches_current_target(t, index)
     set_target_from_main_target_list(index)
 
+    -- A refused command leaves the walk under way alone; only an arrival
+    -- action meant for a different target is dropped.
     if not is_character_ready() then
+        if not same_target then set_xcp_arrival_action(nil) end
         InfoNote(string.format("\nYou can't go there while you're %s!\n", character_state_string()))
         return
     end
+    cancel_navigation_waits()
 
     local express = is_express_target(t)
     local arrival = xcp_arrival_action_unless_express(t)
@@ -1226,8 +1379,7 @@ function xcp_goto_target(index)
         elseif use_area_fallback then
             InfoNote("SnD: Express target has no recorded room — routing to the area.")
             gotoList[0] = t.arid
-            if arrival then execute_in_area(t.arid, arrival) end
-            xrun_to(t.arid, true)
+            run_to_area(t.arid, arrival)
             DebugNote("SnD: xcp express target → area " .. tostring(t.arid))
         else
             -- Navigate immediately to the express (highest-kill) room.
@@ -1241,7 +1393,11 @@ function xcp_goto_target(index)
             -- walks straight to one room instead of the area entrance, which
             -- looks like ordinary routing gone wrong unless you are told --
             -- and it is the first thing to know when reporting one.
-            if t.level_pinned then
+            if t.activity_pinned then
+                InfoNote("SnD: Going straight to room ", tostring(t.roomid),
+                         ", the room you marked with 'xset mob ", t.activity_pinned, "'. ",
+                         "'nx' cycles the other rooms of that name.")
+            elseif t.level_pinned then
                 InfoNote("SnD: Going straight to room ", tostring(t.roomid),
                          ", the room you set for this level ('xset mob levelroom'). ",
                          "'nx' cycles the other rooms of that name.")
@@ -1315,8 +1471,8 @@ function xcp_goto_target(index)
             goto_found_room(t, rooms, arrival, "most likely")
             return
         end
-        if arrival then execute_in_area(t.arid, arrival) end
         no_room_for_area_target(t)
+        if arrival then execute_in_area(t.arid, arrival) end
 
     else
         -- Room CP: find all matching rooms, display list, and navigate to the
@@ -1371,8 +1527,8 @@ function xcp_goto_target(index)
             end
             next_room = rid
         else
-            if arrival then execute_in_area(t.arid, arrival) end
             no_path_to_mob(t)
+            if arrival then execute_in_area(t.arid, arrival) end
         end
     end
 end
@@ -1542,6 +1698,7 @@ end
 
 function xcp_clear_target(redraw)
     if type(maze_stop) == "function" then maze_stop(true) end
+    cancel_navigation_waits()
     if type(clear_target) == "function" then clear_target() end
     _saved_nav = nil
     gq_repop_cancel()
@@ -1621,16 +1778,23 @@ end
 -- If already there, runs immediately; otherwise enables the EIA timer.
 function execute_in_area(arid, func)
     local fn = callback_or_nil(func, "execute_in_area") or function() end
+    if gmcp("room.info.zone") == arid then
+        -- Reset first: fn may queue the next wait.
+        EnableTimer("execute_in_area_timer", false)
+        reset_area_wait()
+        fn()
+        return
+    end
+    -- Still on the way into Vidblain: vidblain_nav_tick starts this wait.
+    if vidblain_nav_tbl.rmid ~= "" then
+        vidblain_nav_tbl.wait = { arid = arid, f = fn }
+        return
+    end
     execute_in_area_tbl = {
         i=0, j=0, k=0, arid=arid, f=fn,
         stat=current_character_state
     }
-    if gmcp("room.info.zone") == arid then
-        fn()
-        execute_in_area_tbl = {i=0, j=0, k=0, arid="", f=function() end, stat=1}
-    else
-        EnableTimer("execute_in_area_timer", true)
-    end
+    EnableTimer("execute_in_area_timer", true)
 end
 
 -- Called every 0.1s by execute_in_area_timer.
@@ -1651,7 +1815,7 @@ function execute_in_area_tick()
             EnableTimer("execute_in_area_timer", false)
             xcp_clear_target(true)
             InfoNote("SnD: execute-in-area timed out.")
-            execute_in_area_tbl = {i=0, j=0, k=0, arid="", f=function() end, stat=1}
+            reset_area_wait()
         end
     else
         if ch_state == "3" and eiat.stat == "3" then
@@ -1659,6 +1823,7 @@ function execute_in_area_tick()
             eiat.j = eiat.j + 1
             if eiat.j > 3 then
                 EnableTimer("execute_in_area_timer", false)
+                reset_area_wait()
                 eiat.f()
             end
         else
@@ -1670,7 +1835,7 @@ function execute_in_area_tick()
                 xcp_clear_target(true)
                 InfoNote("SnD: execute-in-area gave up — still " ..
                          character_state_string() .. " after arriving.")
-                execute_in_area_tbl = {i=0, j=0, k=0, arid="", f=function() end, stat=1}
+                reset_area_wait()
                 return
             end
             eiat.stat = ch_state
@@ -1687,16 +1852,17 @@ end
 
 function execute_in_room(rmid, func)
     local fn = callback_or_nil(func, "execute_in_room") or function() end
+    if gmcp("room.info.num") == tostring(rmid) then
+        EnableTimer("execute_in_room_timer", false)
+        reset_room_wait()
+        fn()
+        return
+    end
     execute_in_room_tbl = {
         i=0, j=0, k=0, rmid=tostring(rmid), f=fn,
         stat=current_character_state
     }
-    if gmcp("room.info.num") == tostring(rmid) then
-        fn()
-        execute_in_room_tbl = {i=0, j=0, k=0, rmid="", f=function() end, stat=1}
-    else
-        EnableTimer("execute_in_room_timer", true)
-    end
+    EnableTimer("execute_in_room_timer", true)
 end
 
 function execute_in_room_tick()
@@ -1716,7 +1882,7 @@ function execute_in_room_tick()
             EnableTimer("execute_in_room_timer", false)
             xcp_clear_target(true)
             InfoNote("SnD: execute-in-room timed out.")
-            execute_in_room_tbl = {i=0, j=0, k=0, rmid="", f=function() end, stat=1}
+            reset_room_wait()
         end
     else
         if ch_state == "3" and eirt.stat == "3" then
@@ -1724,6 +1890,7 @@ function execute_in_room_tick()
             eirt.j = eirt.j + 1
             if eirt.j > 3 then
                 EnableTimer("execute_in_room_timer", false)
+                reset_room_wait()
                 eirt.f()
             end
         else
@@ -1733,7 +1900,7 @@ function execute_in_room_tick()
                 xcp_clear_target(true)
                 InfoNote("SnD: execute-in-room gave up — still " ..
                          character_state_string() .. " after arriving.")
-                execute_in_room_tbl = {i=0, j=0, k=0, rmid="", f=function() end, stat=1}
+                reset_room_wait()
                 return
             end
             eirt.stat = ch_state
@@ -1771,7 +1938,7 @@ function vidblain_nav_tick()
             EnableTimer("vidblain_nav_timer", false)
             xcp_clear_target(true)
             InfoNote("SnD: Vidblain nav timed out.")
-            vidblain_nav_tbl = {i=0, j=0, k=0, rmid="", arid="", stat=1}
+            reset_vidblain_wait()
         end
     else
         if ch_state == "3" and ch_state == vnt.stat then
@@ -1779,12 +1946,12 @@ function vidblain_nav_tick()
             vnt.j = vnt.j + 1
             if vnt.j > 3 then
                 EnableTimer("vidblain_nav_timer", false)
+                reset_vidblain_wait()
                 if not (type(maze_takeover) == "function"
                         and maze_takeover(vnt.rmid, vnt.arid, vnt.no_maze_start)) then
                     do_mapper_goto(vnt.rmid, "walk", vnt.arid)
                 end
-                execute_in_area(vnt.arid, execute_in_area_tbl.f)
-                vidblain_nav_tbl = {i=0, j=0, k=0, rmid="", arid="", stat=1}
+                if vnt.wait then execute_in_area(vnt.wait.arid, vnt.wait.f) end
             end
         else
             -- j must be reset here, as the other two loops do: without it the
@@ -1797,7 +1964,7 @@ function vidblain_nav_tick()
                 xcp_clear_target(true)
                 InfoNote("SnD: Vidblain nav gave up — still " ..
                          character_state_string() .. " after arriving.")
-                vidblain_nav_tbl = {i=0, j=0, k=0, rmid="", arid="", stat=1}
+                reset_vidblain_wait()
                 return
             end
             vnt.stat = ch_state
@@ -2319,6 +2486,16 @@ end
 
 -- ─── XSET LEVEL AREA OVERRIDE ────────────────────────────────────────────────
 
+-- The stored 'key:min:max,...' list without arid's own entry. Compared key by
+-- key: a pattern for 'vale' also matched inside 'carnivale'.
+local function without_level_override(s, arid)
+    local kept = {}
+    for entry in s:gmatch("[^,]+") do
+        if entry:match("^([^:]*)") ~= arid then kept[#kept + 1] = entry end
+    end
+    return table.concat(kept, ",")
+end
+
 -- Alias handler: 'xset level <areaid> <min> <max>'
 -- Sets a per-area level range override used when matching room CP/GQ targets.
 -- Useful for areas like sohtwo (Outer Space) whose stored range is too narrow.
@@ -2336,9 +2513,7 @@ function xset_level_area(name, line, wildcards)
         return
     end
     -- Update the stored comma-separated list.
-    local s = snd_get_setting("area_level_overrides", "") or ""
-    local pat = arid:gsub("[%(%)%.%%%+%-%*%?%[%^%$]", "%%%1")
-    s = s:gsub(",?" .. pat .. ":%d+:%d+", ""):gsub("^,", ""):gsub(",$", "")
+    local s = without_level_override(snd_get_setting("area_level_overrides", "") or "", arid)
     s = (s ~= "" and (s .. ",") or "") .. arid .. ":" .. minlvl .. ":" .. maxlvl
     snd_set_setting("area_level_overrides", s, true)
     InfoNote(string.format(
@@ -2357,8 +2532,7 @@ function xset_level_area_reset(name, line, wildcards)
         return
     end
     local s   = snd_get_setting("area_level_overrides", "") or ""
-    local pat = arid:gsub("[%(%)%.%%%+%-%*%?%[%^%$]", "%%%1")
-    local new = s:gsub(",?" .. pat .. ":%d+:%d+", ""):gsub("^,", ""):gsub(",$", "")
+    local new = without_level_override(s, arid)
     if new == s then
         InfoNote(string.format("SnD: No level override found for '%s'.", arid))
     else
@@ -2383,9 +2557,9 @@ local function preview_room_facts(rooms)
             if tonumber(r) then ids[#ids + 1] = fixsql(tostring(tonumber(r))) end
         end
         if #ids > 0 then
-            for row in mapdb:nrows("SELECT uid, name, area FROM rooms WHERE uid IN (" ..
+            for row in mapdb:nrows("SELECT uid, name, area, info FROM rooms WHERE uid IN (" ..
                                    table.concat(ids, ",") .. ")") do
-                info[tostring(row.uid)] = { name = row.name, area = row.area }
+                info[tostring(row.uid)] = { name = row.name, area = row.area, info = row.info }
             end
         end
         mapdb:close()
@@ -2402,11 +2576,15 @@ local function preview_destination(t, from_current)
             rid = tonumber(gotoList[gotoIndex or 1])
         end
         kind = "its room"
-        if not rid or rid <= 0 then rid = get_start_room(t.area, false); kind = "the start of its area" end
+        if not rid or rid <= 0 then rid = get_start_room(t.area, false); kind = "the start of its area"
+            if not rid or rid <= 0 then rid = nearest_area_room(t.area); kind = "the closest room of its area" end
+        end
     else
         rid = (t.link_type == "room") and tonumber(t.roomid) or nil
         kind = "its room"
-        if not rid or rid <= 0 then rid = get_start_room(t.arid, false); kind = "the start of its area" end
+        if not rid or rid <= 0 then rid = get_start_room(t.arid, false); kind = "the start of its area"
+            if not rid or rid <= 0 then rid = nearest_area_room(t.arid); kind = "the closest room of its area" end
+        end
     end
     return rid, kind
 end
@@ -2449,7 +2627,14 @@ function xpreview(name, line, wildcards)
         InfoNote("  a room link is set for room " .. rid .. ": the trip goes to its near side, room " ..
                  aim .. ", first.")
     end
+    local here_facts = preview_room_facts({ rid })[tostring(rid)] or {}
+    local function in_maze(r, f)
+        return type(maze_is_room) == "function" and maze_is_room(r, f.area, f.info)
+    end
+    -- is_maze_room() is true only for the start rooms marked with 'xset maze'.
     if type(is_maze_room) == "function" and is_maze_room(rid) then
+        InfoNote("  room " .. rid .. " is a marked maze start.")
+    elseif in_maze(rid, here_facts) then
         InfoNote("  room " .. rid .. " is in a maze" ..
                  (snd_get_setting("maze_guide", "on") == "on"
                   and "; S&D guides you through it ('mstep', 'maze guide')." or "."))
@@ -2477,9 +2662,11 @@ function xpreview(name, line, wildcards)
         local via = tostring(s.via or "")
         if via:find("portal", 1, true) then uses_portal = true end
         if via:find("recall", 1, true) then uses_recall = true end
-        if type(is_maze_room) == "function" and is_maze_room(s.room) then mazes[#mazes + 1] = s.room end
     end
     local facts = preview_room_facts(rooms)
+    for _, s in ipairs(steps) do
+        if in_maze(s.room, facts[tostring(s.room)] or {}) then mazes[#mazes + 1] = s.room end
+    end
     local function describe(r)
         local f = facts[tostring(r)]
         return f and string.format("%s (%s, %s)", tostring(r), tostring(f.name or "?"), tostring(f.area or "?"))
@@ -2502,4 +2689,14 @@ function xpreview(name, line, wildcards)
     if snd_get_setting("move_speed", "run") == "walk" then
         InfoNote("  speed is 'walk' ('xset speed'): the trip uses walkto, so no portal or recall.")
     end
+end
+
+-- Another character logged in: the walks, waits and lists were the last one's.
+function reset_navigation_state()
+    cancel_navigation_waits()
+    set_going_to_room(nil)
+    set_xcp_arrival_action(nil)
+    _back_room, _back_pending, _room_list_for, _saved_nav = nil, nil, nil, nil
+    _go_link_near_roomid, _go_link_far_roomid, _go_link_far_arid = nil, nil, nil
+    gotoList, gotoIndex, gotoArea, next_room = {}, 1, -1, -1
 end

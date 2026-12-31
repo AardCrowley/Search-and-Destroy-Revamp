@@ -1469,6 +1469,24 @@ local function is_maze_room(area, uid)
     return exit_count(area, uid) ~= nil or area_links(area)[uid] ~= nil or listed_member(area, uid)
 end
 
+-- Is uid a room inside a maze: flagged by the mapper, learned, or listed?
+-- area and info are its mapper row, looked up when not given.
+function maze_is_room(uid, area, info)
+    uid = tonumber(uid)
+    if not uid then return false end
+    if not area and mapper_db_file then
+        local mapdb = sqlite3.open(mapper_db_file)
+        pcall(function()
+            for r in mapdb:nrows("SELECT area, info FROM rooms WHERE uid = " .. fixsql(tostring(uid))) do
+                area, info = r.area, r.info
+            end
+        end)
+        mapdb:close()
+    end
+    if tostring(info or ""):find("maze", 1, true) then return true end
+    return area ~= nil and is_maze_room(area, uid) and true or false
+end
+
 -- Toward the nearest maze room that still has something to learn, through the
 -- connections learned (for good) and the directions known this repop.
 local function path_toward_wanted(here)

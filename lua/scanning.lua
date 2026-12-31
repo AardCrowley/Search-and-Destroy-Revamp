@@ -581,8 +581,12 @@ function mob_activity_tags(mob_name, in_current_room)
         -- being tagged and sounded on every scan, so the scan goes on pointing
         -- at the mob you have just finished with rather than the one you moved
         -- on to -- which reads as the scan being stuck on the old target.
-        if target.is_dead ~= "yes"
-        and (cur_zone == target.arid or target.link_type == "unknown")
+        local here = cur_zone == target.arid or target.link_type == "unknown"
+        -- One row per mob: this may be another of its candidate areas.
+        for _, alt in ipairs(target.alts or {}) do
+            here = here or alt.arid == cur_zone
+        end
+        if target.is_dead ~= "yes" and here
         and target.mob:lower() == lower_name then
             on_list = true
             break
@@ -715,7 +719,7 @@ function consider_mob_line(name, line, wildcards, style)
     -- Strip leading flags for storage and activity matching; keep raw for display.
     local mob_name = strip_mob_flags(mob_name_raw)
 
-    write_mob_list_to_db({ mob_name })
+    consider_note_sighting(mob_name)
 
     -- Check activity membership; sets activity_target_found_here side-effect.
     local tags = mob_activity_tags(mob_name, true)
@@ -755,13 +759,32 @@ end
 -- should have, or said "target not visible here" about a target that no
 -- longer existed. Running 'consider all' appeared to fix it because that
 -- happened to write the flag afresh.
+-- Sightings from one consider are written together when it ends: a write per
+-- line is a transaction, and a disk sync, inside every trigger.
+local _con_seen, _con_room = {}, nil
+
+local function consider_flush()
+    if #_con_seen > 0 then write_mob_list_to_db(_con_seen, _con_room) end
+    _con_seen, _con_room = {}, nil
+    if type(mob_duplicates_cache_clear) == "function" then mob_duplicates_cache_clear() end
+end
+
+function consider_note_sighting(mob_name)
+    local rmid = gmcp("room.info.num")
+    if _con_room and _con_room.rmid ~= rmid then consider_flush() end
+    _con_room = _con_room or { rmid = rmid, name = gmcp("room.info.name"), zone = gmcp("room.info.zone") }
+    _con_seen[#_con_seen + 1] = mob_name
+end
+
 function consider_begin(smart)
+    consider_flush()
     activity_target_found_here = false
     quest_target_found_here    = false
     con_after_scan             = smart and true or false
 end
 
 function consider_end()
+    consider_flush()
     local was_smart = con_after_scan
     con_after_scan  = false
     if was_smart and not activity_target_found_here then

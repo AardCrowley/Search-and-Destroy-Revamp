@@ -2,7 +2,7 @@
 -- The Statistics window: 'snd pace' and 'snd grind' in a small tabbed window.
 -- Current: tiles for the area you are in.  Top: the best three areas by exp or
 -- gold per hour, plus the one you are in (click one to look at it).  Pace: the
--- time between targets.  Reset starts the figures again; Fit sizes the window
+-- time between targets.  Goals: progress bars for 'snd goal'.  Reset starts the figures again; Fit sizes the window
 -- to what it shows; the corner grip resizes it and the wheel scrolls.
 -- Dependencies: window.lua (xg_apply_fonts_to, xg_palette, xg_round_box),
 -- history.lua (pace_report), grind.lua (grind_report).
@@ -12,7 +12,7 @@ require "movewindow"
 local WIN   = "snd_stats"
 local PAD   = 6
 local CELL  = 5                 -- padding inside a table cell
-local MIN_W, MIN_H = 300, 110
+local MIN_W, MIN_H = 340, 110
 local TOP_N = 3
 
 local _created, _winfo = false, nil
@@ -22,7 +22,8 @@ local _scroll, _max_scroll = 0, 0
 local _spots, _row_keys = {}, {}
 local _drag_x, _drag_y = 0, 0
 
-local _tab   = "now"            -- "now" | "top" | "best" | "pace"
+local _tab   = "now"            -- "now" | "top" | "best" | "pace" | "goals"
+local _tnl           -- TNL as last drawn
 local _pace  = ""               -- "" | "cp" | "gq"
 local _mode  = ""               -- "" (exp/hour) | "gold"
 local _all   = false            -- the list shows every area, not the top three
@@ -154,6 +155,21 @@ local function layout_lines(sections, fonts)
     return lines, content_w
 end
 
+-- A label and a bar for each goal.
+local function goal_lines(fonts)
+    local list = type(goals_progress) == "function" and goals_progress() or {}
+    if #list == 0 then return nil, 0 end
+    local lines, w = {}, 0
+    for _, g in ipairs(list) do
+        local text = goal_text(g)
+        w = math.max(w, WindowTextWidth(WIN, fonts.normal, text) + PAD * 2)
+        lines[#lines + 1] = { kind = "text", text = text }
+        lines[#lines + 1] = { kind = "bar", part = math.min(1, g.have / g.target) }
+        lines[#lines + 1] = { kind = "gap" }
+    end
+    return lines, w
+end
+
 -- The sections this tab shows, or nil and a message.
 local function tab_sections()
     if _tab == "best" then
@@ -198,12 +214,22 @@ function draw()
     -- What to show.
     local zone = _area or here_zone()
     local tiles, lines, content_w, message = nil, {}, 0, nil
-    if _tab == "now" then
+    local level_line
+    _tnl = gmcp and gmcp("char.status.tnl")
+    if _tab == "goals" then
+        local found, w = goal_lines(fonts)
+        if found then lines, content_w = found, w
+        else message = "No goals set. For example: snd goal daily qp 200" end
+    elseif _tab == "now" then
         local s
         if zone and type(grind_area_stats) == "function" then s = grind_area_stats(zone) end
         if s then
             tiles = now_tiles(s)
             content_w = tiles_width(tiles, fonts)
+            if type(grind_time_to_level) == "function" then level_line = grind_time_to_level(s) end
+            if level_line then
+                content_w = math.max(content_w, WindowTextWidth(WIN, fonts.normal, level_line) + PAD * 2)
+            end
         else
             message = zone and ("No kills in " .. zone .. " yet.") or "Not in an area yet."
         end
@@ -216,6 +242,7 @@ function draw()
     local tile_h = lh * 2 + 6
     local content_h = 0
     if tiles then content_h = #tiles * (tile_h + 4) end
+    if level_line then content_h = content_h + row_h end
     for _, l in ipairs(lines) do content_h = content_h + ((l.kind == "gap") and 4 or row_h) end
     if message then content_h = lh * 2 end
     local head_h = bh * 2 + 12
@@ -223,7 +250,12 @@ function draw()
     if not _sized then
         local sx = tonumber(GetInfo(281)) or 1920
         local sy = tonumber(GetInfo(280)) or 1080
-        _width  = math.max(MIN_W, math.min(sx - 40, content_w + 2))
+        -- Never narrower than the row of tabs and buttons.
+        local tabs_w = PAD * 2
+        for _, label in ipairs({ "Current", "Top", "Best", "Pace", "Goals", "Reset", "Fit" }) do
+            tabs_w = tabs_w + button_w(fonts, label) + 3
+        end
+        _width  = math.max(MIN_W, math.min(sx - 40, math.max(content_w + 2, tabs_w)))
         _height = math.max(MIN_H, math.min(sy - 120, body_top + head_h + content_h + 10))
     end
     WindowResize(WIN, _width, _height, P.bg)
@@ -236,9 +268,12 @@ function draw()
     x = button(fonts, P, x, y1, bh, "Top", _tab == "top", "tab_top", "The best areas")
     x = button(fonts, P, x, y1, bh, "Best", _tab == "best", "tab_best", "The best level and alignment for the area")
     x = button(fonts, P, x, y1, bh, "Pace", _tab == "pace", "tab_pace", "Time between finished targets")
+    x = button(fonts, P, x, y1, bh, "Goals", _tab == "goals", "tab_goals", "Daily and weekly goals")
     local rx = _width - PAD
     local rw = button_w(fonts, "Reset")
-    button(fonts, P, rx - rw, y1, bh, "Reset", false, "reset", "Count these figures from now. Nothing is deleted.")
+    if _tab ~= "goals" then
+        button(fonts, P, rx - rw, y1, bh, "Reset", false, "reset", "Count these figures from now. Nothing is deleted.")
+    end
     rx = rx - rw - 3
     local fw = button_w(fonts, "Fit")
     button(fonts, P, rx - fw, y1, bh, "Fit", false, "fit", "Size the window to what it shows")
@@ -246,7 +281,9 @@ function draw()
     -- Row 2: the options of the tab.
     local y2 = y1 + bh + 4
     x = PAD
-    if _tab == "now" or _tab == "best" then
+    if _tab == "goals" then
+        WindowText(WIN, fonts.bold, "Today and this week", x + 3, y2 + 3, _width - PAD, 0, P.text, false)
+    elseif _tab == "now" or _tab == "best" then
         if _area then x = button(fonts, P, x, y2, bh, "< Here", false, "here", "Back to the area you are in") end
         WindowText(WIN, fonts.bold, zone or "-", x + 3, y2 + 3, _width - PAD, 0, P.text, false)
     elseif _tab == "top" then
@@ -285,6 +322,9 @@ function draw()
             end
             y = y + tile_h + 4
         end
+        if level_line then
+            WindowText(WIN, fonts.normal, level_line, PAD, y + 1, _width - PAD, 0, P.text, false)
+        end
     else
         local avail = math.max(1, math.floor((bottom - top) / row_h))
         local total = #lines
@@ -295,6 +335,18 @@ function draw()
             local l = lines[i]
             if l.kind == "gap" then
                 y = y + 4
+            elseif l.kind == "bar" then
+                local x2 = _width - PAD
+                WindowRectOp(WIN, miniwin.rect_fill, PAD, y + 2, x2, y + row_h - 2, P.panel)
+                if l.part > 0 then
+                    WindowRectOp(WIN, miniwin.rect_fill, PAD, y + 2,
+                                 PAD + math.floor((x2 - PAD) * l.part), y + row_h - 2, P.sel)
+                end
+                WindowLine(WIN, PAD, y + 2, x2, y + 2, P.edge, 0, 1)
+                WindowLine(WIN, PAD, y + row_h - 2, x2, y + row_h - 2, P.edge, 0, 1)
+                WindowLine(WIN, PAD, y + 2, PAD, y + row_h - 2, P.edge, 0, 1)
+                WindowLine(WIN, x2, y + 2, x2, y + row_h - 1, P.edge, 0, 1)
+                y = y + row_h
             elseif l.kind == "text" then
                 WindowText(WIN, fonts.normal, l.text, PAD, y + 1, _width - PAD, 0, P.text, false)
                 y = y + row_h
@@ -351,7 +403,7 @@ function draw()
     add_spot("zz_snd_st_body", 0, body_top, _width, _height, "snd_st_menu")
     for _, id in ipairs(_spots) do WindowScrollwheelHandler(WIN, id, "snd_st_scroll") end
 
-    local title = _tab == "pace" and "SnD Pace" or "SnD Grind Stats"
+    local title = snd_title(_tab == "pace" and "SnD Pace" or _tab == "goals" and "SnD Goals" or "SnD Grind Stats")
     Theme.DressWindow(WIN, fonts.normal, title)
     Theme.AddResizeTag(WIN, 1, nil, nil, "snd_st_resize_dn", "snd_st_resize_mv", "snd_st_resize_up")
     local right = _width - 3
@@ -385,6 +437,7 @@ function snd_st_click(flags, hotspot_id)
     elseif id == "tab_top" then _tab = "top"
     elseif id == "tab_best" then _tab = "best"
     elseif id == "tab_pace" then _tab = "pace"
+    elseif id == "tab_goals" then _tab = "goals"
     elseif id == "mode_" then _mode = ""
     elseif id == "mode_gold" then _mode = "gold"
     elseif id == "pace_" then _pace = ""
@@ -392,7 +445,10 @@ function snd_st_click(flags, hotspot_id)
     elseif id == "pace_gq" then _pace = "gq"
     elseif id == "all" then _all = not _all
     elseif id == "here" then _area = nil
-    elseif id == "fit" then _sized = false
+    elseif id == "fit" then
+        _sized = false
+        SetVariable("snd_st_sized", "0")
+        SaveState()
     elseif id == "reset" then
         if utils.msgbox("Start these figures again from now?\n\nNothing is deleted.",
                         "Search & Destroy", "yesno", "?", 2) ~= "yes" then
@@ -444,17 +500,19 @@ end
 function snd_st_resize_up()
     SetVariable("snd_st_w", tostring(_width))
     SetVariable("snd_st_h", tostring(_height))
-    SetVariable("snd_st_sized", "1")
+    SetVariable("snd_st_sized", _sized and "1" or "0")
     draw()
     SaveState()
 end
 
 -- ─── PUBLIC API ──────────────────────────────────────────────────────────────
 
--- view: "pace" or "grind"; arg: "", "cp", "gq" (pace) or "", "gold", "areas", an area key (grind).
+-- view: "goals", "pace" or "grind"; arg: "", "cp", "gq" (pace) or "", "gold", "areas", an area key (grind).
 function stats_popup_show(view, arg)
     arg = tostring(arg or ""):lower()
-    if view == "grind" then
+    if view == "goals" then
+        _tab = "goals"
+    elseif view == "grind" then
         if arg == "" then _tab, _area = "now", nil
         elseif arg == "gold" then _tab, _mode, _area = "top", "gold", nil
         elseif arg == "areas" then _tab, _mode, _all, _area = "top", "", true, nil
@@ -491,8 +549,29 @@ end
 function stats_popup_is_open() return is_shown() end
 
 -- Fresh figures if open (a kill was made, a target finished).
+-- A kill asks several times over (exp, gold, bonus lines, TNL) and a redraw
+-- reads the database, so they are gathered into one, half a second later.
+local _refresh_pending = false
+
 function stats_popup_refresh()
+    if not is_shown() or _refresh_pending then return end
+    if EnableTimer("stats_refresh_timer", true) == (error_code and error_code.eOK) then
+        ResetTimer("stats_refresh_timer")
+        _refresh_pending = true
+    else
+        draw()      -- no timer to wait on
+    end
+end
+
+function stats_popup_flush()
+    EnableTimer("stats_refresh_timer", false)
+    _refresh_pending = false
     if is_shown() then draw() end
+end
+
+-- char.status arrived: the time to level follows TNL.
+function stats_popup_status()
+    if is_shown() and _tab == "now" and gmcp and gmcp("char.status.tnl") ~= _tnl then draw() end
 end
 
 function stats_popup_hide()

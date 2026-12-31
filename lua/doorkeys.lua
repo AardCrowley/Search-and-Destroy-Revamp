@@ -529,6 +529,60 @@ function doorkeys_list_cexits(here)
     end)
 end
 
+-- ─── BEFORE A WALK ─────────────────────────────────────────────────────────
+
+local WARN_REPEAT, WARN_MAX = 600, 5
+local _warned = {}
+
+-- Before walking to an area: the keys its locked doors need, and where each is
+-- found. Only from maps already kept; nothing is fetched.
+function doorkeys_warn(arid)
+    if snd_get_setting("door_warn", "on") ~= "on" then return end
+    if not arid or arid == "" or arid == "-1" then return end
+    if _warned[arid] and os.time() - _warned[arid] < WARN_REPEAT then return end
+    local area_name = area_name_of(arid)
+    local gid = area_name and find_gid(area_name)
+    if not gid then return end
+    local keys, by_name = {}, {}
+    for _, d in ipairs(area_doors(gid)) do
+        if d.key and d.key ~= "" then
+            local where = d.keyroom ~= "" and d.keyroom or nil
+            where = where or (d.desc ~= "" and d.desc) or nil
+            local k = by_name[d.key]
+            if not k then
+                k = { key = d.key, where = where }
+                by_name[d.key] = k
+                keys[#keys + 1] = k
+            end
+            k.where = k.where or where
+        end
+    end
+    if #keys == 0 then return end
+    _warned[arid] = os.time()
+    InfoNote("SnD: ", area_name, " has locked doors. Keys:")
+    for i = 1, math.min(#keys, WARN_MAX) do
+        InfoNote("  ", keys[i].key, " -- ", keys[i].where or "where it is found is not recorded")
+    end
+    if #keys > WARN_MAX then
+        InfoNote("  and ", #keys - WARN_MAX, " more ('xmap keys' lists them once you are there).")
+    end
+    InfoNote("  (From the Gaardian Map Archives, maps.gaardian.com.)")
+end
+
+function xset_doorwarn(name, line, wildcards)
+    local state = tostring(wildcards and wildcards.arg or ""):lower():match("^%s*(.-)%s*$")
+    if state == "" then
+        state = snd_get_setting("door_warn", "on") == "on" and "off" or "on"
+    end
+    if state ~= "on" and state ~= "off" then
+        UsageNote("SnD: Usage: xset doorwarn [on|off]")
+        return
+    end
+    snd_set_setting("door_warn", state, true)
+    if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
+    InfoNote("SnD: locked-door warnings before a walk are ", state:upper(), ".")
+end
+
 -- ─── TRIGGER, ALIASES ─────────────────────────────────────────────────────────
 
 -- OnPluginSend: remembers the direction last tried, whether walked or as the

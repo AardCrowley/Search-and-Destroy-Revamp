@@ -171,7 +171,7 @@ function hp_draw()
         _hp_sb = nil
     end
 
-    Theme.DressWindow(HP_WIN, fonts.normal, "SnD Statistics")
+    Theme.DressWindow(HP_WIN, fonts.normal, snd_title("SnD Statistics"))
     Theme.AddResizeTag(HP_WIN, 1, nil, nil,
         "snd_hp_resize_dn", "snd_hp_resize_mv", "snd_hp_resize_up")
 

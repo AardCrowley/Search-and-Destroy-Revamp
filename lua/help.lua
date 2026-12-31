@@ -358,6 +358,32 @@ local TOPICS = {
     },
 
     {
+        key      = "xback",
+        category = "Navigation",
+        syntax   = { "xback" },
+        summary  = "Return to the room you were in before the last walk.",
+        sections = {
+            {
+                text = "Walks back to where you were when you last used xrt, xcp, go or nx to go somewhere.  Using 'xback' does not change that room, so you can repeat it.  It is kept until the plugin reloads.",
+            },
+        },
+        see_also = { "xrt|xrun", "go", "nx" },
+    },
+
+    {
+        key      = "xmob",
+        category = "Navigation",
+        syntax   = { "xmob <mob name>" },
+        summary  = "List the areas and rooms where you have seen or killed a mob.",
+        sections = {
+            {
+                text = "Works with or without a campaign.  Give the whole name or part of it; an exact name is preferred.  Each room shows how often the mob was seen and killed there, and is a link to walk there.  The rooms also become the 'go <n>' and 'nx' list.  At most 40 rooms are shown.",
+            },
+        },
+        see_also = { "go", "nx" },
+    },
+
+    {
         key      = "xset speed",
         aliases  = { "speed" },
         category = "Navigation",
@@ -1080,11 +1106,161 @@ local TOPICS = {
                 text    = "Gold is counted from the autoloot line, the Revolution's share, and your share of a split.  Rare-kill and daily-blessing exp are counted as bonus on the kill they follow, and halved exp is counted too.  Daily-blessing gold (the 'added N gold to the corpse' line) is part of the corpse gold, so it is noted apart and left out of the gold figures, just as bonus exp is left out of exp per hour, so the numbers show what you would earn with no bonuses.",
             },
             {
+                heading = "Time to level",
+                text    = "'snd grind' and the Current tab estimate how many more kills and minutes it takes to level in the area, from your experience still needed and the area's normal exp per kill and per hour.  Nothing is shown at level 201 or with no kills there; minutes need at least two kills close together.",
+            },
+            {
                 heading = "Rates",
                 text    = "Hourly figures use the time between kills and skip waits over ten minutes, so a break does not drag them down.  An area needs five kills to be listed.  Gold is counted when it comes from the corpse of the kill.",
             },
         },
         see_also = { "snd pace", "snd stats" },
+    },
+
+    {
+        key      = "snd goal",
+        aliases  = { "snd goals", "goals" },
+        category = "System",
+        syntax   = {
+            "snd goal                              (progress so far)",
+            "snd goal daily|weekly <what> <number> (set a goal: qp, cp, gq or gold)",
+            "snd goal daily|weekly <what> off      (remove one)",
+            "snd goal clear [daily|weekly]         (remove them all)",
+            "snd goal window                       (progress bars)",
+        },
+        summary  = "Daily and weekly targets, with a note when you reach one.",
+        new_in   = "v6.2.2.24",
+        sections = {
+            {
+                text = "For example 'snd goal daily qp 200' or 'snd goal weekly cp 30'.  The Goals tab of the statistics window shows a bar for each, and you are told once when a goal is reached.  A day starts at your midnight and a week on Sunday.  Goals are kept for each character.",
+            },
+            {
+                heading = "What is counted",
+                text    = "Quest points from the quests, campaigns and global quests SnD has recorded, including the points for gquest mobs.  Campaigns and global quests completed.  Gold from those rewards plus the gold from your kills, as 'snd grind' records it; gold from selling loot is not counted.",
+            },
+        },
+        see_also = { "snd stats", "snd grind" },
+    },
+
+    {
+        key      = "snd backup",
+        category = "System",
+        syntax   = {
+            "snd backup                     (back up the database now)",
+            "snd backup list                (show the backups)",
+            "snd backup restore <number>    (then: snd backup restore confirm)",
+        },
+        summary  = "Dated copies of your SnD database, and how to put one back.",
+        new_in   = "v6.2.2.24",
+        sections = {
+            {
+                text = "Backups sit beside the database as SnDdb.db.backup-<date>-<time>.bak and are complete and checked, even while the database is in use.  Automatic backup is ON by default: one a day, a few seconds after S&D loads ('xset dbbackup off' stops it).  Manual and automatic ones share the limits: no more than 'keep', none older than 'days', and the newest is never removed.  The limits are applied when a backup is made and each time S&D loads.  A restore asks you to confirm, backs up the current database first, and reloads.  These are not the plugin-file copies that 'snd restore' and 'snd revert' use.",
+            },
+        },
+        see_also = { "xset dbbackup", "snd revert" },
+    },
+
+    {
+        key      = "xset dbbackup",
+        category = "System",
+        syntax   = {
+            "xset dbbackup                  (show the settings)",
+            "xset dbbackup on|off           (the daily automatic backup)",
+            "xset dbbackup keep <number>    (how many are kept, 5 by default)",
+            "xset dbbackup days <number>    (how old they may get, 30 by default)",
+        },
+        summary  = "Automatic database backup and how many are kept.",
+        new_in   = "v6.2.2.24",
+        sections = {
+            {
+                text = "The limits apply to every backup, manual or automatic, and the newest is never removed.  They are applied when a backup is made and each time S&D loads, even with the automatic backup off.",
+            },
+        },
+        see_also = { "snd backup" },
+    },
+
+    {
+        key      = "xset cpwarn",
+        category = "Campaign & Quest",
+        syntax   = {
+            "xset cpwarn            (turn on or off)",
+            "xset cpwarn on|off",
+            "xset cpwarn 60,15      (minutes left to warn at)",
+        },
+        summary  = "A warning as your campaign's time runs out.",
+        new_in   = "v6.2.2.24",
+        sections = {
+            {
+                text = "ON by default, at 60 and 15 minutes left.  Each time is warned once, also across a reload.  The sound is the one for quest warnings and plays only with 'xset sound' on.  The end time comes from 'cp info' or from when you took the campaign.",
+            },
+        },
+        see_also = { "snd pace" },
+    },
+
+    {
+        key      = "xset herenote",
+        category = "Campaign & Quest",
+        syntax   = {
+            "xset herenote [on|off]",
+            "snd herexcp <area> <mob>        (what the links send)",
+        },
+        summary  = "One line naming the targets in an area you enter.",
+        new_in   = "v6.2.2.24",
+        sections = {
+            {
+                text = "OFF by default.  On entering an area with live campaign or global quest targets, one line lists them as links that run xcp for that mob, wherever it now is on the list.  The same note is not repeated for five minutes.  It uses the list S&D is showing.",
+            },
+        },
+        see_also = { "xcp" },
+    },
+
+    {
+        key      = "xset eta",
+        category = "Campaign & Quest",
+        syntax   = {
+            "xset eta [on|off]",
+        },
+        summary  = "How long your campaign or global quest has left at your pace.",
+        new_in   = "v6.2.2.24",
+        sections = {
+            {
+                text = "ON by default.  The CP and GQ tabs and 'snd pace' show an estimate such as 'about 12 min left': the targets left times your average time per target.  Nothing is shown until five timed targets of that kind are recorded.",
+            },
+        },
+        see_also = { "snd pace" },
+    },
+
+    {
+        key      = "xset doorwarn",
+        category = "Navigation",
+        syntax   = {
+            "xset doorwarn [on|off]",
+        },
+        summary  = "Names the keys needed before you walk to an area with locked doors.",
+        new_in   = "v6.2.2.24",
+        sections = {
+            {
+                text = "ON by default.  Before an xcp or go walk, the keys for the locked doors of the destination area are listed with where each is found.  Only maps already looked up (a locked door met, or 'xmap keys') are used; nothing is fetched.  Said at most once in ten minutes for an area.  Not every door listed is necessarily on your way.",
+            },
+        },
+        see_also = { "xkey" },
+    },
+
+    {
+        key      = "snd export",
+        category = "System",
+        syntax   = {
+            "snd export history   (quests, campaigns and global quests)",
+            "snd export grind     (every kill kept)",
+        },
+        summary  = "Write your records to a CSV file for a spreadsheet.",
+        new_in   = "v6.2.2.24",
+        sections = {
+            {
+                text = "The file is written to the plugin folder, with your character name and the time in its name, and the full path is shown.  It holds everything kept for this character, including what a 'reset' leaves out of the figures.",
+            },
+        },
+        see_also = { "snd history", "snd grind" },
     },
 
     {
@@ -1264,13 +1440,14 @@ local TOPICS = {
 
     {
         key      = "xset mark",
-        aliases  = { "mark", "xmark", "xset mark list", "mark list", "xmark list" },
+        aliases  = { "mark", "xmark", "xset mark list", "mark list", "xmark list", "xmark near" },
         category = "Area Management",
         syntax   = {
             "xset mark                        (save current room as a mark for this area)",
             "xset mark <name> <roomid>        (save a named room shortcut remotely)",
             "xset start [<areakey> <roomid>]  (set an area's start_room in the area table)",
             "xmark list [filter]              (list area start rooms, optional filter)",
+            "xmark near                       (named marks, nearest first)",
         },
         summary  = "Save named room shortcuts (marks) used by xrt/xrun for navigation.",
         sections = {
@@ -1280,6 +1457,10 @@ local TOPICS = {
             {
                 heading = "xset start",
                 text    = "Sets the start_room column directly in the areas table (the older interface).  Used when S&D knows an area from the JSON index but you want to override its entry point without creating a separate named mark.  'xset start' with no arguments uses your current area and room.",
+            },
+            {
+                heading = "xmark near",
+                text    = "Lists your named marks sorted by walking distance from the room you are in, each a link to go there.  Marks with no path are listed last.  The list also becomes the 'go <n>' and 'nx' list.",
             },
             {
                 heading = "xmark list [filter]",
@@ -1521,6 +1702,8 @@ local TOPICS = {
             "mob express",    "xset mob express",
             "mob levelroom",  "xset mob levelroom",
             "mob unexpress",  "xset mob unexpress",
+            "mob gq",         "xset mob gq",        "xset mob ungq",
+            "mob cp",         "xset mob cp",        "xset mob uncp",
             "mob tags",       "xset mob tags",
             "mob clearflags", "xset mob clearflags",
             "mob difficulty", "xset mob difficulty",
@@ -1538,6 +1721,9 @@ local TOPICS = {
             "xset mob express <mob> here              (same as above — explicit current room)",
             "xset mob express <mob> <roomid>          (toggle express for named mob in specific room)",
             "xset mob unexpress <mob>          (force express off and clear its room, without touching other flags)",
+            "xset mob gq [<mob> [here|roomid]]        (toggle: this mob's room on global quests only)",
+            "xset mob cp [<mob> [here|roomid]]        (toggle: this mob's room on campaigns only)",
+            "xset mob ungq <mob>    |    xset mob uncp <mob>   (force the mark off)",
             "xset mob levelroom <mob> <min>-<max> [here|roomid]   (a room for this mob at those campaign levels)",
             "xset mob levelroom <mob> clear    |    xset mob levelroom list",
             "xset mob difficulty                      (show current target's rating)",
@@ -1576,6 +1762,10 @@ local TOPICS = {
             {
                 heading = "express",
                 text    = "Forces this mob to always use express navigation in the current zone, regardless of kill count or the global express threshold.  Use this when you already know exactly where a mob spawns but haven't killed it enough times for the automatic express threshold to kick in.\n\nWith no arguments, uses your currently targeted mob and sets the express room to the room you are in.  With a mob name only (or with 'here' appended), sets the express room to your current location.  With a mob name and a room ID, sets the express room to that specific room — useful for scripting or setting rooms you are not currently in.  Running it again on an already-express mob toggles it off, as long as you are in the same zone it was set in; 'unexpress' below is the reliable way to clear it from anywhere.\n\n'xcp' on an express mob only walks you to its known room and loads it as your target — it never auto-hunts or auto-'where's on arrival, since the room is already known.  If the mob is not there, run 'ht' or 'qw' yourself, or use 'nx' to cycle the other rooms sharing that name, which does fire your 'xcp mode' action automatically.",
+            },
+            {
+                heading = "gq and cp",
+                text    = "For different mobs with similar names, when you know which room holds the one a global quest (or campaign) asks for.  'xset mob gq' works like express, but only counts on a global quest: xcp goes straight to the marked room, and it shows in the list as express.  'xset mob cp' is the same for campaigns.  The arguments are those of express; running it again turns the mark off, and 'ungq' or 'uncp' always turns it off.  A mark wins over an express room and a level room.  One room per mob per area for each of the two.  Marks are not part of 'xset export'.",
             },
             {
                 heading = "unexpress <mob>",

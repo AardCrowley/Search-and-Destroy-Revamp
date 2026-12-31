@@ -1997,3 +1997,41 @@ function snd_zones_cmd(name, line, wildcards)
     InfoNote("  " .. bar)
     InfoNote(string.format("  %d area(s), %d mob(s) on record in %d room(s) (sorted by %s)", #rows, tm, tr, sort))
 end
+
+-- Alias handler: 'xmark near' -- named marks, the closest first.
+function xmark_near(name, line, wildcards)
+    local here = tonumber(gmcp("room.info.num"))
+    if not here or here <= 0 then
+        InfoNote("SnD: your room is not known yet. Type 'look' and try again.")
+        return
+    end
+    local db = db_open()
+    local marks, ids = {}, {}
+    for row in db:nrows("SELECT name, room_id, area_name, room_name FROM marks") do
+        marks[#marks + 1] = row
+        ids[#ids + 1] = tonumber(row.room_id)
+    end
+    db_close(db)
+    if #marks == 0 then
+        InfoNote("SnD: no named marks yet. 'xset mark <name> <roomid>' saves one.")
+        return
+    end
+    local dist = pathing_distances(here, ids)
+    for _, m in ipairs(marks) do
+        m.dist = tonumber(m.room_id) == here and 0 or dist[tostring(m.room_id)]
+    end
+    table.sort(marks, function(a, b)
+        local x, y = a.dist or math.huge, b.dist or math.huge
+        if x ~= y then return x < y end
+        return tostring(a.name):lower() < tostring(b.name):lower()
+    end)
+    local list = {}
+    for i, m in ipairs(marks) do list[i] = { rmid = tonumber(m.room_id), arid = m.area_name, name = m.room_name } end
+    set_result_list(list, "marks")
+    InfoNote("SnD: marks, nearest first (steps from here):")
+    for i, m in ipairs(marks) do
+        print_go_link(i, string.format("  %3d  %-20s  %-8s  room %-6d  %s",
+            i, m.name, m.dist and (" " .. m.dist .. " ") or "no path", m.room_id,
+            tostring(m.room_name or "")))
+    end
+end

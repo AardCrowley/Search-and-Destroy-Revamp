@@ -123,6 +123,7 @@ local function reload_character_state()
     quest_target = { qstat = "1" }
     next_quest_time, next_quest_text = nil, nil
     player_on_cp, player_on_gq, gq_join_pending = "no", "no", false
+    if type(reset_activity_state) == "function" then reset_activity_state() end
     if type(init_xml_settings) == "function" then init_xml_settings() end
     if type(send_gmcp_packet) == "function" then
         pcall(send_gmcp_packet, "config noexp")

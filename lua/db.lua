@@ -216,6 +216,8 @@ local function create_mob_tags_table(db)
             difficulty    INTEGER NOT NULL DEFAULT 0,
             priority_room INTEGER,
             unique_mob    INTEGER NOT NULL DEFAULT 0,
+            gq_room       INTEGER,
+            cp_room       INTEGER,
             UNIQUE(mob, zone)
         )
     ]]), "create mob_tags")
@@ -767,7 +769,7 @@ end
 
 -- Columns added since the last schema version. Raising SCHEMA_VERSION would
 -- rerun every step, which can restore deleted maze rooms and replace start
--- rooms, so these are checked on each load instead.
+-- rooms, so these are checked on each load instead, and at the end of a migration.
 local function add_late_columns(db)
     -- Outer Space (sohtwo): its start room is 30784 and level 201 players are
     -- sent there. Only the stock values are replaced; a range or room the
@@ -828,6 +830,13 @@ local function add_late_columns(db)
         dbcheck(db, db:exec(
             "ALTER TABLE mob_tags ADD COLUMN unique_mob INTEGER NOT NULL DEFAULT 0"
         ), "add mob_tags.unique_mob column")
+    end
+    -- 'xset mob gq' / 'xset mob cp': the room to go to in that activity only.
+    for _, col in ipairs({ "gq_room", "cp_room" }) do
+        if not column_exists(db, "mob_tags", col) then
+            dbcheck(db, db:exec("ALTER TABLE mob_tags ADD COLUMN " .. col .. " INTEGER"),
+                    "add mob_tags." .. col .. " column")
+        end
     end
 end
 
@@ -894,6 +903,9 @@ function migrate_database()
             -- history.char_id (which step 6 adds for v6 beta upgrades).
             InfoNote("SnD: migration step 10: indexes")
             create_indexes(db)
+            -- Tables added after the last schema step: this run needs them too,
+            -- not just the next load.
+            add_late_columns(db)
             InfoNote("SnD: migration step 11: stamp version")
             dbcheck(db, db:exec("PRAGMA user_version = " .. SCHEMA_VERSION),
                     "set user_version")
@@ -1025,6 +1037,11 @@ function init_plugin_after_load()
     --     campaign and gquest you were on, and only those.
     if type(snd_resume_activity_after_reload) == "function" then
         snd_resume_activity_after_reload()
+    end
+
+    -- 12. The day's database backup, a little after load.
+    if type(snd_backup_auto) == "function" then
+        DoAfterSpecial(5, "if type(snd_backup_auto) == 'function' then snd_backup_auto() end", sendto.script)
     end
 
     InfoNote("SnD: Search & Destroy v" .. snd_version() .. " loaded.")
