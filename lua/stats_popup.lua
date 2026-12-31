@@ -25,6 +25,7 @@ local _drag_x, _drag_y = 0, 0
 local _tab   = "now"            -- "now" | "top" | "best" | "pace" | "goals"
 local _tnl           -- TNL as last drawn
 local _pace  = ""               -- "" | "cp" | "gq"
+local _bests = false            -- the Pace tab lists personal bests by level
 local _mode  = ""               -- "" (exp/hour) | "gold"
 local _all   = false            -- the list shows every area, not the top three
 local _area  = nil              -- an area looked at instead of the one you are in
@@ -191,6 +192,11 @@ local function tab_sections()
         return out
     end
     if type(pace_report) ~= "function" then return nil, "pace is not available" end
+    if _bests and type(pb_report) == "function" then
+        local bests, none = pb_report(_pace)
+        if not bests then return nil, none end
+        return bests.sections
+    end
     local rep, why = pace_report(_pace, { limit = TOP_N, full = _all, current = here_zone() })
     if not rep then return nil, why end
     return rep.sections
@@ -295,6 +301,7 @@ function draw()
         x = button(fonts, P, x, y2, bh, "CP", _pace == "cp", "pace_cp", "Campaigns only")
         x = button(fonts, P, x, y2, bh, "GQ", _pace == "gq", "pace_gq", "Global quests only")
         x = button(fonts, P, x, y2, bh, _all and "Slowest 3" or "All areas", false, "all", "Show every area or only the slowest three")
+        x = button(fonts, P, x, y2, bh, "Bests", _bests, "bests", "Your fastest time at each level")
     end
 
     local top = y2 + bh + 5
@@ -443,7 +450,8 @@ function snd_st_click(flags, hotspot_id)
     elseif id == "pace_" then _pace = ""
     elseif id == "pace_cp" then _pace = "cp"
     elseif id == "pace_gq" then _pace = "gq"
-    elseif id == "all" then _all = not _all
+    elseif id == "all" then _all, _bests = not _all, false
+    elseif id == "bests" then _bests = not _bests
     elseif id == "here" then _area = nil
     elseif id == "fit" then
         _sized = false
@@ -522,6 +530,7 @@ function stats_popup_show(view, arg)
     else
         _tab = "pace"
         _pace = (arg == "cp" or arg == "gq") and arg or ""
+        _bests = false
         if arg == "areas" then _all = true end
     end
     _scroll = 0
@@ -540,10 +549,11 @@ function stats_popup_show(view, arg)
             _winfo.window_mode, _winfo.window_flags, Theme.SECONDARY_BODY)
         _created = true
     end
-    local was = is_shown()
     WindowShow(WIN, true)
     draw()
-    if not was and type(z_order_boost) == "function" then z_order_boost(WIN) end
+    -- Always: it is only ever shown because it was asked for, and it may be
+    -- sitting under another window.
+    if type(z_order_boost) == "function" then z_order_boost(WIN) end
 end
 
 function stats_popup_is_open() return is_shown() end

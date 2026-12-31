@@ -790,9 +790,14 @@ local function add_late_columns(db)
             zone    TEXT    NOT NULL,
             mob     TEXT    NOT NULL,
             secs    INTEGER NOT NULL,
-            at      INTEGER NOT NULL
+            at      INTEGER NOT NULL,
+            fight   INTEGER
         )
     ]]), "create target_pace")
+    -- Seconds of combat with that target; NULL on rows from before 6.2.2.25.
+    if not column_exists(db, "target_pace", "fight") then
+        dbcheck(db, db:exec("ALTER TABLE target_pace ADD COLUMN fight INTEGER"), "add target_pace.fight")
+    end
     -- One row per kill: exp, gold, fight time and the wait since the last kill ('snd grind').
     dbcheck(db, db:exec([[
         CREATE TABLE IF NOT EXISTS grind_kills (

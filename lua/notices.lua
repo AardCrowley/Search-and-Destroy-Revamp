@@ -2,7 +2,8 @@
 -- Three small notices, each with its own switch:
 --   * the campaign's time running out ('xset cpwarn');
 --   * live targets in the area you have just entered ('xset herenote');
---   * how long the campaign or gquest has left at your pace ('xset eta').
+--   * how long the campaign or gquest has left ('xset eta'): for each target
+--     left, its usual fight time plus the usual travel time.
 -- Dependencies: constants.lua, util.lua, db.lua, settings.lua; targets.lua
 -- (cp_shown_level, quest_warn_list, the target lists) at run time.
 
@@ -10,7 +11,6 @@ local CP_WARN_DEFAULT = "60,15"
 local SAME_DEADLINE   = 600     -- 'cp info' gives the time left, so the end moves a little
 local HERE_REPEAT     = 300     -- seconds before the same note is given again
 local HERE_MAX        = 8
-local ETA_MIN_SAMPLES = 5
 
 local function redraw()
     if type(sp_draw_if_open) == "function" then sp_draw_if_open() end
@@ -133,54 +133,169 @@ end
 
 -- ─── FINISH ESTIMATE ─────────────────────────────────────────────────────────
 
-local _rates = {}      -- kind|char|reset -> average seconds per target, or false
+-- Used only until there is something measured to go on.
+local ETA_FIGHT_DEFAULT  = 15     -- seconds of combat per target
+local ETA_TRAVEL_DEFAULT = 45     -- seconds getting to it
+local ETA_AREA_SAMPLES   = 3      -- timed targets before an area's travel time counts
+local ETA_KIND_SAMPLES   = 5      -- the same, for all campaigns or all gquests
+local ETA_ROUGH_SHARE    = 1 / 3  -- this much resting on fallbacks reads 'roughly'
+
+local _data, _data_key = nil, nil
 
 -- A new kill or 'snd pace reset' changes the averages.
 function eta_reset()
-    _rates = {}
+    _data = nil
 end
 
-local function rate(kind)
-    local char_id = get_current_char_id and get_current_char_id()
-    if not char_id then return nil end
+local function add(t, key, sum, n)
+    local a = t[key]
+    if not a then a = { sum = 0, n = 0 }; t[key] = a end
+    a.sum, a.n = a.sum + sum, a.n + n
+end
+
+local function mean_of(a, need)
+    if a and a.n >= (need or 1) then return a.sum / a.n end
+end
+
+-- Every average the estimate needs, read once and kept until something changes:
+-- the estimate is drawn on every window redraw.
+local function eta_data()
+    local char_id = tonumber(get_current_char_id and get_current_char_id())
     local since = tonumber(GetVariable and GetVariable("snd_pace_reset_at")) or 0
-    local key = kind .. "|" .. tostring(char_id) .. "|" .. since
-    if _rates[key] == nil then
-        local db = db_open()
-        local avg = false
-        pcall(function()
-            for r in db:nrows(string.format(
-                "SELECT COUNT(*) AS n, AVG(secs) AS avg FROM target_pace " ..
-                "WHERE char_id = %d AND kind = %s AND at >= %d", tonumber(char_id), fixsql(kind), since)) do
-                if tonumber(r.n) >= ETA_MIN_SAMPLES then avg = tonumber(r.avg) end
-            end
-        end)
-        db_close(db)
-        _rates[key] = avg
+    local key = tostring(char_id) .. "|" .. since
+    if _data and _data_key == key then return _data end
+
+    local d = { mob = {}, name = {}, area = {}, all = {}, area_travel = {}, kind_travel = {}, old = {} }
+    local where = " WHERE at >= " .. since .. (char_id and (" AND char_id = " .. char_id) or "")
+    local function fight(zone, mob, sum, n)
+        add(d.mob, zone .. "\0" .. mob, sum, n)
+        add(d.name, mob, sum, n)
+        add(d.area, zone, sum, n)
+        add(d.all, 1, sum, n)
     end
-    return _rates[key] or nil
+    local db = db_open()
+    -- Kills with no damage line are stored as 0 seconds: not a measurement.
+    pcall(function()
+        for r in db:nrows("SELECT zone, LOWER(mob) AS m, SUM(secs) AS s, COUNT(*) AS n FROM grind_kills" ..
+                          where .. " AND secs > 0 GROUP BY zone, m") do
+            fight(tostring(r.zone), tostring(r.m), r.s, r.n)
+        end
+    end)
+    -- Target fights are kept with the pace rows, which outlast the kill log.
+    pcall(function()
+        for r in db:nrows("SELECT kind, zone, LOWER(mob) AS m, COUNT(fight) AS n, TOTAL(fight) AS s, " ..
+                          "TOTAL(MAX(0, secs - fight)) AS travel, COUNT(*) - COUNT(fight) AS old_n, " ..
+                          "TOTAL(CASE WHEN fight IS NULL THEN secs END) AS old_s FROM target_pace" ..
+                          where .. " GROUP BY kind, zone, m") do
+            if r.n > 0 then
+                fight(tostring(r.zone), tostring(r.m), r.s, r.n)
+                add(d.area_travel, tostring(r.zone), r.travel, r.n)
+                add(d.kind_travel, r.kind, r.travel, r.n)
+            end
+            if r.old_n > 0 then add(d.old, r.kind, r.old_s, r.old_n) end
+        end
+    end)
+    db_close(db)
+    _data, _data_key = d, key
+    return d
 end
 
--- "about 12 min left" for the campaign ("cp") or gquest ("gq") under way, or
--- nil when it is off, not under way, or there is too little to go on.
-function eta_text(kind)
-    if snd_get_setting("eta", "on") ~= "on" then return nil end
+-- Seconds a fight with this mob takes, and where that comes from: "mob" (in its
+-- area, or another it may be in; anywhere when no area is known), "area",
+-- "all" or "default".
+function eta_combat(mob, arid, alts)
+    local d = eta_data()
+    local name = tostring(mob):lower()
+    local areas = { arid }
+    for _, a in ipairs(alts or {}) do areas[#areas + 1] = a.arid end
+    for _, z in ipairs(areas) do
+        local v = mean_of(d.mob[tostring(z) .. "\0" .. name])
+        if v then return v, "mob" end
+    end
+    if not arid or arid == "-1" then
+        local v = mean_of(d.name[name])
+        if v then return v, "mob" end
+    end
+    local v = mean_of(d.area[tostring(arid)])
+    if v then return v, "area" end
+    v = mean_of(d.all[1])
+    if v then return v, "all" end
+    return ETA_FIGHT_DEFAULT, "default"
+end
+
+-- Seconds getting to a target, and whether that is a fallback.
+local function eta_travel(kind, arid)
+    local d = eta_data()
+    local v = mean_of(d.area_travel[tostring(arid)], ETA_AREA_SAMPLES)
+              or mean_of(d.kind_travel[kind], ETA_KIND_SAMPLES)
+    if v then return v, false end
+    -- Rows from before fight times were kept cover the fight as well.
+    v = mean_of(d.old[kind], ETA_KIND_SAMPLES)
+    if v then return math.max(0, v - (mean_of(d.all[1]) or ETA_FIGHT_DEFAULT)), true end
+    return ETA_TRAVEL_DEFAULT, true
+end
+
+-- The targets still to kill. S&D's own list knows their areas and is current
+-- without a check; the game's check list serves when that list is for the
+-- other activity.
+function eta_targets(kind)
     local on, list
     if kind == "cp" then on, list = player_on_cp == "yes", cp_check_list
     elseif kind == "gq" then on, list = player_on_gq == "yes", gq_check_list end
-    if not on then return nil end
-    local left = 0
-    for _, v in ipairs(list or {}) do left = left + (tonumber(v.qty) or 1) end
-    local avg = left > 0 and rate(kind)
-    if not avg then return nil end
-    local mins = math.floor(left * avg / 60 + 0.5)
+    if not on then return {} end
+    if current_activity == kind then
+        local wanted = {}
+        for _, v in ipairs(list or {}) do wanted[tostring(v.mob):lower()] = true end
+        local ours, matched = {}, false
+        for _, e in ipairs(main_target_list or {}) do
+            if wanted[tostring(e.mob):lower()] then
+                matched = true
+                -- Dead but not by you still has to be killed once it is back.
+                if not e.player_killed then ours[#ours + 1] = e end
+            end
+        end
+        if matched then return ours end
+    end
+    return list or {}
+end
+
+-- Seconds the campaign ("cp") or gquest ("gq") under way still needs, and
+-- how many of them are guesswork; nil when nothing is left.
+function eta_seconds(kind)
+    local total, guessed = 0, 0
+    for _, e in ipairs(eta_targets(kind)) do
+        local qty = tonumber(e.qty) or 1
+        local fight, source = eta_combat(e.mob, e.arid, e.alts)
+        local travel, fallback = eta_travel(kind, e.arid)
+        total = total + qty * (fight + travel)
+        if source == "all" or source == "default" then guessed = guessed + qty * fight end
+        if fallback then guessed = guessed + qty * travel end
+    end
+    if total <= 0 then return nil end
+    return total, guessed
+end
+
+-- "about 12 min left", or "roughly ..." when much of it is guesswork; nil
+-- when it is off or there is nothing to estimate.
+function eta_text(kind)
+    if snd_get_setting("eta", "on") ~= "on" then return nil end
+    local total, guessed = eta_seconds(kind)
+    if not total then return nil end
+    local word = guessed > total * ETA_ROUGH_SHARE and "roughly " or "about "
+    local mins = math.floor(total / 60 + 0.5)
     if mins < 1 then return "under a minute left" end
-    if mins < 60 then return "about " .. mins .. " min left" end
-    return string.format("about %d h %d min left", math.floor(mins / 60), mins % 60)
+    if mins < 60 then return word .. mins .. " min left" end
+    return string.format("%s%d h %d min left", word, math.floor(mins / 60), mins % 60)
 end
 
 function xset_eta(name, line, wildcards)
     if not set_switch("eta", "on", arg_of(wildcards), "finish estimate is") then
         UsageNote("SnD: Usage: xset eta [on|off]")
+    end
+end
+
+function xset_pb(name, line, wildcards)
+    if not set_switch("personal_best", "on", arg_of(wildcards), "personal best is") then
+        UsageNote("SnD: Usage: xset pb [on|off]")
     end
 end

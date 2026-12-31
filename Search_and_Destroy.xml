@@ -13,15 +13,15 @@
         <timer name="tim_init_plugin" second="0.5" active_closed="y" script="init_plugin" enabled="y" send_to="12"></timer>
 
         <timer name="execute_in_area_timer" second="0.1" script="" enabled="n" send_to="12">
-            <send>	execute_in_area_tick() </send>
+            <send>snd_tick("execute_in_area_tick")</send>
         </timer>
 
 		<timer name="execute_in_room_timer"	second="0.1" script="" enabled="n" send_to="12">
-			<send>	execute_in_room_tick() </send>
+			<send>snd_tick("execute_in_room_tick")</send>
 		</timer>
 
         <timer name="vidblain_nav_timer" second="0.1" script="" enabled="n" send_to="12">
-            <send>	vidblain_nav_tick() </send>
+            <send>snd_tick("vidblain_nav_tick")</send>
         </timer>
 
         <timer name="update_check_tick" script="check_for_updates" second="10" enabled="y" send_to="12"></timer>
@@ -32,9 +32,9 @@
              (see xg_flash_quest_tab in window.lua); ticks the quest tab
              between normal and the flash color for 5 seconds, then disables
              itself. Starting disabled means idle players pay nothing for it. -->
-        <timer name="stats_refresh_timer" second="0.5" active_closed="y" enabled="n" send_to="12"><send>if type(stats_popup_flush) == "function" then stats_popup_flush() end</send></timer>
+        <timer name="stats_refresh_timer" second="0.5" active_closed="y" enabled="n" send_to="12"><send>snd_tick("stats_popup_flush")</send></timer>
 
-        <timer name="quest_flash_timer" second="1" enabled="n" send_to="12"><send>if type(quest_flash_tick) == "function" then quest_flash_tick() end</send></timer>
+        <timer name="quest_flash_timer" second="1" enabled="n" send_to="12"><send>snd_tick("quest_flash_tick")</send></timer>
 
         <!-- Status tick timer removed: per-second Repaint() competed with scroll
              repaints and caused jumpy scrolling.  Elapsed display was removed;
@@ -235,7 +235,7 @@ table_width = 80
 -- Keep it in step with the VERSION file; tests/version_consistency_test.lua
 -- fails the build if they disagree, and checks the attribute is the
 -- major.minor of it.
-SND_VERSION = "6.2.2.24"
+SND_VERSION = "6.2.2.25"
 
 -- snd_version() also exists in constants.lua, for the modules to call: modules
 -- are updated by 'snd update' while this file is not, so a module calling a
@@ -363,6 +363,12 @@ _snd_mapper_path_raw = nil
 _snd_mapper_path_parts = {}
 
 function OnPluginBroadcast(msg, id, name, text)
+    -- The z-order plugin was reinstalled and has forgotten the stack.
+    if msg == 996 and id == PLUGIN_ID_Z_ORDER_MONITOR and text == "re-register z"
+    and type(snd_window_z_restore) == "function" then
+        snd_window_z_restore()
+    end
+
     if msg == 502 and id == PLUGIN_ID_MAPPER then
         _snd_mapper_path_raw = text
         -- Only S&D's own lookups empty this; a player who walks with the mapper
@@ -727,6 +733,7 @@ function gqmsg_joined(name, line, wildcards)
     gqid_joined = wildcards.gq_id
 
     snd_set_setting("gqid_joined", gqid_joined, false)
+    _snd_gq_seen_id = gqid_joined    -- timed from here, not from a later sighting
     DebugNote("Joined gq ", gqid_joined, " (last gq seen starting or loaded: ", gqid_started, ")")
     if type(gq_note_joined) == "function" then gq_note_joined() end
     if (gqid_joined == gqid_started) then
@@ -789,6 +796,7 @@ function gqmsg_started(name, line, wildcards)
         snd_set_setting("gqid_started", gqid_started, false)
     end
     EnableTriggerGroup("trg_gqmsg", true)
+    _snd_gq_seen_id = gqid_joined
     local last = _snd_gq_start_loaded
     if last and last.id == gqid_joined and os.time() - last.at < 5 then return end
     _snd_gq_start_loaded = { id = gqid_joined, at = os.time() }
@@ -2070,10 +2078,46 @@ function xmapper_move(name, line, wildcards)
     end
 end
 
+-- A timer that raises is reported by MUSHclient every time it fires ("not found
+-- or had a previous error"), so timer work is run through these: each failure is
+-- said once.
+local _snd_timer_failed = {}
+
+local function _snd_timer_report(name, why)
+    if _snd_timer_failed[name] then return end
+    _snd_timer_failed[name] = true
+    ColourNote("white", "red", "SnD: " .. name .. " " .. why ..
+        " -- type 'snd repair' to reinstall clean files.")
+end
+
+local function _snd_guard(name)
+    local fn = rawget(_G, name)
+    if type(fn) ~= "function" then return end
+    local ok, err = pcall(fn)
+    if not ok then _snd_timer_report(name, "failed (" .. tostring(err) .. ")") end
+end
+
+function snd_tick(name)
+    if type(rawget(_G, name)) ~= "function" then
+        _snd_timer_report(name, "is missing")
+        return
+    end
+    _snd_guard(name)
+end
+
+-- For the timers that name a script: the same, wrapped in place.
+function snd_guard_timer_script(name)
+    local fn = _G[name]
+    _G[name] = function(...)
+        local ok, err = pcall(fn, ...)
+        if not ok then _snd_timer_report(name, "failed (" .. tostring(err) .. ")") end
+    end
+end
+
 function quest_timer_tick()
-    if type(cp_expiry_tick) == "function" then cp_expiry_tick() end
-    if type(xg_quest_ago_tick) == "function" then xg_quest_ago_tick() end
-    if type(quest_warning_tick) == "function" then quest_warning_tick() end
+    _snd_guard("cp_expiry_tick")
+    _snd_guard("xg_quest_ago_tick")
+    _snd_guard("quest_warning_tick")
     if not next_quest_time then return end
     local mins = math.max(0, math.ceil((next_quest_time - os.time()) / 60))
     local new_text
@@ -2902,26 +2946,41 @@ end
 -- the tag as published ("v6.0.8"); callback(nil, reason) otherwise.
 --
 -- Releases, not VERSION on main: main is where work in progress lives, and a
--- release is only ever published on purpose. GitHub's API refuses a request
--- with no User-Agent, and MUSHclient's HTTP layer sends none of its own.
+-- release is only ever published on purpose.
+--
+-- Asked for the same way as every other download. Setting headers takes
+-- async.lua's request-table form, and on players' installs that came back with
+-- the status and no body ("GitHub answered HTTP 200"). GitHub's API wants a
+-- User-Agent, and LuaSocket sends its own.
+local function _snd_release_failure(page, status)
+    if status == "timeout" then return "GitHub did not answer in time" end
+    if type(status) ~= "number" then
+        return "could not reach GitHub: " .. tostring(status)
+    end
+    if status ~= 200 then
+        local why = type(page) == "string" and page:match('"message"%s*:%s*"([^"]*)"')
+        return "GitHub answered HTTP " .. status .. (why and (": " .. why) or "")
+    end
+    return "GitHub answered, but the reply held no text (got " ..
+           (type(page) == "string" and "an empty reply" or type(page)) .. ")"
+end
+
 function snd_fetch_latest_release(callback)
-    local headers = {
-        ["user-agent"] = "SearchAndDestroyRevamp",
-        ["accept"]     = "application/vnd.github+json",
-    }
     local sent = snd_http_get(SND_RELEASE_API, function(retval, page, status)
         if status ~= 200 or type(page) ~= "string" or page == "" then
-            callback(nil, "GitHub answered HTTP " .. tostring(status) ..
-                          " when asked for the latest release")
+            callback(nil, _snd_release_failure(page, status))
             return
         end
         local tag = page:match('"tag_name"%s*:%s*"([^"]+)"')
-        if not tag or not _snd_parse_version(tag) then
-            callback(nil, "the latest release has no readable version")
-            return
+        if not tag then
+            callback(nil, "GitHub's reply names no release (" .. #page ..
+                          " characters, starting: " .. page:sub(1, 60):gsub("%s+", " ") .. ")")
+        elseif not _snd_parse_version(tag) then
+            callback(nil, "the latest release is tagged '" .. tag .. "', which is not a version")
+        else
+            callback(tag)
         end
-        callback(tag)
-    end, headers)
+    end)
     if not sent then
         callback(nil, "could not start the request for the latest release")
     end
@@ -2999,7 +3058,7 @@ function snd_async()
     return mod
 end
 
-function snd_http_get(url, callback, headers)
+function snd_http_get(url, callback)
     local a, err = snd_async()
     if not a then
         ErrorNote("SnD: the 'async' library is not available: ", tostring(err))
@@ -3014,17 +3073,9 @@ function snd_http_get(url, callback, headers)
     -- waiting on it waits for the rest of the session.
     local function timed_out() callback(nil, nil, "timeout") end
 
-    local ok
-    if headers then
-        -- Extra headers travel in the request-body table, the sixth argument:
-        -- protocol and timeout are left to their defaults.
-        ok = pcall(a.doAsyncRemoteRequest, url, callback, nil, nil, timed_out,
-                   { method = "GET", headers = headers })
-    else
-        ok = pcall(a.doAsyncRemoteRequest, url, callback, nil, nil, timed_out)
-        if not ok then
-            ok = pcall(a.doAsyncRemoteRequest, url, callback, "GET", nil, timed_out)
-        end
+    local ok = pcall(a.doAsyncRemoteRequest, url, callback, nil, nil, timed_out)
+    if not ok then
+        ok = pcall(a.doAsyncRemoteRequest, url, callback, "GET", nil, timed_out)
     end
     if not ok then
         ErrorNote("SnD: could not start a download of ", url)
@@ -3130,6 +3181,7 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
         ErrorNote("SnD: could not fetch the plugin for ",
                   tostring(_snd_plugin_update_ref), " (HTTP ", tostring(status), ").")
         ErrorNote("SnD: your modules are current; the plugin file was left alone.")
+        ErrorNote("SnD: if S&D misbehaves, 'snd repair' reinstalls every file.")
         -- The modules did land, and they still need a reload to take effect.
         _snd_consume_pending_reload()
         return
@@ -3218,8 +3270,12 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
             _snd_consume_pending_reload()
             return
         end
-        if not snd_same_code(current, orig) and not snd_same_code(current, release_base) then
-            local base = snd_closest_base(current, { orig, release_base })
+        local unedited = snd_same_code(current, orig)
+            or snd_same_code(current, release_base)
+            or snd_is_published("Search_and_Destroy.xml", current)
+        if not unedited then
+            if snd_same_code(orig, page) then orig = nil end
+            local base = snd_closest_base(current, { release_base, orig })
             if not base then
                 ErrorNote("SnD: could not tell whether you had edited the plugin file.")
                 ErrorNote("SnD: your copy is saved as ", path, ".backup")
@@ -3235,10 +3291,20 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
                     end
                     ErrorNote("SnD: could NOT merge your changes to the plugin file: ", names)
                     ErrorNote("SnD: your version of them is saved in ", path, ".user.lua")
+                    if not release_base then
+                        ErrorNote("SnD: your installed version's original could not be fetched, " ..
+                                  "so some of these may not be edits you made.")
+                    end
                 elseif broken then
                     ErrorNote("SnD: could not merge the plugin file; your copy is saved as ", path, ".backup")
+                elseif snd_same_code(merged, page) then
+                    content = page
+                elseif release_base then
+                    InfoNote("SnD: your own edits to the plugin file were carried into the new one.")
                 else
-                    InfoNote("SnD: your changes to the plugin file were kept.")
+                    InfoNote("SnD: could not fetch your installed version's original. Differences in ",
+                             "the plugin file were carried over; they may not be edits you made.")
+                    InfoNote("SnD: your previous plugin file is saved as ", path, ".backup")
                 end
             end
         end
@@ -3297,13 +3363,10 @@ function callback_update_plugin(retval, page, status, headers, full_status, requ
         end)
     end
 
-    if current and not snd_same_code(current, orig) then
-        if download_file(snd_raw_url("Search_and_Destroy.xml", "v" .. _snd_version_str()),
-            function(_, old, code)
-                install(code == 200 and old and #old > 0 and old or nil)
-            end) == false then
-            install(nil)
-        end
+    if current and not snd_same_code(current, orig)
+    and not snd_is_published("Search_and_Destroy.xml", current) then
+        _snd_fetch_original(download_file,
+            snd_raw_url("Search_and_Destroy.xml", "v" .. _snd_version_str()), install)
     else
         install(nil)
     end
@@ -4804,8 +4867,8 @@ function trigger_receive_xp(name, line)
 end
 
 function trigger_damage_done(name, line, wildcards)
-    if grind_fight_begin then grind_fight_begin() end
     last_mob_damaged = Trim(wildcards.mob_name)
+    if grind_fight_begin then grind_fight_begin(last_mob_damaged) end
 end
 function check_state_changed()
     if state_changed then
@@ -4965,9 +5028,9 @@ end
 local function _snd_write_file(path, content)
     local f = io.open(path, "wb")
     if not f then return false end
-    f:write(content)
-    f:close()
-    return true
+    local wrote = f:write(content)
+    local closed = f:close()
+    return (wrote and closed) and true or false
 end
 
 -- Ensure snd_modules/ directory exists.
@@ -4981,15 +5044,28 @@ end
 
 -- dofile each module in order. Skips modules that cannot be found
 -- (should only happen during a partial download failure).
+_snd_load_failures = {}   -- modules that were missing or raised
+
 local function _snd_load_modules()
+    _snd_load_failures = {}
     for _, filename in ipairs(_snd_modules) do
         local path = _snd_resolve(filename)
         if path then
-            local ok, err = pcall(dofile, path)
+            -- A BOM (Notepad's "UTF-8 with BOM") is a syntax error to Lua.
+            local ok, err = pcall(function()
+                local text = _snd_read_file(path)
+                if text and text:sub(1, 3) == "\239\187\191" then
+                    assert(loadstring(text:sub(4), "@" .. path))()
+                else
+                    dofile(path)
+                end
+            end)
             if not ok then
+                _snd_load_failures[#_snd_load_failures + 1] = filename
                 ColourNote("white", "red", "SnD: Error loading " .. filename .. ": " .. tostring(err))
             end
         else
+            _snd_load_failures[#_snd_load_failures + 1] = filename
             ColourNote("white", "darkred", "SnD: Module not found: " .. filename)
         end
     end
@@ -5115,13 +5191,15 @@ function _snd_bootstrap(on_complete)
                     ColourNote("white", "red",
                         "SnD: Failed to download: " .. table.concat(failed, ", "))
                     ColourNote("white", "red",
-                        "SnD: Check your connection, then type 'snd reload' to try again.")
+                        "SnD: Check your connection, then type 'snd reload' to try again, " ..
+                        "or 'snd repair' to reinstall every file.")
                     return
                 end
                 ColourNote("silver", "", "SnD: Download complete. Loading modules...")
                 _snd_load_modules()
                 _snd_modules_loaded = true
                 _snd_warn_if_dev_path()
+                snd_check_install()
                 _snd_run_seed()
                 on_complete()
             end
@@ -5135,19 +5213,31 @@ end
 -- A function with any part that cannot be merged is taken whole from the
 -- update, and the player's whole version of it is handed back to be saved.
 
+local function _snd_no_bom(s)
+    if s and s:sub(1, 3) == "\239\187\191" then return s:sub(4) end
+    return s
+end
+
 local function _snd_split(s)
     local out = {}
-    s = s:gsub("\r\n", "\n")
+    s = _snd_no_bom(s):gsub("\r\n", "\n")
     if s ~= "" and s:sub(-1) ~= "\n" then s = s .. "\n" end
     for line in s:gmatch("([^\n]*)\n") do out[#out + 1] = line end
     return out
 end
 
--- The text of lines i..j with blank lines left out: what "unchanged" means.
+-- A line without its indentation and trailing space: an editor that turns
+-- tabs into spaces has not changed the code.
+local function _snd_trim(line)
+    return line:match("^%s*(.-)%s*$")
+end
+
+-- The text of lines i..j with blank lines and whitespace left out: what
+-- "unchanged" means.
 local function _snd_key(t, i, j)
     local out = {}
     for k = i, j do
-        if t[k]:match("%S") then out[#out + 1] = t[k] end
+        if t[k]:match("%S") then out[#out + 1] = _snd_trim(t[k]) end
     end
     return table.concat(out, "\n")
 end
@@ -5262,12 +5352,18 @@ local function _snd_touching(fns, i, j)
 end
 
 local function _snd_chunks(base, mine, theirs)
-    local mm, tm = _snd_match(base, mine), _snd_match(base, theirs)
+    local function trimmed(t)
+        local r = {}
+        for i, line in ipairs(t) do r[i] = _snd_trim(line) end
+        return r
+    end
+    local tb = trimmed(base)
+    local mm, tm = _snd_match(tb, trimmed(mine)), _snd_match(tb, trimmed(theirs))
     local out = {}
     local o, a, b = 1, 1, 1
     while o <= #base or a <= #mine or b <= #theirs do
         if o <= #base and mm[o] == a and tm[o] == b then
-            out[#out + 1] = { stable = base[o] }
+            out[#out + 1] = { stable = theirs[b] }
             o, a, b = o + 1, a + 1, b + 1
         else
             local k = o
@@ -5284,6 +5380,100 @@ local function _snd_chunks(base, mine, theirs)
     return out
 end
 
+-- Names declared at the top level: column 0 functions, locals and globals.
+local function _snd_declared(t)
+    local names = {}
+    for _, line in ipairs(t) do
+        local name = line:match("^local%s+function%s+([%w_]+)")
+            or line:match("^function%s+([%w_.:]+)")
+            or line:match("^([%a_][%w_]*)%s*=[^=]")
+        if name then
+            names[name] = true
+        else
+            local list = line:match("^local%s+([%a_][%w_%s,]*)")
+            for n in (list or ""):gmatch("[%a_][%w_]*") do names[n] = true end
+        end
+    end
+    return names
+end
+
+-- Do lines i..j of t use any of these names? Comments do not count.
+local function _snd_uses(t, i, j, names)
+    for k = i, j do
+        -- '..' is not a field access: 'x'..NAME uses NAME.
+        local code = " " .. t[k]:gsub("%-%-.*", ""):gsub("%.%.", " ") .. " "
+        for name in pairs(names) do
+            local pat = name:gsub("%.", "%%.")
+            if code:find("[^%w_.:]" .. pat .. "[^%w_]") then return true end
+        end
+    end
+    return false
+end
+
+-- Version stamps change in every release and are never the player's to keep.
+local function _snd_align_stamps(base, mine, theirs)
+    for _, name in ipairs({ "SND_MODULES_VERSION", "SND_VERSION" }) do
+        local pat, stamp = "^" .. name .. "%s*=", nil
+        for _, line in ipairs(theirs) do
+            if line:find(pat) then stamp = line break end
+        end
+        if stamp then
+            for _, t in ipairs({ base, mine }) do
+                for i, line in ipairs(t) do
+                    if line:find(pat) then t[i] = stamp end
+                end
+            end
+        end
+    end
+end
+
+-- Would the merged file miss a top-level function the update defines, or use a
+-- local that the merge removed? Either fails only when the code runs.
+local function _snd_incomplete(base, mine, theirs, merged)
+    local have = {}
+    for _, f in ipairs(_snd_functions(merged)) do have[f.name] = true end
+    for _, f in ipairs(_snd_functions(theirs)) do
+        if not have[f.name] then return true end
+    end
+
+    local function locals(t, into)
+        for _, line in ipairs(t) do
+            local name = line:match("^local%s+function%s+([%w_]+)")
+            if name then into[name] = true
+            else
+                for n in (line:match("^local%s+([%a_][%w_%s,]*)") or ""):gmatch("[%a_][%w_]*") do
+                    into[n] = true
+                end
+            end
+        end
+        return into
+    end
+    local function code(t)
+        local out = {}
+        for i, line in ipairs(t) do
+            out[i] = line:gsub('\\.', ""):gsub('"[^"]*"', '""'):gsub("'[^']*'", "''")
+                :gsub("%-%-.*", ""):gsub("%.%.", " ")
+        end
+        return " " .. table.concat(out, "\n ") .. " "
+    end
+    local declared = _snd_declared(merged)
+    local published = locals(theirs, {})
+    local text, their_text = code(merged), code(theirs)
+    for name in pairs(locals(mine, locals(base, locals(theirs, {})))) do
+        if not declared[name] then
+            local call = "[^%w_.:]" .. name .. "%s*%("
+            if published[name] then
+                if text:find("[^%w_.:]" .. name .. "[^%w_]") then return true end
+            -- Gone from the update too: only a call the update does not make.
+            elseif text:find(call) and not their_text:find(call)
+            and not text:find("local%s+" .. name .. "[^%w_]") then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 -- merged, saved = snd_merge_source(base, mine, theirs, valid)
 -- saved: list of { name = , text = } for every change of the player's that is
 -- NOT in merged. broken is true when the merge did not load, in which case
@@ -5291,6 +5481,7 @@ end
 function snd_merge_source(base_src, mine_src, theirs_src, valid)
     local base, mine, theirs =
         _snd_split(base_src), _snd_split(mine_src), _snd_split(theirs_src)
+    _snd_align_stamps(base, mine, theirs)
     local mine_fns, base_fns, their_fns =
         _snd_functions(mine), _snd_functions(base), _snd_functions(theirs)
     local chunks = _snd_chunks(base, mine, theirs)
@@ -5414,33 +5605,95 @@ function snd_merge_source(base_src, mine_src, theirs_src, valid)
 
     local merged, saved = merge(false)
 
-    -- A function moved by the player and changed by the update would now be
-    -- there twice, the old copy winning. Count it as unmergeable instead.
     local function counts(fns)
         local n = {}
         for _, f in ipairs(fns) do n[f.name] = (n[f.name] or 0) + 1 end
         return n
     end
-    local have, want = counts(_snd_functions(_snd_split(merged))), counts(their_fns)
-    local doubled = false
-    for _, f in ipairs(mine_fns) do
-        if want[f.name] and (have[f.name] or 0) > want[f.name] and not bad[f] then
-            bad[f], doubled = true, true
+    local want, mine_names = counts(their_fns), _snd_declared(mine)
+    local grew = true
+    while grew do
+        grew = false
+        local lines = _snd_split(merged)
+
+        -- A function moved by the player and changed by the update would now be
+        -- there twice, the old copy winning. Count it as unmergeable instead.
+        local have = counts(_snd_functions(lines))
+        for _, f in ipairs(mine_fns) do
+            if want[f.name] and (have[f.name] or 0) > want[f.name] and not bad[f] then
+                bad[f], grew = true, true
+            end
+        end
+
+        -- A declaration that was dropped takes what uses it along: kept
+        -- without it, that code would find nil when it runs.
+        local kept, lost = _snd_declared(lines), {}
+        for name in pairs(mine_names) do
+            if not kept[name] then lost[name] = true end
+        end
+        if next(lost) then
+            for _, c in ipairs(chunks) do
+                if c.edited and not c.conflict then
+                    local fns = _snd_touching(mine_fns, c.a1, c.a2)
+                    local dropped = false
+                    for _, f in ipairs(fns) do dropped = dropped or bad[f] end
+                    if not dropped and _snd_uses(mine, c.a1, c.a2, lost) then
+                        c.conflict, grew = true, true
+                        for _, f in ipairs(fns) do bad[f] = true end
+                    end
+                end
+            end
+        end
+
+        if grew then
+            spread()
+            merged, saved = merge(false)
         end
     end
-    if doubled then
-        spread()
-        merged, saved = merge(false)
-    end
 
-    if valid and not valid(merged) then
+    if (valid and not valid(merged))
+    or _snd_incomplete(base, mine, theirs, _snd_split(merged)) then
         local _, everything = merge(true)
         return theirs_src, everything, true
     end
     return merged, saved, false
 end
 
--- Same code, blank lines and line endings aside.
+-- What a file says, however it is spaced: the key the published list uses.
+-- Plain arithmetic, so that tools/regen_manifest.lua gets the same answer
+-- without a bit library.
+function snd_content_id(src)
+    local t = _snd_split(src)
+    local text = _snd_key(t, 1, #t)
+    local a, b = 0, 0
+    for i = 1, #text do
+        local c = text:byte(i)
+        a = (a * 131 + c) % 4294967291
+        b = (b * 137 + c) % 4294967279
+    end
+    return string.format("%04x%04x%04x%04x", math.floor(a / 65536), a % 65536,
+        math.floor(b / 65536), b % 65536)
+end
+
+-- { file name = { content id = true } } for every earlier published copy, from
+-- the manifest of the update being installed.
+_snd_known_ids = {}
+
+function snd_is_published(fname, content)
+    local ids = _snd_known_ids[fname]
+    return ids ~= nil and ids[snd_content_id(content)] == true
+end
+
+-- Same bytes, BOM, line endings and blank lines aside.
+function snd_same_text(a, b)
+    if not a or not b then return false end
+    local function flat(s)
+        return (_snd_no_bom(s):gsub("\r\n", "\n"):gsub("\n%s*\n", "\n"):gsub("%s+$", ""))
+    end
+    return flat(a) == flat(b)
+end
+
+-- Same code, blank lines, spacing and line endings aside.
 function snd_same_code(a, b)
     if not a or not b then return false end
     local x, y = _snd_split(a), _snd_split(b)
@@ -5554,12 +5807,29 @@ function snd_unmerged_report(fname, saved)
     return table.concat(parts, "\n\n") .. "\n", table.concat(names, ", ")
 end
 
+-- Ask for an installed release's file, a few times over: without it an edit
+-- cannot be told from a release change. cb(nil) when it cannot be had.
+function _snd_fetch_original(get, url, cb, tries)
+    tries = tries or 3
+    local function again()
+        if tries > 1 then return _snd_fetch_original(get, url, cb, tries - 1) end
+        cb(nil)
+    end
+    if get(url, function(_, old, code)
+        if code == 200 and old and #old > 0 then cb(old) else again() end
+    end) == false then
+        again()
+    end
+end
+
 -- ─── FILE UPDATE HELPER ───────────────────────────────────────────────────────
 -- Applies new_content to fname without losing the player's own changes.
 -- release_base is this file as the installed release published it, or nil.
 -- Returns a status and, where there is something to say, a detail:
 --   "new", "updated"
 --   "merged"                 their changes are in the updated file
+-- A third value is true when the installed release's copy was not there to
+-- compare with, so what was carried over may not be the player's doing.
 --   "conflict", names        merged apart from those; saved in <file>.user.lua
 --   "unmerged", why          update installed; their copy is in <file>.backup
 --   "backup-failed"          no safety copy could be written; file untouched
@@ -5578,6 +5848,8 @@ local function _snd_needs_release_base(fname, new_content)
     local mine, orig = _snd_local_copy(fname)
     return mine ~= nil and not snd_same_code(mine, new_content)
         and not snd_same_code(mine, orig)
+        and not snd_is_published(fname, mine)
+        and GetVariable(_snd_hash_key(fname)) ~= _snd_fnv1a(mine)
 end
 
 local function _snd_apply_update(fname, new_content, force, release_base)
@@ -5588,47 +5860,99 @@ local function _snd_apply_update(fname, new_content, force, release_base)
 
     local mine, orig = _snd_local_copy(fname)
 
-    local function commit(content, status, detail)
+    local function commit(content, status, detail, unverified)
         if not _snd_write_file(prod_path, content)
         or not _snd_write_file(prod_path .. ".orig", new_content) then
             return "write-error"
         end
         SetVariable(_snd_hash_key(fname), _snd_fnv1a(new_content))
-        return status, detail
+        return status, detail, unverified
     end
 
     if not mine then return commit(new_content, "new") end
+
+    -- Unedited: it matches something known to have been published.
     if snd_same_code(mine, new_content)
     or snd_same_code(mine, orig)
-    or snd_same_code(mine, release_base) then
+    or snd_same_code(mine, release_base)
+    or snd_is_published(fname, mine)
+    or GetVariable(_snd_hash_key(fname)) == _snd_fnv1a(mine) then
+        -- Spaced differently from all of them: not an edit, but keep it.
+        if not (snd_same_text(mine, new_content) or snd_same_text(mine, orig)
+            or snd_same_text(mine, release_base))
+        and not snd_save_copy(prod_path .. ".backup", mine) then
+            return "backup-failed"
+        end
         return commit(new_content, "updated")
     end
 
     if not snd_save_copy(prod_path .. ".backup", mine) then
         return "backup-failed"
     end
-    local base = snd_closest_base(mine, { orig, release_base })
+    -- A .orig that is already the new version is not what mine started from.
+    if snd_same_code(orig, new_content) then orig = nil end
+    local base = snd_closest_base(mine, { release_base, orig })
     if not base then
         return commit(new_content, "unmerged",
-            "there is no original to compare your copy with")
+            "S&D could not tell whether you had changed it, as there is no " ..
+            "original of your version to compare with")
     end
-    if not loadstring(mine) then
+    local code = _snd_no_bom(mine)
+    if not loadstring(code) then
         return commit(new_content, "unmerged", "your copy did not load")
     end
 
-    local merged, saved, broken = snd_merge_source(base, mine, new_content,
+    local unverified = release_base == nil
+    local merged, saved, broken = snd_merge_source(base, code, new_content,
         function(src) return loadstring(src) ~= nil end)
     if #saved == 0 then
         if broken then
-            return commit(new_content, "unmerged", "the merged file would not load")
+            return commit(new_content, "unmerged", "the merged file would not load or was incomplete")
         end
-        return commit(merged, "merged")
+        if snd_same_code(merged, new_content) then
+            return commit(new_content, "updated")
+        end
+        return commit(merged, "merged", nil, unverified)
     end
     local report, names = snd_unmerged_report(fname, saved)
     if not snd_save_copy(prod_path .. ".user.lua", report) then
         return "backup-failed"
     end
-    return commit(merged, "conflict", names)
+    return commit(merged, "conflict", names, unverified)
+end
+
+-- Write a whole set of downloaded modules, or none of them. staged is a list
+-- of { fname, content, base }. Returns the results, and false after putting
+-- back what was there if any file could not be written.
+local function _snd_apply_all(staged, force)
+    local results, undo = {}, {}
+    for _, item in ipairs(staged) do
+        local path = _snd_prod_base .. item.fname
+        local key = _snd_hash_key(item.fname)
+        undo[#undo + 1] = { path = path, key = key, var = GetVariable(key),
+            content = _snd_read_file(path), orig = _snd_read_file(path .. ".orig") }
+        -- An error part-way must not leave the earlier files updated.
+        local ran, status, detail, unverified =
+            pcall(_snd_apply_update, item.fname, item.content, force, item.base)
+        if not ran then status, detail = "error: " .. tostring(status), nil end
+        results[#results + 1] = { fname = item.fname, status = status,
+            detail = detail, unverified = unverified }
+        if not ran or status == "write-error" or status == "backup-failed" then
+            local restored = true
+            local function put(p, old)
+                if _snd_read_file(p) == old then return end
+                if old == nil then os.remove(p)
+                elseif not _snd_write_file(p, old) then restored = false end
+            end
+            for _, u in ipairs(undo) do
+                put(u.path, u.content)
+                put(u.path .. ".orig", u.orig)
+                SetVariable(u.key, u.var or "")
+            end
+            return results, false, restored
+        end
+    end
+    return results, true
 end
 
 -- ─── SMART UPDATE ─────────────────────────────────────────────────────────────
@@ -5706,6 +6030,17 @@ function _snd_smart_update_from(force, ref, is_release, claimed)
             end
         end
 
+        -- Every copy published before, so an old one is not taken for an edit.
+        _snd_known_ids = {}
+        local function know(fname, ids)
+            if type(ids) ~= "table" then return end
+            local set = {}
+            for _, id in ipairs(ids) do set[id] = true end
+            _snd_known_ids[fname] = set
+        end
+        know("Search_and_Destroy.xml", manifest.plugin_known)
+        for _, entry in ipairs(manifest.files) do know(entry.file, entry.known) end
+
         -- Determine which files need downloading.
         local to_download = {}
 
@@ -5753,32 +6088,83 @@ function _snd_smart_update_from(force, ref, is_release, claimed)
         ColourNote("silver", "",
             "SnD: Downloading " .. #to_download .. " changed file(s)...")
 
+        -- Everything is fetched and checked before anything is written: a
+        -- module set that is part old and part new fails in ways that
+        -- reloading only makes worse.
         local completed   = 0
-        local results     = {}  -- list of {fname, status}
+        local staged      = {}  -- by position: { fname, content, base }
         local dl_failed   = {}
+        local dl_invalid  = {}
 
-        for _, entry in ipairs(to_download) do
-            local fname = entry.file
-            local function got(r, content, s)
-                _snd_update_touch()
-                local function finish()
-                completed = completed + 1
+        local function all_fetched()
+            if #dl_failed + #dl_invalid > 0 then
+                _snd_update_done()
+                if #dl_failed > 0 then
+                    ColourNote("white", "red",
+                        "SnD: Download failed: " .. table.concat(dl_failed, ", "))
+                end
+                if #dl_invalid > 0 then
+                    ColourNote("white", "red",
+                        "SnD: Downloaded file(s) failed to parse as Lua or arrived incomplete:")
+                    for _, why in ipairs(dl_invalid) do
+                        ColourNote("white", "red", "SnD:   " .. why)
+                    end
+                end
+                ColourNote("white", "red",
+                    "SnD: no files were changed; run 'snd update' again.")
+                ColourNote("white", "red",
+                    "SnD: if S&D is already misbehaving, 'snd repair' reinstalls every file.")
+                return
+            end
 
-                if completed == #to_download then
+            -- Keep what is installed now, before the first file is replaced
+            -- and only once every download has arrived, so that a failed one
+            -- cannot cost you the copy 'snd revert' already holds.
+            -- In slices, so the client is not frozen while the files are copied.
+            -- Only what this update replaces: a file it leaves alone is the same
+            -- in both versions, and one you edited is in the list like any other.
+            local items = {}
+            for _, entry in ipairs(to_download) do
+                local src = _snd_prod_base .. entry.file
+                if _snd_file_exists(src) then
+                    items[#items + 1] = { src = src, label = entry.file, name = entry.file }
+                end
+            end
+            -- A release replaces the backup only when it moves you to another
+            -- version. A development update never replaces one that exists: its
+            -- version does not change between pushes, so repeated runs would
+            -- overwrite the release copy with development builds.
+            local replace
+            if is_release then
+                replace = tostring(ref):gsub("^[vV]", "") ~= _snd_version_str()
+            else
+                replace = (snd_backup_info() == nil)
+            end
+            local function apply()
+            local list = {}
+            for i = 1, #to_download do list[#list + 1] = staged[i] end
+            local results, ok, restored = _snd_apply_all(list, force)
+            if not ok then
+                _snd_update_done()
+                local last = results[#results]
+                ColourNote("white", "red",
+                    "SnD: Not updated: " .. last.fname .. " (" .. last.status .. ")")
+                ColourNote("white", "red", restored
+                    and "SnD: no files were changed; run 'snd update' again."
+                    or "SnD: the earlier files could not all be put back; type 'snd restore' or 'snd repair'.")
+                return
+            end
+
                     -- Report results.
-                    local plain, merged, conflicts, unmerged, errors, dl_invalid =
-                        {}, {}, {}, {}, {}, {}
+                    local plain, merged, unsure, conflicts, unmerged = {}, {}, {}, {}, {}
                     for _, r2 in ipairs(results) do
-                        if r2.status == "write-error" or r2.status == "backup-failed" then
-                            errors[#errors + 1] = r2.fname .. " (" .. r2.status .. ")"
-                        elseif r2.status == "download-invalid" then
-                            dl_invalid[#dl_invalid + 1] = r2
-                        elseif r2.status == "conflict" then
+                        if r2.status == "conflict" then
                             conflicts[#conflicts + 1] = r2
                         elseif r2.status == "unmerged" then
                             unmerged[#unmerged + 1] = r2
                         elseif r2.status == "merged" then
-                            merged[#merged + 1] = r2.fname
+                            local t = r2.unverified and unsure or merged
+                            t[#t + 1] = r2.fname
                         else
                             plain[#plain + 1] = r2.fname
                         end
@@ -5790,42 +6176,40 @@ function _snd_smart_update_from(force, ref, is_release, claimed)
                     end
                     if #merged > 0 then
                         ColourNote("lime", "",
-                            "SnD: Merged, your changes kept (old copy in <file>.backup): " ..
-                            table.concat(merged, ", "))
+                            "SnD: Your own edits were carried into the new version of: " ..
+                            table.concat(merged, ", ") ..
+                            " (previous copy in <file>.backup)")
+                    end
+                    if #unsure > 0 then
+                        ColourNote("yellow", "",
+                            "SnD: Could not fetch your installed version's original for: " ..
+                            table.concat(unsure, ", "))
+                        ColourNote("yellow", "",
+                            "SnD:   differences were carried over, but they may not be edits " ..
+                            "you made (previous copy in <file>.backup)")
                     end
                     for _, r2 in ipairs(conflicts) do
-                        ColourNote("white", "red", "SnD: Could NOT merge your changes to " ..
+                        ColourNote("white", "red", "SnD: Could NOT merge " ..
+                            (r2.unverified and "differences in " or "your changes to ") ..
                             r2.fname .. ": " .. r2.detail)
                         ColourNote("yellow", "", "SnD:   your version of them is saved in " ..
                             _snd_prod_base .. r2.fname .. ".user.lua")
-                    end
-                    for _, r2 in ipairs(unmerged) do
-                        ColourNote("white", "red", "SnD: Could NOT merge " .. r2.fname ..
-                            ": " .. r2.detail .. ".")
-                        ColourNote("yellow", "", "SnD:   your copy is saved as " ..
-                            _snd_prod_base .. r2.fname .. ".backup")
-                    end
-                    if #dl_invalid > 0 then
-                        ColourNote("white", "red",
-                            "SnD: Downloaded file(s) failed to parse as Lua — not applied:")
-                        for _, r2 in ipairs(dl_invalid) do
-                            ColourNote("white", "red",
-                                "SnD:   " .. r2.fname .. " — " .. tostring(r2.detail))
+                        if r2.unverified then
+                            ColourNote("yellow", "", "SnD:   your installed version's original " ..
+                                "could not be fetched, so these may not be edits you made.")
                         end
                     end
-                    if #errors > 0 then
-                        ColourNote("white", "red",
-                            "SnD: Not updated: " .. table.concat(errors, ", "))
-                    end
-                    if #dl_failed > 0 then
-                        ColourNote("white", "red",
-                            "SnD: Download failed: " .. table.concat(dl_failed, ", "))
+                    for _, r2 in ipairs(unmerged) do
+                        ColourNote("white", "red", "SnD: Installed the new " .. r2.fname ..
+                            " without merging: " .. r2.detail .. ".")
+                        ColourNote("yellow", "", "SnD:   your previous copy is saved as " ..
+                            _snd_prod_base .. r2.fname .. ".backup")
                     end
 
                     -- Not reloaded here: the plugin file is checked next, and
                     -- replacing it reloads by itself. Whichever path ends up
                     -- last does the single reload.
-                    local total_ok = #plain + #merged + #conflicts + #unmerged
+                    local total_ok = #plain + #merged + #unsure + #conflicts + #unmerged
                     _snd_pending_module_reload = (total_ok > 0)
 
                     -- Modules are only half the plugin. The version banner
@@ -5835,35 +6219,52 @@ function _snd_smart_update_from(force, ref, is_release, claimed)
                     -- was never called from anywhere. So a user could run
                     -- 'snd update', watch twenty modules download, reload, and
                     -- still be told an update was available, forever.
-                    if #dl_failed + #dl_invalid + #errors > 0 then
-                        -- A newer plugin file would stop 'snd update' looking
-                        -- again, and leave the old module in place for good.
-                        ColourNote("white", "red",
-                            "SnD: the plugin file was left as it is; run 'snd update' again.")
-                        _snd_consume_pending_reload()
-                    else
-                        _snd_update_plugin_file_from(ref)
-                    end
+                    _snd_update_plugin_file_from(ref)
+            end -- apply
+            snd_backup_begin(replace)
+            snd_backup_files(items, function(ok)
+                _snd_update_touch()
+                if not ok then
+                    _snd_update_done()
+                    ColourNote("white", "red",
+                        "SnD: nothing was changed, because your current version could not be backed up.")
+                    return
                 end
-                end -- finish
+                apply()
+            end)
+        end -- all_fetched
 
-                local function apply(release_base)
-                    local status, detail = _snd_apply_update(fname, content, force, release_base)
-                    results[#results + 1] = {fname = fname, status = status, detail = detail}
+        for index, entry in ipairs(to_download) do
+            local fname = entry.file
+            local function got(r, content, s)
+                _snd_update_touch()
+                local function finish()
+                    completed = completed + 1
+                    if completed == #to_download then all_fetched() end
+                end
+                local function stage(release_base)
+                    staged[index] = { fname = fname, content = content, base = release_base }
                     finish()
                 end
 
                 if s ~= 200 or not content or #content == 0 then
                     dl_failed[#dl_failed + 1] = fname .. " (HTTP " .. tostring(s) .. ")"
                     finish()
+                    return
+                end
+                local chunk, err = loadstring(content)
+                if type(entry.size) == "number" and #content ~= entry.size then
+                    err = "got " .. #content .. " of " .. entry.size .. " bytes"
+                    chunk = nil
+                end
+                if not chunk then
+                    dl_invalid[#dl_invalid + 1] = fname .. " — " .. tostring(err)
+                    finish()
                 elseif not _snd_needs_release_base(fname, content) then
-                    apply(nil)
-                elseif not snd_http_get(
-                    snd_raw_url("lua/" .. fname, "v" .. _snd_version_str()),
-                    function(_, old, code)
-                        apply(code == 200 and old and #old > 0 and old or nil)
-                    end) then
-                    apply(nil)
+                    stage(nil)
+                else
+                    _snd_fetch_original(snd_http_get,
+                        snd_raw_url("lua/" .. fname, "v" .. _snd_version_str()), stage)
                 end
             end -- got
             if snd_http_get(snd_raw_url("lua/" .. fname, ref), got) == false then
@@ -5871,39 +6272,7 @@ function _snd_smart_update_from(force, ref, is_release, claimed)
             end
         end
         end -- start_downloads
-
-        -- Keep what is installed now, before the first file is replaced.
-        -- In slices, so the client is not frozen while the files are copied.
-        -- Only what this update replaces: a file it leaves alone is the same
-        -- in both versions, and one you edited is in the list like any other.
-        local items = {}
-        for _, entry in ipairs(to_download) do
-            local src = _snd_prod_base .. entry.file
-            if _snd_file_exists(src) then
-                items[#items + 1] = { src = src, label = entry.file, name = entry.file }
-            end
-        end
-        -- A release replaces the backup only when it moves you to another
-        -- version. A development update never replaces one that exists: its
-        -- version does not change between pushes, so repeated runs would
-        -- overwrite the release copy with development builds.
-        local replace
-        if is_release then
-            replace = tostring(ref):gsub("^[vV]", "") ~= _snd_version_str()
-        else
-            replace = (snd_backup_info() == nil)
-        end
-        snd_backup_begin(replace)
-        snd_backup_files(items, function(ok)
-            _snd_update_touch()
-            if not ok then
-                _snd_update_done()
-                ColourNote("white", "red",
-                    "SnD: nothing was changed, because your current version could not be backed up.")
-                return
-            end
-            start_downloads()
-        end)
+        start_downloads()
     end)
     if sent == false then _snd_update_done() end
 end
@@ -6172,6 +6541,12 @@ function snd_doctor()
         "Missing: " .. table.concat(missing, ", ") .. ". Run 'snd update' or reinstall.")
     check(_snd_modules_loaded == true, "modules loaded at start",
         "They did not load when the plugin started. Run 'snd reload' and read the red lines above it.")
+    if type(snd_broken_parts) == "function" then
+        local broken, gone = snd_broken_parts()
+        check(#broken == 0 and #gone == 0, "every module loaded and its functions are there",
+            "Not loaded: " .. (#broken > 0 and table.concat(broken, ", ") or "none") ..
+            "; missing functions: " .. #gone .. ". Type 'snd repair'.")
+    end
     if _snd_dev_enabled then
         ColourNote("silver", "", "  [info] the .dev file is present: modules come from the lua folder beside the plugin.")
     end
@@ -6238,6 +6613,7 @@ function snd_doctor()
         ColourNote("lime", "", "SnD doctor: nothing wrong found.")
     else
         ColourNote("red", "", "SnD doctor: " .. problems .. " problem(s) found.")
+        ColourNote("silver", "", "         For damaged or mixed-up plugin files, type 'snd repair'.")
     end
 end
 
@@ -6250,7 +6626,7 @@ function snd_warn_if_modules_stale()
         "SnD: the modules (" .. (stamp and ("v" .. tostring(stamp)) or "unstamped") ..
         ") are not the plugin file's version (v" .. _snd_version_str() .. ").")
     ColourNote("silver", "",
-        "SnD: run 'snd update', or install the full release zip. 'snd doctor' says more.")
+        "SnD: run 'snd update' or 'snd repair', or install the full release zip. 'snd doctor' says more.")
 end
 
 -- Alias handler: 'snd version'.
@@ -6318,6 +6694,221 @@ end
 -- manifest. A local edit is backed up to <file>.backup before being replaced.
 function xset_snd_force_update(name, line, wildcards)
     _snd_smart_update(true)
+end
+
+-- ─── REPAIR ───────────────────────────────────────────────────────────────────
+-- 'snd repair': every plugin file again, clean, from one release. Local edits
+-- are not merged; what is replaced is first copied into a dated folder. It lives
+-- in the plugin file and asks nothing of the modules, which may be what is
+-- broken. Everything is downloaded and checked before anything is written.
+
+local function _snd_repair_fail(...)
+    _snd_update_done()
+    for _, line in ipairs({ ... }) do _snd_oops("SnD repair: ", line) end
+    _snd_oops("SnD repair: nothing was changed.")
+end
+
+-- A new folder for this run's copies; where folders cannot be made, a file
+-- name prefix in the plugin folder does the same job.
+local function _snd_repair_folder()
+    local stem = _snd_plugin_dir() .. "snd_repair_" .. os.date("%Y%m%d-%H%M%S")
+    local sep = _snd_plugin_dir():match("\\") and "\\" or "/"
+    local name, n = stem, 1
+    while _snd_file_exists(name .. sep .. "Search_and_Destroy.xml")
+    or _snd_file_exists(name .. "_Search_and_Destroy.xml") do
+        n = n + 1
+        name = stem .. "-" .. n
+    end
+    if lfs and lfs.mkdir then lfs.mkdir(name) end
+    local probe = name .. sep .. "probe"
+    if _snd_write_file(probe, "") then
+        os.remove(probe)
+        return name .. sep
+    end
+    return name .. "_"
+end
+
+local function _snd_repair_install(tag, modules, plugin)
+    local xml_path = _snd_plugin_path()
+    local function lf(s) return s and (s:gsub("\r\n", "\n")) end
+    local folder = _snd_repair_folder()
+    _snd_ensure_dir()
+
+    local writes, copies, reports, vars = {}, {}, {}, {}
+    local function replace(path, name, new, mode)
+        local old = _snd_read_file(path)
+        if old == new or (mode == "w" and lf(old) == lf(new)) then return end
+        if old then copies[#copies + 1] = { name, old } end
+        writes[#writes + 1] = { path = path, old = old, new = new, mode = mode }
+    end
+    local function report(path, name)
+        local text = _snd_read_file(path .. ".user.lua")
+        if not text then return end
+        copies[#copies + 1] = { name .. ".user.lua", text }
+        reports[#reports + 1] = path .. ".user.lua"
+    end
+
+    for _, m in ipairs(modules) do
+        local path = _snd_prod_base .. m.name
+        if not _snd_read_file(path) then
+            local legacy = _snd_read_file(_snd_legacy_base .. m.name)
+            if legacy then copies[#copies + 1] = { m.name, legacy } end
+        end
+        replace(path, m.name, m.body, "wb")
+        replace(path .. ".orig", m.name .. ".orig", m.body, "wb")
+        report(path, m.name)
+        vars[#vars + 1] = { key = _snd_hash_key(m.name), value = _snd_fnv1a(m.body) }
+    end
+    replace(xml_path .. ".orig", "Search_and_Destroy.xml.orig", plugin, "wb")
+    report(xml_path, "Search_and_Destroy.xml")
+    -- The plugin file goes last.
+    replace(xml_path, "Search_and_Destroy.xml", plugin, plugin:find("\r\n", 1, true) and "wb" or "w")
+
+    for _, c in ipairs(copies) do
+        if not snd_save_copy(folder .. c[1], c[2]) then
+            _snd_repair_fail("could not save a copy of " .. c[1] .. " in " .. folder)
+            return
+        end
+    end
+
+    local function put(path, data, mode)
+        local f = io.open(path, mode)
+        if not f then return false end
+        local wrote = f:write(data)
+        local closed = f:close()
+        local back = _snd_read_file(path)
+        if mode == "w" then back, data = lf(back), lf(data) end
+        return (wrote and closed and back == data) and true or false
+    end
+    for i, w in ipairs(writes) do
+        if not put(w.path, w.new, w.mode) then
+            local stuck = {}
+            for j = i, 1, -1 do
+                local u = writes[j]
+                if u.old == nil then os.remove(u.path)
+                elseif _snd_read_file(u.path) ~= u.old and not put(u.path, u.old, "wb") then
+                    stuck[#stuck + 1] = u.path
+                end
+            end
+            if #stuck == 0 then
+                _snd_repair_fail("could not write " .. w.path)
+            else
+                _snd_update_done()
+                _snd_oops("SnD repair: could not write ", w.path, ", nor put back: ", table.concat(stuck, ", "))
+                _snd_oops("SnD repair: your copies are in ", folder, "; run 'snd repair confirm' again.")
+            end
+            return
+        end
+    end
+
+    for _, v in ipairs(vars) do SetVariable(v.key, v.value) end
+    for _, path in ipairs(reports) do os.remove(path) end   -- saved above
+    _snd_update_done()
+    _snd_say("SnD repair: installed a clean copy of ", tag, ".")
+    if #copies > 0 then
+        _snd_say("SnD repair: what was replaced is saved in ", folder)
+    end
+    sndReload()
+end
+
+local function _snd_repair_from(tag)
+    local function manifest_got(_, page, status)
+        _snd_update_touch()
+        if status ~= 200 or type(page) ~= "string" or page == "" then
+            _snd_repair_fail("could not fetch the file list of " .. tag ..
+                             " (HTTP " .. tostring(status) .. ")")
+            return
+        end
+        local decoded, manifest = pcall(function() return require("json").decode(page) end)
+        if not decoded or type(manifest) ~= "table" or type(manifest.files) ~= "table"
+        or #manifest.files == 0 then
+            _snd_repair_fail("the file list of " .. tag .. " could not be read")
+            return
+        end
+
+        local wanted = {}
+        for _, e in ipairs(manifest.files) do
+            local name = tostring(e.file)
+            if not name:match("^[%w_]+%.lua$") then
+                _snd_repair_fail("the file list of " .. tag .. " names an odd file: " .. name)
+                return
+            end
+            -- seed_data.lua deletes itself once applied; leave it gone.
+            if name ~= "seed_data.lua" or _snd_file_exists(_snd_prod_base .. name) then
+                wanted[#wanted + 1] = { name = name, path = "lua/" .. name, size = e.size, hash = e.hash }
+            end
+        end
+        wanted[#wanted + 1] = { name = "Search_and_Destroy.xml", path = "Search_and_Destroy.xml", xml = true }
+
+        _snd_say("SnD repair: downloading ", #wanted, " files of ", tag, "...")
+        local done, bad = 0, {}
+        local function got(w, body, code)
+            _snd_update_touch()
+            local why
+            if code ~= 200 or type(body) ~= "string" or body == "" then
+                why = "HTTP " .. tostring(code)
+            elseif w.xml then
+                if body:match('SND_VERSION%s*=%s*"([^"]*)"') ~= (tag:gsub("^[vV]", ""))
+                or not snd_plugin_loads(body) then
+                    why = "incomplete or not that release"
+                end
+            elseif (type(w.size) == "number" and #body ~= w.size)
+                or (w.hash and _snd_fnv1a(body) ~= w.hash) then
+                why = "arrived incomplete"
+            elseif not loadstring(body) then
+                why = "not valid Lua"
+            end
+            if why then bad[#bad + 1] = w.name .. " (" .. why .. ")" else w.body = body end
+            done = done + 1
+            if done < #wanted then return end
+            if #bad > 0 then
+                _snd_repair_fail("download failed: " .. table.concat(bad, ", "),
+                                 "try 'snd repair confirm' again.")
+                return
+            end
+            local plugin = table.remove(wanted).body
+            local ran, err = pcall(_snd_repair_install, tag, wanted, plugin)
+            if not ran then
+                _snd_update_done()
+                _snd_oops("SnD repair: stopped by an error: ", tostring(err))
+            end
+        end
+        for _, w in ipairs(wanted) do
+            local function cb(_, body, code) got(w, body, code) end
+            if snd_http_get(snd_raw_url(w.path, tag), cb) == false then got(w, nil, "not sent") end
+        end
+    end
+    if snd_http_get(snd_raw_url("manifest.json", tag), manifest_got) == false then
+        _snd_repair_fail("could not start the download")
+    end
+end
+
+-- Alias handler: 'snd repair [confirm]'.
+function snd_repair_cmd(name, line, wildcards)
+    local arg = tostring(wildcards and wildcards.arg or ""):lower()
+    if arg ~= "confirm" then
+        _snd_say("SnD repair reinstalls every plugin file clean from the latest release.")
+        _snd_say("Your own code changes are NOT kept in the new files; every file it replaces is")
+        _snd_say("saved first in a dated snd_repair folder beside the plugin. Settings and data are not touched.")
+        _snd_say("Type 'snd repair confirm' to go ahead.")
+        return
+    end
+    if _snd_dev_enabled then
+        _snd_oops("SnD repair: modules are being loaded from the lua folder (.dev is present), so nothing was done.")
+        return
+    end
+    if _snd_backup_job or not _snd_update_claim() then return end
+    snd_fetch_latest_release(function(tag, err)
+        _snd_update_touch()
+        local running = _snd_version_str()
+        if not tag then
+            tag = "v" .. running
+            _snd_say("SnD repair: could not look up the latest release (", err, "); using ", tag, ".")
+        elseif snd_is_newer_version(running, (tag:gsub("^[vV]", ""))) then
+            _snd_say("SnD repair: the latest release, ", tag, ", is older than your v", running, "; installing it.")
+        end
+        _snd_repair_from(tag)
+    end)
 end
 
 -- ─── EAGER LOCAL LOAD ────────────────────────────────────────────────────────
@@ -6389,10 +6980,10 @@ local _snd_subroutines = {
     "roomchars_start", "scan_door_nearby", "scan_empty", "scan_end",
     "scan_location_current_room", "scan_location_nearby_room", "scan_mob", "scan_start",
     "set_mob_keyword", "set_speed", "simulate_cp",
-    "simulate_quest", "sndReload", "snd_debug_cmd", "snd_restore_cmd", "snd_revert_cmd", "snd_show_version", "snd_doctor", "snd_pace", "xpreview", "xset_export", "xset_import", "snd_import_mobber_cmd", "snd_zones_cmd", "snd_near_cmd", "snd_pwhere_cmd", "xreroll_cmd", "xset_reroll_window", "xset_reroll_color",
+    "simulate_quest", "snd_repair_cmd", "sndReload", "snd_debug_cmd", "snd_restore_cmd", "snd_revert_cmd", "snd_show_version", "snd_doctor", "snd_pace", "xpreview", "xset_export", "xset_import", "snd_import_mobber_cmd", "snd_zones_cmd", "snd_near_cmd", "snd_pwhere_cmd", "xreroll_cmd", "xset_reroll_window", "xset_reroll_color",
     "sp_toggle", "spoof_level", "toggle_automatic_update_checking", "trigger_campaign_rewards_bonus_qp",
     "trigger_campaign_rewards_gold", "trigger_campaign_rewards_practices", "trigger_campaign_rewards_qp", "trigger_campaign_rewards_tps",
-    "trigger_campaign_rewards_trains", "trigger_damage_done", "grind_gold", "grind_gold_bonus", "grind_bonus_exp", "snd_grind", "snd_goal_cmd", "snd_export_cmd", "snd_backup_cmd", "xset_dbbackup", "xset_cpwarn", "xset_herenote", "snd_herexcp", "xset_eta", "xset_doorwarn", "gq_won", "gq_finished", "history_gq_reward", "history_gq_mob_qp", "history_gq_info_line", "history_cp_info_line", "trigger_quest_premonition", "trigger_receive_xp",
+    "trigger_campaign_rewards_trains", "trigger_damage_done", "grind_gold", "grind_gold_bonus", "grind_bonus_exp", "snd_grind", "snd_goal_cmd", "snd_export_cmd", "snd_backup_cmd", "xset_dbbackup", "xset_cpwarn", "xset_herenote", "snd_herexcp", "xset_eta", "xset_pb", "xset_doorwarn", "gq_won", "gq_finished", "history_gq_reward", "history_gq_mob_qp", "history_gq_info_line", "history_cp_info_line", "trigger_quest_premonition", "trigger_receive_xp",
     "doorkey_trigger", "doorkey_alias", "xset_doorkeys", "xmap_keys", "xmap_cexits",
     "xcp_arg", "xcp_noarg", "xcp_set_action_mode", "xcp_toggle_quest_targeting",
     "xdb_clean", "xg_window_command", "xg_window_tabs_command", "xmap_rooms_linking_here",
@@ -6425,6 +7016,11 @@ local _snd_subroutines = {
 
 local _snd_stub_notified = false
 local function _snd_not_ready()
+    if _snd_broken_said then
+        ColourNote("white", "red",
+            "SnD: that command is not available in this broken install -- type 'snd repair'.")
+        return
+    end
     if _snd_stub_notified then return end
     _snd_stub_notified = true
     ColourNote("silver", "",
@@ -6435,6 +7031,51 @@ for _, _snd_name in ipairs(_snd_subroutines) do
     if type(rawget(_G, _snd_name)) ~= "function" then
         _G[_snd_name] = _snd_not_ready
     end
+end
+
+-- ─── BROKEN INSTALL ───────────────────────────────────────────────────────────
+-- Functions the plugin file calls that no alias or trigger names.
+local _snd_entry_functions = {
+    "init_plugin_after_load", "execute_in_area_tick", "execute_in_room_tick",
+    "vidblain_nav_tick", "cp_sh_timer_tick", "cp_expiry_tick", "xg_draw_window",
+    "quest_flash_tick", "stats_popup_flush", "db_open", "snd_get_setting",
+}
+
+function snd_broken_parts()
+    local modules, missing = {}, {}
+    for _, m in ipairs(_snd_load_failures) do modules[#modules + 1] = m end
+    for _, list in ipairs({ _snd_entry_functions, _snd_subroutines }) do
+        for _, name in ipairs(list) do
+            local fn = rawget(_G, name)
+            if type(fn) ~= "function" or fn == _snd_not_ready then
+                missing[#missing + 1] = name
+            end
+        end
+    end
+    return modules, missing
+end
+
+-- Said once per load.
+function snd_check_install()
+    if _snd_broken_said then return end
+    local modules, missing = snd_broken_parts()
+    if #modules == 0 and #missing == 0 then return end
+    _snd_broken_said = true
+    local what = {}
+    if #modules > 0 then what[#what + 1] = "did not load: " .. table.concat(modules, ", ") end
+    if #missing > 0 then
+        what[#what + 1] = #missing .. " function(s) missing, such as " ..
+            table.concat(missing, ", ", 1, math.min(3, #missing))
+    end
+    ColourNote("white", "red", "SnD: this install is broken -- " .. table.concat(what, "; ") .. ".")
+    ColourNote("white", "red",
+        "SnD: type 'snd repair' to reinstall clean files (yours are saved first).")
+end
+
+if _snd_modules_loaded then snd_check_install() end
+
+for _, name in ipairs({ "init_plugin", "check_for_updates", "quest_timer_tick", "check_state_changed" }) do
+    snd_guard_timer_script(name)
 end
 	]]>
     </script>
@@ -6711,10 +7352,11 @@ end
         <alias match="^xset cpwarn(?: (?&lt;arg&gt;.+?))?\s*$" script="xset_cpwarn" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^snd herexcp (?&lt;arid&gt;\S+) (?&lt;mob&gt;.+?)\s*$" script="snd_herexcp" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset herenote(?: (?&lt;arg&gt;.+?))?\s*$" script="xset_herenote" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^xset pb(?: (?&lt;arg&gt;.+?))?\s*$" script="xset_pb" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset eta(?: (?&lt;arg&gt;.+?))?\s*$" script="xset_eta" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset doorwarn(?: (?&lt;arg&gt;.+?))?\s*$" script="xset_doorwarn" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^snd export(?: (?&lt;what&gt;\w+))?\s*$" script="snd_export_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
-        <alias match="^snd pace(?: (?&lt;arg&gt;\w+))?$" script="snd_pace" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd pace(?: (?&lt;arg&gt;\w+(?: (?:cp|gq))?))?$" script="snd_pace" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xpreview(?: (?&lt;which&gt;\d+))?$" script="xpreview" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset export(?: (?&lt;file&gt;\S+))?$" script="xset_export" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^snd import (?:mobber|mobs|loot)(?: (?&lt;file&gt;.+?))?\s*$" script="snd_import_mobber_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
@@ -6725,6 +7367,7 @@ end
         <alias match="^xreroll$" script="xreroll_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset rerollwin(?: (?&lt;state&gt;on|off))?$" script="xset_reroll_window" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^xset rerollcolor(?: (?&lt;level&gt;[1-5]|unrated)(?: (?&lt;colour&gt;.+?))?)?\s*$" script="xset_reroll_color" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
+        <alias match="^snd repair(?: (?&lt;arg&gt;confirm))?\s*$" script="snd_repair_cmd" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^snd doctor$" script="snd_doctor" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
         <alias match="^snd version$" script="snd_show_version" enabled="y" regexp="y" sequence="100" ignore_case="y" send_to="12"></alias>
 

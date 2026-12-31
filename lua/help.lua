@@ -74,6 +74,10 @@ local TOPICS = {
                 text    = "'single' collapses quest/CP/GQ down to one tab that always shows whichever is currently active, instead of three you click between -- run with no argument, it reports which mode you're in. Bare 'xset win tabs' shows the current setting without changing it. Finishing a campaign or gquest while the other is still running moves the tab (single or not) to what's still active rather than leaving it on a blank one; with neither running, it falls back to the quest tab. The quest cooldown becoming ready again while a campaign or gquest has the tab still flashes it -- with no separate quest tab to point at in single mode, the one tab you have flashes instead. Requesting a quest yourself switches the one tab to show it outright, the same as in multi-tab mode.",
             },
             {
+                heading = "Bring To Front / Send To Back",
+                text    = "Right-click any S&D window.  The choice is remembered for that window, through redraws and reloads.  A window sent to the back stays there even when you open it, until you choose Bring To Front.  If it is completely covered, 'xset winreset' forgets every choice and brings the windows forward.  Otherwise a window comes to the front when it appears.",
+            },
+            {
                 heading = "xset winreset",
                 text    = "If the window disappears off-screen or becomes unresponsive to 'xset win on', this command resets it to a default position in the center of your screen.",
             },
@@ -1049,7 +1053,7 @@ local TOPICS = {
                 text = "Checks, in one screen: that the modules are the plugin file's version, that every module is present and loaded, that the database passes SQLite's quick check, has no rows pointing at missing areas and no duplicate area rows, that the areas list and the Aardwolf mapper database are there, and what 'snd revert' would restore.  It also lists every setting that is not at its default, which is usually the quickest way to see why two people's S&D act differently.  Each failure says what to do about it.  Paste the output when you report a problem.  It works even when a module failed to load, because it lives in the plugin file.",
             },
         },
-        see_also = { "snd version", "snd update", "snd reload", "snd revert" },
+        see_also = { "snd repair", "snd version", "snd update", "snd reload", "snd revert" },
     },
 
     {
@@ -1059,13 +1063,14 @@ local TOPICS = {
             "snd pace            (overall, plus the slowest and fastest areas)",
             "snd pace cp|gq      (campaigns or global quests only)",
             "snd pace areas      (every area with three or more targets)",
+            "snd pace best       (your fastest time at each level; 'best cp' or 'best gq')",
             "snd pace window     (the same, in a window)",
             "snd pace reset      (count the figures from now)",
         },
         summary  = "How long your targets take, overall and by area.",
         sections = {
             {
-                text = "Each target you finish on a campaign or global quest is stored with the time since the one before it.  'snd pace' shows the average, fastest and slowest, and targets per hour, then the areas that cost you the most time per target.  An area needs three targets to appear.  The first kill after a break of more than ten minutes only starts the clock, so time away is not counted.  The last 5000 targets are kept.",
+                text = "Each target you finish on a campaign or global quest is stored with the time since the one before it and how long the fight took.  'snd pace' shows the average, fastest and slowest, and targets per hour, then the areas that cost you the most time per target.  An area needs three targets to appear.  The first kill after a break of more than ten minutes only starts the clock, so time away is not counted.  The last 5000 targets are kept.",
             },
         },
         see_also = { "snd stats", "snd history", "snd grind" },
@@ -1220,14 +1225,31 @@ local TOPICS = {
         syntax   = {
             "xset eta [on|off]",
         },
-        summary  = "How long your campaign or global quest has left at your pace.",
+        summary  = "How long your campaign or global quest has left.",
         new_in   = "v6.2.2.24",
         sections = {
             {
-                text = "ON by default.  The CP and GQ tabs and 'snd pace' show an estimate such as 'about 12 min left': the targets left times your average time per target.  Nothing is shown until five timed targets of that kind are recorded.",
+                text = "ON by default.  The CP and GQ tabs and 'snd pace' show an estimate such as 'about 12 min left'.  For each target left it adds your usual fight time with that mob to the usual travel time, times the number needed.  A mob you have not timed takes the average for its area, then for all your kills, then 15 seconds.  Travel is the time between targets less the fight, for the area (three timed targets), else for campaigns or global quests (five), else worked out from older pace figures, else 45 seconds.  When much of it rests on those last guesses it says 'roughly'.  'snd pace' also lists the fight times of your current targets, and 'snd pace reset' starts the estimate's figures again.",
             },
         },
         see_also = { "snd pace" },
+    },
+
+    {
+        key      = "xset pb",
+        category = "Campaign & Quest",
+        syntax   = {
+            "xset pb [on|off]",
+            "snd pace best [cp|gq]",
+        },
+        summary  = "Your fastest campaign and global quest at each level.",
+        new_in   = "v6.2.2.25",
+        sections = {
+            {
+                text = "ON by default.  The CP and GQ tabs and 'snd pace' show the best time at the level the campaign or global quest was taken (or your level, when you are not on one).  While one is under way it says whether the finish estimate puts you on course to beat it, or that the time has passed.  Beating a best is announced when you finish.  'snd pace best' lists every level, as does the Bests button on the Pace tab of the statistics window.  Times come from your history, for this character, so earlier runs count.  Quit, failed and timed out ones do not, and neither does a run whose start S&D did not see.  A global quest counts when you finish your targets and are rewarded.",
+            },
+        },
+        see_also = { "snd pace", "xset eta" },
     },
 
     {
@@ -1886,7 +1908,27 @@ local TOPICS = {
                 text    = "Re-downloads every module of the latest release whether or not it already matches -- for when an update looks wrong, or a file has been damaged. Your own code changes are merged here too, as with 'snd update'. For a clean copy of one file, delete it and run this.",
             },
         },
-        see_also = { "snd revert", "snd reload", "snd version", "snd changelog", "snd check_update" },
+        see_also = { "snd repair", "snd revert", "snd reload", "snd version", "snd changelog", "snd check_update" },
+    },
+
+    {
+        key      = "snd repair",
+        category = "System",
+        syntax   = {
+            "snd repair              (says what it will do)",
+            "snd repair confirm      (reinstall every plugin file clean)",
+        },
+        summary  = "Reinstall every plugin file when this install is broken.",
+        sections = {
+            {
+                text = "For a damaged or mixed-up install: errors about missing functions, 'not found or had a previous error', or a module that will not load.  Every module and the plugin file are downloaded again from the latest release (or your version's, if GitHub cannot name the latest) and checked before anything is written; if a download or a write fails, nothing is changed.  Then S&D reloads.  Your settings and database are not touched.",
+            },
+            {
+                heading = "Your own code changes",
+                text    = "They are NOT carried into the new files.  Every file that is replaced, and any old <file>.user.lua report, is first saved in a folder named snd_repair_<date>-<time> beside the plugin.",
+            },
+        },
+        see_also = { "snd doctor", "snd update", "snd revert" },
     },
 
     {
@@ -2397,7 +2439,7 @@ local TOPICS = {
         summary  = "Show a named-room maze in walking order, with the mob that lives in each room.",
         sections = {
             {
-                text = "Partroxis is a maze of rooms in a fixed order with a fixed mob in each; only the direction of each exit changes when the area repops.  S&D knows every room and its mob, so a Partroxis campaign target needs no search: the campaign list puts those mobs in the order you meet them, each pinned to its own room (shown as 'Room name (area key)'), and 'xcp' takes you to the maze and guides you through.  The window lists the rooms in that order, in two columns, with the mobs on your campaign or gquest in green, your current target in gold, finished ones gray, and a '>' on the room you are standing in.  Click a mob's name to go to its room.  Every Partroxis mob counts as an express mob, since none of them ever leaves its room.",
+                text = "Partroxis is a maze of rooms in a fixed order with a fixed mob in each; only the direction of each exit changes when the area repops.  S&D knows every room and its mob, so a Partroxis campaign target needs no search: the campaign list puts those mobs in the order you meet them, each pinned to its own room (shown as 'Room name (area key)'), and 'xcp' takes you to the maze and guides you through.  The window lists the rooms in that order, in two columns (one when it is narrow), with the mobs on your campaign or gquest in green, your current target in gold, finished ones gray, and a '>' on the room you are standing in.  Click a mob's name to go to its room.  Drag the lower right corner to resize the window; the size is remembered.  Scroll with the mouse wheel when the rooms do not all fit.  'xset winreset' puts back the default size.  Every Partroxis mob counts as an express mob, since none of them ever leaves its room.",
             },
             {
                 text = "'mstep' with a target in the maze guides you toward that mob's room rather than exploring every exit.  A room you marked as the start of a maze ('xset maze') counts as part of the maze even if the mapper does not flag it.",

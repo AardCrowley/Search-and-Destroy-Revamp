@@ -2694,7 +2694,7 @@ function on_gq_info_parsed(pg)
             end
             -- Not after a reload: that would restart the row already open.
             if snd_get_setting("gq_history_id", "-1") ~= pg.id then
-                history_start(HISTORY_TYPE_GQ)
+                history_start(HISTORY_TYPE_GQ, _snd_gq_seen_id ~= pg.id)
                 snd_set_setting("gq_history_id", pg.id, false)
             end
             gq_history_id = pg.id
@@ -3245,7 +3245,7 @@ local function handle_mob_killed(activity)
         -- Record the kill against the mob that was actually killed.
         record_target_killed({ mob = killed_entry.mob, area = killed_entry.arid })
         if type(pace_record_kill) == "function" then
-            pcall(pace_record_kill, activity, killed_entry.arid, killed_entry.mob)
+            pcall(pace_record_kill, activity, killed_entry.arid, killed_entry.mob, killed_entry.alts)
         end
         if type(rooms_popup_forget) == "function" then rooms_popup_forget(killed_entry.mob) end
 

@@ -660,12 +660,52 @@ function buffered_repaint()
     CallPlugin(PLUGIN_ID_REPAINT_BUFFER, "BufferedRepaint")
 end
 
-function z_order_boost(win_id)
-    if CallPlugin then CallPlugin(PLUGIN_ID_Z_ORDER_MONITOR, "boostMe", win_id) end
-end
+-- Where the player last put each window with Send To Back / Bring To Front,
+-- kept in the plugin's saved state so it survives a reload.
+local function z_key(win_id) return "snd_z_" .. tostring(win_id):gsub("[^%w_]", "_") end
+
+local function z_choice(win_id) return GetVariable and GetVariable(z_key(win_id)) end
 
 function z_order_drop(win_id)
     if CallPlugin then CallPlugin(PLUGIN_ID_Z_ORDER_MONITOR, "dropMe", win_id) end
+end
+
+-- A window appearing comes to the front, unless the player sent it to the back.
+function z_order_boost(win_id)
+    if z_choice(win_id) == "back" then return z_order_drop(win_id) end
+    if CallPlugin then CallPlugin(PLUGIN_ID_Z_ORDER_MONITOR, "boostMe", win_id) end
+end
+
+function snd_window_to_front(win_id)
+    SetVariable(z_key(win_id), "front")
+    z_order_boost(win_id)
+end
+
+function snd_window_to_back(win_id)
+    SetVariable(z_key(win_id), "back")
+    z_order_drop(win_id)
+end
+
+-- Puts windows back where the player left them. Needed once everything has
+-- loaded: plugins loading after S&D stack their windows above ours, and the
+-- z-order plugin forgets the stack when it is reinstalled.
+local function all_windows()
+    return { win, "snd_hp", "snd_sp", "snd_rl", "snd_sc", "snd_rr", "snd_pw", "snd_stats" }
+end
+
+function snd_window_z_restore()
+    for _, id in ipairs(all_windows()) do
+        if z_choice(id) and WindowInfo(id, 1) then z_order_boost(id) end
+    end
+end
+
+-- For 'xset winreset': a window sent behind a larger one cannot be
+-- right-clicked, so this is the way back to it.
+function snd_window_z_reset()
+    for _, id in ipairs(all_windows()) do
+        DeleteVariable(z_key(id))
+        if WindowInfo(id, 1) then z_order_boost(id) end
+    end
 end
 
 -- The right-click menu every S&D window has: its own entries (label, function),
@@ -677,8 +717,8 @@ function snd_window_rclick(win_id, flags, own)
         parts[#parts + 1], run[it[1]] = it[1], it[2]
     end
     if #parts > 0 then parts[#parts + 1] = "-" end
-    parts[#parts + 1], run["Bring To Front"] = "Bring To Front", function() z_order_boost(win_id) end
-    parts[#parts + 1], run["Send To Back"] = "Send To Back", function() z_order_drop(win_id) end
+    parts[#parts + 1], run["Bring To Front"] = "Bring To Front", function() snd_window_to_front(win_id) end
+    parts[#parts + 1], run["Send To Back"] = "Send To Back", function() snd_window_to_back(win_id) end
     local pick = WindowMenu(win_id, WindowInfo(win_id, 14), WindowInfo(win_id, 15), table.concat(parts, "|"))
     if run[pick] then run[pick]() end
     return true

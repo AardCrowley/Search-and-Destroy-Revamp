@@ -101,10 +101,111 @@ end
 
 -- ─── CORE RECORD OPS ─────────────────────────────────────────────────────────
 
+-- ─── PERSONAL BEST ────────────────────────────────────────────────────────────
+-- The fastest finished campaign and global quest at each level, per character,
+-- from the history table. A run with no known start reads as zero seconds and
+-- does not count.
+
+local _pb_cache = {}
+
+-- Row id of a run first seen part way through: how long it took is unknown.
+local PB_UNSEEN = "snd_unseen_start_row"
+local function unseen_row() return GetVariable and tonumber(GetVariable(PB_UNSEEN)) end
+
+local function pb_on() return snd_get_setting("personal_best", "on") == "on" end
+
+local function pb_where(char_id, htype)
+    return " FROM history WHERE char_id = " .. tonumber(char_id) ..
+           " AND type = " .. tonumber(htype) ..
+           " AND status = " .. HISTORY_STATUS_COMPLETE ..
+           " AND end_time > start_time AND level_taken > 0"
+end
+
+local function pb_query(sql)
+    local rows = {}
+    local db = db_open()
+    local ok, err = pcall(function()
+        for r in db:nrows(sql) do rows[#rows + 1] = r end
+    end)
+    db_close(db)
+    if not ok then DebugNote("SnD: personal best: " .. tostring(err)) end
+    return rows
+end
+
+-- Every level with a finished run: { { level, secs, n }, ... }.
+function pb_list(htype)
+    local char_id = get_current_char_id()
+    if not char_id then return {} end
+    return pb_query("SELECT level_taken AS level, MIN(end_time - start_time) AS secs, COUNT(*) AS n" ..
+                    pb_where(char_id, htype) .. " GROUP BY level_taken ORDER BY level_taken")
+end
+
+-- The best time in seconds at a level, or nil. except: a history row to leave out.
+function pb_best(htype, level, except)
+    local char_id = get_current_char_id()
+    if not char_id or not tonumber(level) then return nil end
+    local r = pb_query("SELECT MIN(end_time - start_time) AS secs" .. pb_where(char_id, htype) ..
+                       " AND level_taken = " .. tonumber(level) ..
+                       (except and (" AND id <> " .. tonumber(except)) or ""))[1]
+    return r and r.secs
+end
+
+-- What the window shows for "cp" or "gq": the level of the run under way (or
+-- yours, if none), its best, and whether this run is ahead of it. Cached, since
+-- the window redraws often; history_quickstats_invalidate() empties it.
+function pb_line(kind)
+    if not pb_on() then return nil end
+    local htype = kind == "cp" and HISTORY_TYPE_CP or (kind == "gq" and HISTORY_TYPE_GQ)
+    local char_id = htype and get_current_char_id()
+    if not char_id then return nil end
+    local here = tonumber(gmcp and gmcp("char.status.level")) or 0
+    local key = char_id .. ":" .. htype .. ":" .. here
+    local c = _pb_cache[key]
+    if not c then
+        local open = pb_query("SELECT id, level_taken, start_time FROM history WHERE char_id = " .. char_id ..
+                              " AND type = " .. htype .. " AND status = " .. HISTORY_STATUS_IN_PROGRESS ..
+                              " ORDER BY start_time DESC LIMIT 1")[1]
+        local level = open and tonumber(open.level_taken) or here
+        c = { level = level,
+              start = open and open.id ~= unseen_row() and tonumber(open.start_time) or nil,
+              best = level > 0 and pb_best(htype, level) or nil }
+        _pb_cache[key] = c
+    end
+    if not c.best then return nil end
+    local text = "Best at level " .. c.level .. ": " .. pace_clock(c.best)
+    if not c.start then return text end
+    local elapsed = os.time() - c.start
+    if elapsed > c.best then return text .. ", passed " .. pace_clock(elapsed - c.best) .. " ago" end
+    local left = type(eta_seconds) == "function" and eta_seconds(kind)
+    if not left then return text end
+    local margin = c.best - (elapsed + left)
+    return text .. ", on course to " .. (margin >= 0 and "beat" or "miss") .. " it by " ..
+           pace_clock(math.abs(margin))
+end
+
+-- Every level's best, for 'snd pace best' and the statistics window; arg: "",
+-- "cp" or "gq". A report, or nil and a reason.
+function pb_report(arg)
+    local report = { title = "Personal bests by level", sections = {} }
+    for _, k in ipairs({ { "cp", HISTORY_TYPE_CP, "Campaigns" }, { "gq", HISTORY_TYPE_GQ, "Global quests" } }) do
+        if arg ~= "cp" and arg ~= "gq" or arg == k[1] then
+            local sec = { heading = k[3], head = { "Level", "Best", "Finished" },
+                          align = { "r", "r", "r" }, rows = {} }
+            for _, r in ipairs(pb_list(k[2])) do
+                sec.rows[#sec.rows + 1] = { tostring(r.level), pace_clock(r.secs), tostring(r.n) }
+            end
+            if #sec.rows > 0 then report.sections[#report.sections + 1] = sec end
+        end
+    end
+    if #report.sections == 0 then return nil, "no finished runs on record yet." end
+    return report
+end
+
 -- Open a new in-progress history row for the current character.
 -- Cancels any existing in-progress row of the same type first so that
 -- duplicate calls (e.g. replaying `gq info`) do not create orphaned rows.
-function history_start(history_type)
+-- unseen: it was already under way, so its duration will be recorded as unknown.
+function history_start(history_type, unseen)
     history_type = tonumber(history_type)
     local char_id = get_current_char_id()
     if not char_id then
@@ -138,9 +239,11 @@ function history_start(history_type)
             tostring(now) .. ", " ..
             HISTORY_STATUS_IN_PROGRESS .. ")"
         ), "history_start")
+        if unseen then SetVariable(PB_UNSEEN, tostring(db:last_insert_rowid())) end
     end)
     db_close(db)
 
+    _pb_cache = {}
     if ok then
         _activity_start[history_type] = now
     else
@@ -194,11 +297,12 @@ function history_end(history_type, status)
     local end_time       = os.time()
     local db             = db_open()
     local row_start_time = nil
+    local row_id, row_level
     local ok, err = pcall(function()
         -- Find the most recent in-progress row for this type + character.
         local id = nil
         for row in db:nrows(
-            "SELECT id, start_time, qp_bonus FROM history " ..
+            "SELECT id, start_time, qp_bonus, level_taken FROM history " ..
             "WHERE char_id = " .. char_id ..
             " AND type = " .. history_type ..
             " AND status = " .. HISTORY_STATUS_IN_PROGRESS ..
@@ -206,6 +310,7 @@ function history_end(history_type, status)
         ) do
             id             = row.id
             row_start_time = tonumber(row.start_time)
+            row_id, row_level = id, tonumber(row.level_taken)
             -- A gquest's per-mob QP is already on the row.
             if history_type == HISTORY_TYPE_GQ then qp_bonus = tonumber(row.qp_bonus) or 0 end
         end
@@ -244,8 +349,11 @@ function history_end(history_type, status)
             return
         end
 
+        -- A start that was not seen reads as zero seconds, like no row at all.
+        if id == unseen_row() then row_start_time = nil end
         dbcheck(db, db:exec(
             "UPDATE history SET " ..
+            (id == unseen_row() and ("start_time = " .. end_time .. ", ") or "") ..
             "end_time = "   .. end_time .. ", " ..
             "status = "     .. status    .. ", " ..
             "qp_base = "    .. qp_base   .. ", " ..
@@ -274,6 +382,16 @@ function history_end(history_type, status)
     -- Bust the quickstats cache so the window shows fresh totals next draw.
     if type(history_quickstats_invalidate) == "function" then
         history_quickstats_invalidate()
+    end
+    -- A first run at a level is not announced: there was nothing to beat.
+    if ok and status == HISTORY_STATUS_COMPLETE and pb_on()
+    and (history_type == HISTORY_TYPE_CP or history_type == HISTORY_TYPE_GQ)
+    and row_start_time and end_time > row_start_time and (row_level or 0) > 0 then
+        local secs, old = end_time - row_start_time, pb_best(history_type, row_level, row_id)
+        if old and secs < old then
+            InfoNote("SnD: New personal best! ", history_type == HISTORY_TYPE_CP and "Campaign" or "Global quest",
+                     " at level ", row_level, " in ", pace_clock(secs), " (was ", pace_clock(old), ").")
+        end
     end
     if ok and type(goals_check) == "function" then pcall(goals_check) end
     -- Notify the window to display the reward summary when activity completes.
@@ -742,6 +860,7 @@ end
 function history_quickstats_invalidate()
     _stats_cache = {}
     _panels = {}
+    _pb_cache = {}
 end
 
 local STATS_SINCE = {
@@ -1316,12 +1435,24 @@ end
 
 local PACE_MAX_GAP = 600
 local PACE_KEEP    = 5000
+local PACE_TARGETS_SHOWN = 8
 local _pace_last   = {}     -- activity -> time of its last kill
 local _pace_writes = 0
 
-function pace_record_kill(activity, zone, mob)
+-- zone is the target's main area and alts its other candidates: the kill is
+-- filed under the one you are in.
+function pace_record_kill(activity, zone, mob, alts)
     local kind = activity == "gq" and "gq" or (activity == "cp" and "cp" or nil)
     if not kind or not zone or not mob then return end
+    local here = current_room and current_room.arid
+    if here and here ~= "" then
+        if zone == "-1" then zone = here end
+        for _, a in ipairs(alts or {}) do
+            if a.arid == here then zone = here end
+        end
+    end
+    -- Taken even when no row is written, so it cannot pass to a later kill.
+    local fight = type(grind_target_fight) == "function" and grind_target_fight(mob) or nil
     local now, prev = os.time(), _pace_last[kind]
     _pace_last[kind] = now
     if not prev then return end
@@ -1330,8 +1461,9 @@ function pace_record_kill(activity, zone, mob)
     local char_id = get_current_char_id and get_current_char_id()
     local db = db_open()
     db:exec(string.format(
-        "INSERT INTO target_pace (char_id, kind, zone, mob, secs, at) VALUES (%s, %s, %s, %s, %d, %d)",
-        char_id and tostring(tonumber(char_id)) or "NULL", fixsql(kind), fixsql(zone), fixsql(mob), secs, now))
+        "INSERT INTO target_pace (char_id, kind, zone, mob, secs, at%s) VALUES (%s, %s, %s, %s, %d, %d%s)",
+        fight and ", fight" or "", char_id and tostring(tonumber(char_id)) or "NULL",
+        fixsql(kind), fixsql(zone), fixsql(mob), secs, now, fight and string.format(", %d", fight) or ""))
     _pace_writes = _pace_writes + 1
     if _pace_writes % 200 == 0 then
         db:exec("DELETE FROM target_pace WHERE id NOT IN (SELECT id FROM target_pace ORDER BY id DESC LIMIT " ..
@@ -1352,6 +1484,7 @@ end
 -- Start the pace figures again from now; nothing is deleted.
 function pace_reset()
     SetVariable("snd_pace_reset_at", tostring(os.time()))
+    if type(eta_reset) == "function" then eta_reset() end
     if type(stats_popup_refresh) == "function" then pcall(stats_popup_refresh) end
 end
 
@@ -1372,7 +1505,19 @@ function pace_report(arg, opts)
                       "FROM target_pace WHERE 1=1" .. who .. " GROUP BY kind ORDER BY kind") do
         totals[#totals + 1] = r
     end
-    if #totals == 0 then
+    local etas = {}
+    if type(eta_text) == "function" then
+        for _, k in ipairs{ "cp", "gq" } do
+            local eta = (not kind or kind == k) and eta_text(k)
+            if eta then etas[#etas + 1] = { k, eta } end
+        end
+    end
+    local bests = {}
+    for _, k in ipairs{ "cp", "gq" } do
+        local text = (not kind or kind == k) and pb_line(k)
+        if text then bests[#bests + 1] = (k == "cp" and "Campaigns. " or "Global quests. ") .. text end
+    end
+    if #totals == 0 and #etas == 0 and #bests == 0 then
         db_close(db)
         return nil, "no pace data yet. It builds up as you finish targets on campaigns and global quests."
     end
@@ -1384,15 +1529,28 @@ function pace_report(arg, opts)
         sec.rows[#sec.rows + 1] = { t.kind == "cp" and "cp" or "gq", tostring(t.n), pace_clock(t.avg),
                                     pace_clock(t.lo), pace_clock(t.hi), string.format("~%d", per_hour) }
     end
-    report.sections[1] = sec
-    if type(eta_text) == "function" then
-        for _, k in ipairs{ "cp", "gq" } do
-            local eta = (not kind or kind == k) and eta_text(k)
-            if eta then
-                report.sections[#report.sections + 1] = { rows = {},
-                    heading = (k == "cp" and "This campaign: " or "This global quest: ") .. eta }
+    if #totals > 0 then report.sections[1] = sec end
+    for _, text in ipairs(bests) do
+        report.sections[#report.sections + 1] = { rows = {}, heading = text }
+    end
+    for _, e in ipairs(etas) do
+        local k = e[1]
+        report.sections[#report.sections + 1] = { rows = {},
+            heading = (k == "cp" and "This campaign: " or "This global quest: ") .. e[2] }
+        -- Only targets with fight times of their own: an area or overall
+        -- average repeated down the list would say nothing.
+        local s3 = { head = { "Target", "Area", "Fight" }, align = { "l", "l", "r" }, rows = {} }
+        local seen = {}
+        for _, t in ipairs(eta_targets(k)) do
+            local secs, source = eta_combat(t.mob, t.arid, t.alts)
+            local name = tostring(t.mob)
+            if source == "mob" and not seen[name] and #s3.rows < PACE_TARGETS_SHOWN then
+                seen[name] = true
+                local area = (t.arid and t.arid ~= "-1") and tostring(t.arid) or "?"
+                s3.rows[#s3.rows + 1] = { ellipsify(name, 30), ellipsify(area, 16), pace_clock(secs) }
             end
         end
+        if #s3.rows > 0 then report.sections[#report.sections + 1] = s3 end
     end
     local kind_sql = kind and (" AND kind = " .. fixsql(kind)) or ""
     local rows = {}
@@ -1408,6 +1566,7 @@ function pace_report(arg, opts)
         end
     end
     db_close(db)
+    if #totals == 0 then return report end
     if #rows == 0 and not here_row then
         report.footer = "areas appear here once you have three targets in them."
         return report
@@ -1458,8 +1617,14 @@ function snd_pace(name, line, wildcards)
         InfoNote("SnD: pace figures start again from now. The targets so far are kept, just not counted.")
         return
     end
+    local best = arg:match("^best%s*(%a*)$")
+    if best and (best == "" or best == "cp" or best == "gq") then
+        local report, why = pb_report(best)
+        if report then stats_report_print(report) else InfoNote("SnD: " .. why) end
+        return
+    end
     if arg ~= "" and arg ~= "areas" and arg ~= "cp" and arg ~= "gq" then
-        UsageNote("SnD: Usage: snd pace [cp|gq|areas|window|reset]")
+        UsageNote("SnD: Usage: snd pace [cp|gq|areas|best [cp|gq]|window|reset]")
         return
     end
     if win and type(stats_popup_show) == "function" then

@@ -29,9 +29,37 @@ local function fight_over(now)
         or _fight_room ~= (current_room and current_room.rmid)
 end
 
+-- One clock per mob name, for the campaign and gquest target times: gquest
+-- kills give no exp line, so the fight's clock above can span several of them.
+local _mob_fights = {}
+
+local function mob_over(f, now)
+    return now - f.hit > GRIND_FIGHT_IDLE or f.room ~= (current_room and current_room.rmid)
+        or (f.done and now - f.done > GRIND_GOLD_WINDOW)
+end
+
+-- Seconds the fight with this target took, or nil when none was seen. Works
+-- whether the exp line has arrived yet or not; each fight is handed out once.
+function grind_target_fight(mob)
+    local name, now = tostring(mob):lower(), os.time()
+    local f = _mob_fights[name]
+    _mob_fights[name] = nil
+    if not f or mob_over(f, now) then return nil end
+    return math.max(0, (f.done or now) - f.start)
+end
+
 -- Called on every damage line: the first one of a fight starts its clock.
-function grind_fight_begin()
+function grind_fight_begin(mob)
     local now = os.time()
+    if mob then
+        local name = tostring(mob):lower()
+        local f = _mob_fights[name]
+        if not f or f.done or mob_over(f, now) then
+            f = { start = now, room = current_room and current_room.rmid }
+            _mob_fights[name] = f
+        end
+        f.hit = now
+    end
     if fight_over(now) then
         _fight_start, _fight_room = now, current_room and current_room.rmid
     end
@@ -60,6 +88,8 @@ function grind_record_kill(line, mob)
     local started = not fight_over(now) and _fight_start or now
     _fight_start = nil
     if not mob or mob == "" then return end
+    local f = _mob_fights[tostring(mob):lower()]
+    if f and not f.done then f.done = now end
     local zone = current_room and current_room.arid
     if not zone or zone == "" then return end
     local exp_total, bonus = exp_parts(line)
@@ -83,6 +113,7 @@ function grind_record_kill(line, mob)
                 GRIND_KEEP .. ")")
     end
     db_close(db)
+    if type(eta_reset) == "function" then eta_reset() end
     if type(stats_popup_refresh) == "function" then pcall(stats_popup_refresh) end
 end
 

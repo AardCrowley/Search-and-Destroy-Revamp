@@ -1412,6 +1412,16 @@ local function remove_scrollbar()
     end
 end
 
+-- The finish estimate and the personal best of the CP or GQ tab, a line each.
+local function run_lines(tab)
+    local out = {}
+    if tab ~= "cp" and tab ~= "gq" then return out end
+    local eta = type(eta_text) == "function" and eta_text(tab)
+    if eta then out[1] = (tab == "cp" and "Campaign: " or "Global quest: ") .. eta end
+    out[#out + 1] = type(pb_line) == "function" and pb_line(tab) or nil
+    return out
+end
+
 local function clear_row_hotspots()
     for _, id in ipairs(_row_hotspot_ids) do WindowDeleteHotspot(win, id) end
     _row_hotspot_ids = {}
@@ -1438,12 +1448,12 @@ draw_list = function(list, list_top, list_bot)
         end
     end
 
-    local eta = (_active_tab == "cp" or _active_tab == "gq")
-                and type(eta_text) == "function" and eta_text(_active_tab)
-    if eta and list and #list > 0 then
-        WindowText(win, FONT_S, (_active_tab == "cp" and "Campaign: " or "Global quest: ") .. eta,
-            PAD_LEFT + EDGE_W + 3, sub_y, _width - PAD_RIGHT, 0, P.idle, false)
-        sub_y = sub_y + font_line_h() + 2
+    if list and #list > 0 then
+        for _, text in ipairs(run_lines(_active_tab)) do
+            WindowText(win, FONT_S, text,
+                PAD_LEFT + EDGE_W + 3, sub_y, _width - PAD_RIGHT, 0, P.idle, false)
+            sub_y = sub_y + font_line_h() + 2
+        end
     end
 
     if not list or #list == 0 then
@@ -2156,10 +2166,7 @@ function xg_draw_window()
             local lv       = _active_tab == "cp"
                 and shown_cp_level() or 0
             local sub_h    = (lv and lv > 0) and (font_line_h() + 2) or 0
-            if (_active_tab == "cp" or _active_tab == "gq")
-            and type(eta_text) == "function" and eta_text(_active_tab) then
-                sub_h = sub_h + font_line_h() + 2
-            end
+            sub_h = sub_h + #run_lines(_active_tab) * (font_line_h() + 2)
             local needed   = math.max(_min_expand_h,
                 math.min(chrome_h + 2 + sub_h + (1 + #display_rows(list)) * lh,
                          math.floor((_screen_h or 1080) * 0.9)))
@@ -2523,8 +2530,8 @@ function snd_row_right_click_menu(idx)
                               table.concat(parts, "|"))
     if not result or result == "" then return end
     local action = label_map[result]
-    if action == "bring_front" then z_order_boost(win) return end
-    if action == "send_back" then z_order_drop(win) return end
+    if action == "bring_front" then snd_window_to_front(win) return end
+    if action == "send_back" then snd_window_to_back(win) return end
 
     if     action == "unique_mob" then
         -- Only a mark: the list is neither rebuilt nor re-routed.
@@ -2630,8 +2637,8 @@ function snd_tab_right_click_menu(key)
     if not result or result == "" then return end
 
     local action = label_map[result]
-    if action == "bring_front" then z_order_boost(win) return end
-    if action == "send_back" then z_order_drop(win) return end
+    if action == "bring_front" then snd_window_to_front(win) return end
+    if action == "send_back" then snd_window_to_back(win) return end
     if action == "toggle_tab" then
         snd_set_setting("tab_show_" .. key, is_tab_visible(key) and "off" or "on", false)
         ensure_active_tab_visible(); xg_draw_window()
@@ -2713,8 +2720,8 @@ local function snd_right_click_menu()
         snd_set_setting("tab_show_gq", is_tab_visible("gq") and "off" or "on", false)
         ensure_active_tab_visible(); xg_draw_window()
     elseif action == "toggle_window"  then xg_toggle_window()
-    elseif action == "bring_front"    then z_order_boost(win)
-    elseif action == "send_back"      then z_order_drop(win)
+    elseif action == "bring_front"    then snd_window_to_front(win)
+    elseif action == "send_back"      then snd_window_to_back(win)
     end
 end
 
@@ -2747,6 +2754,7 @@ function xset_winreset()
     if rooms_popup_reset then rooms_popup_reset() end
     if hp_reset_position then hp_reset_position() end
     if sp_reset_position then sp_reset_position() end
+    if snd_window_z_reset then snd_window_z_reset() end
 end
 
 -- ─── SHOW / HIDE ─────────────────────────────────────────────────────────────
@@ -3164,5 +3172,7 @@ function xg_create_window()
     -- output area has had time to reach its size.
     xg_check_window_position(true)
     DoAfterSpecial(5, 'if xg_check_window_position then xg_check_window_position() end',
+                   sendto and sendto.script or 12)
+    DoAfterSpecial(5, 'if snd_window_z_restore then snd_window_z_restore() end',
                    sendto and sendto.script or 12)
 end

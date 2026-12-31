@@ -1,3 +1,56 @@
+# v6.2.2.25
+
+## Added
+
+- **'snd repair'** reinstalls every plugin file clean from the latest release
+  when an install is broken. What it replaces is saved in a dated folder first;
+  if any download or write fails, nothing changes. 'snd repair confirm' runs it.
+  The update to this version is still done by your old updater, so if you see
+  errors after it, run 'snd repair confirm'.
+- A broken install (a module that did not load, or missing functions) is now
+  reported once at load, pointing to 'snd repair'.
+- **Personal best** ('xset pb', on by default): your fastest campaign and global
+  quest at each level, shown on the CP and GQ tabs and in 'snd pace', with
+  whether the current run is on course to beat it. 'snd pace best' and the Bests
+  button of the statistics window list every level.  A global quest that was
+  already under way when S&D first saw it is not timed.
+
+## Fixed
+
+- A merge that would leave out a function of the new version, or use a local it
+  removed, now installs the new file as published and saves your copy.
+- Timers no longer repeat an error every second when a function is missing.
+- A failed download during 'snd update' no longer overwrites the 'snd revert'
+  backup.
+- **'snd update' no longer takes untouched files for your edits**, such as after
+  copying MUSHclient to another computer or unzipping a release over an old one.
+  When it cannot check against your installed version it now says so.
+- A merge no longer keeps code whose declaration it had to drop, and version
+  lines, a UTF-8 BOM or changed indentation no longer count as edits.
+- An update that cannot download or write every module now changes none of them.
+- **'snd update' and the release check** no longer fail with "GitHub answered
+  HTTP 200". A check that does fail now says what was wrong.
+- **Send To Back is remembered** for every S&D window, through redraws, reshows
+  and reloads, until you choose Bring To Front.  'xset winreset' forgets the
+  choices, for a window that is completely covered.
+- The statistics window comes to the front when you ask for it, even if it is
+  already open under another window.
+
+## Changed
+
+- **The Maze Rooms window** ('snd pwhere') can be resized from its lower right
+  corner and remembers its size.  Rows that do not fit scroll with the mouse
+  wheel, and a narrow window uses one column.  'xset winreset' restores the
+  default size.
+- **Finish estimate** ('xset eta') now works target by target: your usual fight
+  time with each mob left, plus the usual travel time, times the number needed.
+  A mob you have not timed uses its area's average, then your overall average,
+  then a standard figure.
+- The estimate now shows from your first campaign, and says 'roughly' while
+  much of it is guesswork.
+- 'snd pace' lists the fight times of your current targets.
+- Each timed target now keeps its fight time.
+
 # v6.2.2.24
 
 ## Added

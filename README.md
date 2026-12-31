@@ -32,6 +32,7 @@ the commands you know still work; almost everything behind them is new. See
   - [New in 6.1](#new-in-61)
   - [New in 6.0.9](#new-in-609)
 - [Updating](#updating)
+- [Repairing a broken install](#repairing-a-broken-install)
 - [Credits](#credits)
 - [Fixing a broken 6.0.7 install](#fixing-a-broken-607-install)
 
@@ -475,6 +476,34 @@ The first time you load a new version, S&D shows you what changed since the one
 you were running. `snd changelog` does the same on demand, `snd changelog all`
 shows the complete history, and `snd changelog since <version>` shows a
 specific range.
+
+[Back to contents](#contents)
+
+---
+
+## Repairing a broken install
+
+If S&D prints errors about missing functions, says a timer function was "not
+found or had a previous error", or a module will not load, type **`snd repair`**
+to see what it will do, then **`snd repair confirm`**. It reinstalls every
+plugin file clean from the latest release. Your own code changes are not carried
+over; each file it replaces is saved first in a `snd_repair_<date>-<time>`
+folder beside the plugin. Your settings and database are not touched.
+
+This needs version 6.2.2.25 or later. After updating to it from an older
+version, run it if you still see errors.
+
+**If `snd update` cannot get you there**, or `snd repair` is not recognized,
+replace just the plugin file by hand:
+
+1. In your MUSHclient `plugins` folder, rename `Search_and_Destroy.xml` to
+   `Search_and_Destroy.xml.old`, so your copy is kept.
+2. From the **Releases** page, download the latest release archive (6.2.2.25 or
+   later) and take `Search_and_Destroy.xml` out of it into the `plugins` folder.
+   Leave `snd_modules` and `SnDdb.db` where they are.
+3. In MUSHclient, choose **File -> Plugins**, select Search and Destroy and
+   click **Reinstall** (or restart MUSHclient).
+4. Type `snd repair confirm`.
 
 [Back to contents](#contents)
 

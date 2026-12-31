@@ -1,170 +1,204 @@
 {
-  "version": "6.2.2.24",
+  "version": "6.2.2.25",
+  "plugin_known": ["031be634bc572064", "0a59965ae590c611", "0ccc748973609080", "0f2b64c0862a58ed", "1a38bcd1545b832d", "1d74e4665482fae9", "20073505c0671a16", "212857a40ec8deae", "26c325f7f83c4f3e", "2a6f545012b82fe8", "2b2b58e9ec6f4549", "2be46ab9c9684415", "2d87474907835996", "2d97ae43c638517d", "30bec4c175924015", "318dba11ef16e1ed", "341e57c8b2dfdc2c", "3d8bd2abb4ae2d88", "4011b8498f94f0fe", "4106aecbc71f324b", "45d5dd750dea0622", "4c967d3cd7988c48", "4dd866d8fe9ad1c6", "50dea672ca362fb8", "56f59e690bd16109", "6c85a5283a855b16", "6fed6e1092bf637f", "75827f8b9f7d041b", "78a805619c3cc7fc", "7aaef1218f4cb164", "8071c127b6a637a8", "814be8a35066f420", "874ca81aa91d1e1a", "8a9696e9ac6b7848", "8f4bc4edf37a833c", "943af889ac8bd394", "960a72b8fd386cd2", "96b3dee0876272f5", "984d006a965a2ce0", "99e18396cf1dd734", "9bc9e88af5d1d8d6", "9be9e6546aff9d9c", "a2be608ea6ba85ce", "a72a83c1d4843282", "a89ef86654177aad", "ad73321b9a6df253", "b1729ad6551dcd6e", "b8c4c1360b571009", "b9b3aad724d65704", "bbd75accb9b558a6", "be55f877f0c99fa3", "c26727dee5fb89ea", "c58458a4f7aaa238", "c6b815871688ef6b", "d24a1c8aa04351a4", "d24a9f0097ca0a2f", "d2510c7d5ca09b69", "d2e83a3572bce72f", "d37e1645efb29f25", "d840ea69cc60e1d3", "d8a5a32bbfea072a", "d936ff8b6d123f5e", "df4a936bd4ebc342", "e2f9b1b22015c923", "edf006b8d2e53ce4", "f1ab3ea93ca71b29", "f55df75f49f04b53", "f8c6f99f4fcfad4e", "fff9670a3e798790"],
   "files": [
     {
       "file": "constants.lua",
-      "hash": "1829bad6",
-      "size": 10939
+      "hash": "c185db58",
+      "size": 10939,
+      "known": ["2f3d2f66bad58a09", "3f4fccea376cf3e8", "72635c3c1285836f", "9d3b8817477c6ed4", "d35be69fc9c25d06"]
     },
     {
       "file": "util.lua",
-      "hash": "b0803970",
-      "size": 31200
+      "hash": "d5358a30",
+      "size": 32683,
+      "known": ["0537766f1fa8fe74", "20a6b730d94edcf2", "22dc4937721332aa", "39fd8075d57a2d0c", "45058aa86b12ddbd", "56c2253b175678e4", "717bd92ecccb7d42", "827863933c1f630e", "8c67764766f6fcb4", "a60c6e778b8b777e", "adcf4744ba78a824"]
     },
     {
       "file": "db.lua",
-      "hash": "4ae52b7a",
-      "size": 45989
+      "hash": "6441942a",
+      "size": 46268,
+      "known": ["0a72d10e95a90919", "550b7e788f466eb6", "56c09fffa7e29d2e", "8b3ba578a06ac5ad", "946f2d9bc87abc4a", "9d14f0aa1aaabb15", "a033049f05ec0b0a", "bfe533e42b43e028", "c63592b908ed9d21", "cbb0b9b0a298a319", "d1bfbff6dd731b18", "d5e36e292ed83228", "db01f69428d8d87f", "dff7c82a6b9dfcd3", "ecb0f14613644f1c"]
     },
     {
       "file": "settings.lua",
       "hash": "c0906fde",
-      "size": 14312
+      "size": 14312,
+      "known": ["44c1c9c8550dca91", "b28947d442e736af", "f4a0b562023160a2"]
     },
     {
       "file": "characters.lua",
       "hash": "a8d9d0ba",
-      "size": 8776
+      "size": 8776,
+      "known": ["0255b0e2518c67cf", "54edcbd19211986a", "5fbd467f72e280bb", "98227544f57006d1", "b8a20b582a841cab", "f40970ae70424292"]
     },
     {
       "file": "areas.lua",
       "hash": "44993b8e",
-      "size": 87658
+      "size": 87658,
+      "known": ["03342cd31bdb41c1", "2657f95d28b9f9a1", "29a1937e43e0985a", "43013b6e8f5bb4f4", "52cd10111a5b25e2", "6d4a0e86670e5a8d", "6fc73c9829be740f", "7cae18e9535e718b", "8cfefe253cab9d22", "abd281f89b021820", "d7b99dc3c343dca8"]
     },
     {
       "file": "doorkeys.lua",
       "hash": "f66a0bc0",
-      "size": 26852
+      "size": 26852,
+      "known": ["863c94ee20a62c23", "ee06eaa4c631644b"]
     },
     {
       "file": "maze.lua",
       "hash": "23d8a568",
-      "size": 98218
+      "size": 98218,
+      "known": ["00c19fc0aea4e454", "0b381150fd2e1958", "0ec5da2897d6a1c8", "28421b71537f35e7", "2ef39078041a4110", "42fb7d10f2971bb2", "48e1446c8982c02c", "758f7f05cbca2b07", "8e8058532ae43fc0", "b1bf3771116f3e01", "bf8dfb50de7050fe", "da04fff5bb6b9c4a", "f3788920e2f29364", "f982aaf6a8534217"]
     },
     {
       "file": "mobs.lua",
       "hash": "875ed098",
-      "size": 36486
+      "size": 36486,
+      "known": ["09b986da370707b6", "0f659e453718fd4e", "6951a0e6074e2794", "a89b2dd8827753e8", "b3d91bc6cb355b62", "fff1933022ea2cb9"]
     },
     {
       "file": "keywords.lua",
       "hash": "370a6a66",
-      "size": 37062
+      "size": 37062,
+      "known": ["12de7fa13aa2733d", "14fb0346875ba315", "34d75e61b75ff490", "6e0c33ec4047e3ff", "7a3cbea3ea667c91", "8bc9813099921965", "c2249e64f9610db2", "d1f497c45e8dca9f"]
     },
     {
       "file": "targets.lua",
-      "hash": "0188628a",
-      "size": 158257
+      "hash": "72e5e910",
+      "size": 158302,
+      "known": ["01b9ed08c93b86e3", "1c7efdec06fe9e20", "2e03bce99592ce0f", "2ec9e5b7cb035bb3", "3f8c20d119b0d853", "45ef665910efa38a", "483384971ec95508", "5d159dc5d2f0dd51", "6097cbeb70502caf", "6154052f23974d60", "624bb7bc2014f9b9", "6d9965a4304077c6", "7b1848a8ffe79d0a", "9870d0aadf0f5137", "a996d70c55deeda1", "ad6d89b6aa048c2c", "b3eab6d8a9e4c4c7", "b879e0567cc09511", "bd3b9203956cfa1c", "bdaa58f3f9bfb149", "c058d68cf55f8458", "c69a8cfabd1aa4c0", "c843dd87365227b3", "d4b939b21610a6e6", "e949a4d711bf30ce", "eb01487199d7c5a8", "fa9ba5a8127d71d0"]
     },
     {
       "file": "pathing.lua",
       "hash": "53a830ae",
-      "size": 74978
+      "size": 74978,
+      "known": ["2edb2b2d65801bb7", "39e1430a9b1f9291", "61cb9bf2d8fcece9", "684fc2ed51bb107f", "6c84125540736166", "7b796d24eabbf1b9", "7e88caeda36aedcd", "89675e137d81c81e", "8b5f1ccdcbbd11bd", "98c2a32e245b091a", "b1065b67848a0b36", "bab0cff341e9b00d", "d3f430209421d3a9", "e123d0a6bf4bc7c6", "e40150ac3d02e772", "e5b07199004a7046", "f0214a754e5380dd"]
     },
     {
       "file": "express.lua",
       "hash": "5fc15118",
-      "size": 4511
+      "size": 4511,
+      "known": ["0cb7132bf8b43949", "238cd34f3b8a8a10", "7c688811d0d70c18", "8ba9064ce4a6e958", "a81581aa0a16de50", "b379396d8f5d110d", "e509c9273d5bf52f", "f9c2ebdd9ca22089"]
     },
     {
       "file": "navigation.lua",
       "hash": "e80afdaa",
-      "size": 114912
+      "size": 114912,
+      "known": ["0c6ef4db155aa041", "1055dd81ec627ca4", "20268f5b2f0f3876", "2a691577152b7d41", "2feba3cdce6d85c1", "30bf20d4f68f73c3", "3e29980bba011718", "4882bf5d7f91812b", "526ecdbae7cd1cf3", "5c1f348ecf13c9bd", "5d8910d51437c630", "6152591d7366b004", "6ac4738774628595", "7734cd06472a45b1", "7d5a8acf03e7764b", "807f86e9650a0c7b", "98080742f511d57d", "a1c453461289cbf3", "aa4d7ff167c93e6e", "ad8e7760f02a560d", "b0284b37ce6f7d0c", "c38cf3900e274688", "c5d2b2bd2bbbc8d8", "e01184558a4392f2", "ec93412d19cc44f0", "f27ef7976fdcaf50", "f80842ba153c1b67"]
     },
     {
       "file": "hunting.lua",
       "hash": "6d6541f0",
-      "size": 30498
+      "size": 30498,
+      "known": ["0218242f99f9fd4f", "172aa2331f0de96c", "1e1d107493878b92", "2aea6d04a5094355", "37494c26bde08d71", "3c0793d94dcbe482", "3c7c05c7ff6e6204", "51f8b02d0d99b26c", "61e47a9b5bf881d0", "7fd530f923472e49", "a09e23174fdf474d", "b1211e6ceaf12cce", "b6171233836deb4c", "b6a459a565d2930f", "bc009a37ae017cce", "c266eb305c0f9c3b", "c2e4cd8e19bef225", "e80d8bf510ae6f6f", "f759f6c61e81bcf7"]
     },
     {
       "file": "scanning.lua",
       "hash": "e24e7b60",
-      "size": 37159
+      "size": 37159,
+      "known": ["0ccb3cd67d67a9a7", "19ec7873a55e94d1", "445144dce14c5240", "49161f4886d4eab3", "4d1340235e1cdc08", "5ab0ecb2f78ca626", "6b2d115c4430c202", "92a2a9494788512e", "9c6f88c6fb8f9a77", "b9b0e6be32bf54d3", "e8dcda751962e812", "f983093a276a11a2", "fc3fff78ac782abb", "ffdaa84b96826275"]
     },
     {
       "file": "history.lua",
-      "hash": "901a7df8",
-      "size": 60142
+      "hash": "09660f28",
+      "size": 68547,
+      "known": ["04a8e4ded349d073", "7045aa04e1b9bfc0", "70504772192cc835", "7b08d0941cfff1b6", "d3be0dea7e52db4f", "ed354728883d870f", "edccbc97e6119f87"]
     },
     {
       "file": "window.lua",
-      "hash": "ab0d1360",
-      "size": 141347
+      "hash": "5d31f230",
+      "size": 141744,
+      "known": ["02de56e9d4341043", "0ea41d01e7658a7b", "1b219da34e4126d4", "3a336f582c9d9ae9", "41e54b7c893711e0", "44c553f40d429337", "771eb1273a6a83aa", "7a39f512956647e9", "7b5612dd741b61f6", "83e641acae264f34", "8721d06950a9df83", "8e6b2b42b757513c", "98e8e8c94e56c956", "9a9ba994bfccecc8", "a0e0e1ed2100d6d9", "a1775d640afb982d", "c1f2673ceb40e4f9", "d4a916f9d1116b68", "d56968cf8a2e95c7", "e18512a04ed5843f"]
     },
     {
       "file": "settings_popup.lua",
-      "hash": "aa61bbb0",
-      "size": 42926
+      "hash": "b57e7078",
+      "size": 43102,
+      "known": ["09a4adaf250a2343", "17a34db7da0882f5", "1e9939d8749407c3", "1f329dcfe9ef29a2", "2488c2ac83aa46b4", "29797c7a201c5454", "3809f5fa8ba216b4", "3cac6931b8d5284d", "3de317fbedb13f74", "97992c035115e862", "a967c4b9ecab0f6e", "cf658cda69d96c9f", "eacc3bf9a35862fa", "ec12b92b6ab755f0", "efd29616af303ca7", "ff434da44235f80f"]
     },
     {
       "file": "history_popup.lua",
       "hash": "a4757d78",
-      "size": 12037
+      "size": 12037,
+      "known": ["0304e2eedadb0cc8", "5b1f48a68e9bd077", "f6cdd3606bbd0fed"]
     },
     {
       "file": "rooms_popup.lua",
       "hash": "404e35b0",
-      "size": 15297
+      "size": 15297,
+      "known": ["7ffd08c264fc2a3c", "9ced936f3fe0a680", "b691186230652676", "dc5956655850d4a4"]
     },
     {
       "file": "scan_popup.lua",
       "hash": "f1e4c212",
-      "size": 12589
+      "size": 12589,
+      "known": ["5b12943180f13ff5", "9c64d9f5086bef4c", "c6f859a71a7868a6", "e4a4a5dc89e0caff"]
     },
     {
       "file": "reroll_popup.lua",
       "hash": "abc22bca",
-      "size": 14991
+      "size": 14991,
+      "known": ["0bf46f38ea84ccb1", "ce43c6dada841e2d"]
     },
     {
       "file": "maze_popup.lua",
-      "hash": "5defbd60",
-      "size": 9063
+      "hash": "299277d4",
+      "size": 14579,
+      "known": ["88296bfe6d3030dd", "c9607f8229c0486b"]
     },
     {
       "file": "stats_popup.lua",
-      "hash": "a9d2ab98",
-      "size": 26773
+      "hash": "4005d000",
+      "size": 27298,
+      "known": ["14fb776ab577bce6", "3b634c0508db1e02"]
     },
     {
       "file": "grind.lua",
-      "hash": "4e189938",
-      "size": 29136
+      "hash": "31dd49f2",
+      "size": 30366,
+      "known": ["2436a11e00b72660", "82bab19553a71a71"]
     },
     {
       "file": "goals.lua",
       "hash": "3f7ee1c8",
-      "size": 6457
+      "size": 6457,
+      "known": ["540d4d9801593889"]
     },
     {
       "file": "export.lua",
       "hash": "2de2fb48",
-      "size": 4799
+      "size": 4799,
+      "known": ["e0eb250c2a490e8d"]
     },
     {
       "file": "notices.lua",
-      "hash": "fca4f538",
-      "size": 8104
+      "hash": "d672ea3a",
+      "size": 13007,
+      "known": ["f73677bbebfdd527"]
     },
     {
       "file": "backup.lua",
       "hash": "f5bf69ca",
-      "size": 12646
+      "size": 12646,
+      "known": ["898795b57d078af5"]
     },
     {
       "file": "help.lua",
-      "hash": "0ab9e356",
-      "size": 174227
+      "hash": "850011a0",
+      "size": 177793,
+      "known": ["0124b9142eabaf34", "0b235f7903c312a8", "0ef00b748b6bfeee", "10e65c4907a42b28", "10e98eac41df7312", "12fd30eb12141194", "167f6d5e8c429da6", "1ce55541668d6dea", "1cf41a24f76dbffa", "2224e79880974159", "2659a4c30978ca1c", "29f2f3168deedcb7", "353fe87d3f6c1f5d", "448932eb403879ae", "4cb0b20794a19292", "4d28273715ec1252", "50893d7749821d0d", "568f964f45c5887d", "571b27de7ba66619", "5d6233655374a5f8", "699365c4b34d68fa", "6b5fdf7ab17244d2", "70efb5528a0d93bd", "92b8e406fbf36b3d", "95b279aae98ba638", "99b35f98403b69ce", "9c5603e1833ecf16", "9d3de8ae07ce311d", "9f0ba45dfccf1907", "a7d7bee0bd98a8f1", "a8ce7e77e68749ff", "b2c89b35ae98c476", "b68325c66aac609d", "b89ccf5cb03dad97", "c48d08e6b756abd6", "e98fd569d8ad09f9", "ebf95733ca3fc43c", "f7e6b2d9edcaf84d", "fca08803078c02fb"]
     },
     {
       "file": "changelog.lua",
       "hash": "68788b30",
-      "size": 21250
+      "size": 21250,
+      "known": ["03e31762839fe5b4", "0b2af6e85cbc1410", "1605240143feb5fe", "28bab6a6cd0e2e6f", "6b0a7103bb1cc39e", "bec8cedd918d9f1b", "d034e0359d42a539"]
     },
     {
       "file": "seed_data.lua",
       "hash": "2518cce0",
-      "size": 41924
+      "size": 41924,
+      "known": ["7f1df0d1979d1572", "a79e456177b48f6e", "df4cae96e3d7293b"]
     }
   ]
 }
